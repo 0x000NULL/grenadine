@@ -19,6 +19,14 @@
 //   0x10000000..0x10001FFF  TIMER0-3 (COUNT/MODE/COMP/HOLD), lazily driven by the virtual clock
 //   0x1000F000..0x1000F01F  INTC I_STAT / I_MASK
 //   0x12000000..0x12001FFF  GS privileged registers (CSR vsync/hsync/field bits; the rest storage)
+// M2.3 (ps2/dmac.h, ps2/gif.h, ps2/vif.h, ps2/gs.h):
+//   0x10008000..0x1000B7FF  DMAC channels 0-4 (VIF0, VIF1, GIF, IPU_FROM, IPU_TO)
+//   0x1000D000..0x1000D7FF  DMAC channels 8/9 (SPR_FROM, SPR_TO)
+//   0x1000E000..0x1000E0FF  DMAC control: ps2/dmac.h fronts ps2/sif.h (D_STAT merged)
+//   0x1000F500..0x1000F5FF  D_ENABLER / D_ENABLEW (storage)
+//   0x10003000..0x100037FF  GIF registers; 0x10006000..0x10006FFF GIF FIFO (PATH3 parser)
+//   0x10003C00..0x10003FFF  VIF1 registers (storage)
+//   GS privileged: + IMR, SIGLBLID, SIGNAL/FINISH events from the GIF, GS interrupt (INTC 0)
 // Anything else: read 0, write ignored, one stderr line per (address, direction).
 #pragma once
 #include <cstddef>

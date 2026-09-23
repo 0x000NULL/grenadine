@@ -1115,9 +1115,11 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
         {"plzcw (MMI) executes", MMI(mm::PLZCW, 3, 1, 0), 251, false},
         {"pmfhl.lw (MMI) executes", MMI(mm::PMFHL, 3, 0, 0, mm::pmfhl::LW), 251, false},
         {"psllh (MMI) executes", MMI(mm::PSLLH, 3, 0, 1, 4), 251, false},
-        // A stopping branch leaves pc at the branch, never in its delay slot (M1.11).
-        {"bc0f (COP0 branch)", mk_itype(opc::COP0, c0::BC0, c0::BC0F, 1), 253, true, kBase},
-        {"bc0tl (COP0 branch-likely)", mk_itype(opc::COP0, c0::BC0, c0::BC0TL, 1), 253, true, kBase},
+        // BC0x test CPCOND0 since M2.3 (dmac_test.cpp): with D_PCR = 0 it is 1, so bc0f falls
+        // through and bc0tl is taken; either way the BREAK in the delay slot runs inside the
+        // branch's unit and stops the guest there (one step, pc after the unit).
+        {"bc0f (COP0 branch, CPCOND0 = 1: slot BREAK)", mk_itype(opc::COP0, c0::BC0, c0::BC0F, 1), 251, true, kBase + 8},
+        {"bc0tl (COP0 branch-likely, taken: slot BREAK)", mk_itype(opc::COP0, c0::BC0, c0::BC0TL, 1), 251, true, kBase + 8},
         {"vcallmsr (VU0 micro start, M5)", mk_rtype(opc::COP2, c2::SPECIAL_MIN, 0, 27, 0, c2::s1::VCALLMSR), 253, true},
         {"invalid (COP3 opcode 0x13)", 0x4C000000u, 255, true},
         {"invalid (dmult, SPECIAL 0x1C)", R(0x1C, 0, 1, 2), 255, true},

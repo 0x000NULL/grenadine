@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "ps2/clock.h"
+#include "ps2/dmac.h"
 #include "ps2/kernel.h"
 #include "ps2/mmio.h"
 #include "ps2/timer.h"
@@ -40,6 +41,7 @@ u64 min_u64(u64 a, u64 b) { return a < b ? a : b; }
 
 void events_service(Ctx* ctx) {
     hw::sync(ctx->cycles);
+    dmac::sync(ctx->cycles);  // DMA completions (CIS, STR, GS events) due by now
     if (check_frames(ctx)) return;
     kernel_deliver_interrupt(ctx);
     // A due alarm (or a pending INTC/DMAC line) that could not be delivered now waits for the
@@ -49,6 +51,7 @@ void events_service(Ctx* ctx) {
     u64 alarm = kernel_next_alarm_cycle();
     if (alarm <= ctx->cycles) alarm = clock::kNever;
     u64 next = min_u64(hw::next_event(), alarm);
+    next = min_u64(next, dmac::next_event());
     next = min_u64(next, frame_stop_cycle());
     ctx->next_event = next;
 }
@@ -56,6 +59,7 @@ void events_service(Ctx* ctx) {
 u64 events_next_wake(const Ctx* ctx) {
     (void)ctx;
     u64 t = min_u64(frame_stop_cycle(), kernel_next_alarm_cycle());
+    t = min_u64(t, dmac::next_event());  // a DMA completion may raise a DMAC handler
     const u32 mask = hw::intc_mask();
     for (int line = 0; line < 15; ++line) {
         if (!(mask & (1u << line)) || !kernel_intc_has_handler(line)) continue;
@@ -70,6 +74,7 @@ void events_idle_advance(Ctx* ctx, u64 cycle) {
         ctx->cycles = cycle;
     }
     hw::sync(ctx->cycles);
+    dmac::sync(ctx->cycles);
     check_frames(ctx);
     ctx->next_event = 0;
 }

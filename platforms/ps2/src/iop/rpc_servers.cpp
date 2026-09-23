@@ -1,12 +1,14 @@
 // HLE IOP RPC servers (ps2/sif.h, DECISIONS.md #12). Function numbers and argument layouts:
 // ps2sdk common/include/fileio-common.h (FIO_F_* and struct _fio_*_arg) and ee/kernel/src/
 // fileio.c + iopheap.c (the EE clients: what each call sends and how many reply bytes it
-// reads back). Read as references only; nothing copied.
+// reads back), iop/fs/fileio/src/fileio.c (the IOP server: what it DMAs back per function).
+// Read as references only; nothing copied. The ioman layer behind fileio is ps2/iop/fileio.h.
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "iop_internal.h"
-#include "ps2/mmio.h"
+#include "ps2/iop/fileio.h"
 #include "ps2/sif.h"
 #include "recomp/mem.h"
 
@@ -15,9 +17,8 @@ namespace ps2::iop {
 namespace {
 
 // Guest-visible errno values (newlib / ioman numbering).
-constexpr s32 kENOENT = 2;
-constexpr s32 kEIO = 5;
-constexpr s32 kEBADF = 9;
+constexpr s32 kENOENT = fileio::kENOENT;
+constexpr s32 kEIO = fileio::kEIO;
 
 // IOP RAM layout of the HLE servers (the IOP kernel/modules would sit below 0x10000).
 constexpr u32 kServerDataBase = 0x00020000u;  // one fake SifRpcServerData_t per server, 0x100 apart
@@ -28,7 +29,6 @@ constexpr u32 kHeapEnd = 0x001F0000u;
 
 struct ServerState {
     u32 heap_next = kHeapBase;
-    s32 next_fd = 3;
 };
 
 ServerState& st() {
@@ -52,40 +52,97 @@ u32 reply_int(u32 buf, s32 value) {
     return buf;
 }
 
-bool is_console_fd(s32 fd) { return fd == 1 || fd == 2; }
+/// What the real server sends with SIF DMA straight into EE memory (dread's io_dirent_t,
+/// getstat's io_stat_t, read's payload and its _fio_read_data).
+void ee_write(Ctx* ctx, u32 addr, const u8* bytes, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) recomp::rt::mem_write8(ctx, addr + static_cast<u32>(i), bytes[i]);
+}
 
 // ------------------------------------------------------------------ fileio 0x80000001
+// Argument layouts: fileio-common.h (struct _fio_*_arg); reply = one int (the EE client reads 4
+// bytes back). The file operations themselves are ps2/iop/fileio.h.
 u32 fileio_call(Ctx* ctx, u32 fno, u32 buf, u32) {
     switch (fno) {
-    case 0: {  // FIO_F_OPEN: {int mode; char name[256]}
-        const std::string name = read_iop_string(buf + 4, 256);
-        if (name.rfind("tty", 0) == 0) return reply_int(buf, st().next_fd++);
-        log_once("fileio open (no filesystem at M1)", fno, name.c_str());
-        return reply_int(buf, -kENOENT);
-    }
+    case 0:  // FIO_F_OPEN: {int mode; char name[256]}
+        return reply_int(buf, fileio::open(read_iop_string(buf + 4, 256), ram_read32(buf)));
     case 1:  // FIO_F_CLOSE: {int fd}
-        return reply_int(buf, 0);
+        return reply_int(buf, fileio::close(static_cast<s32>(ram_read32(buf))));
+    case 2: {  // FIO_F_READ: {int fd; void *ptr; int size; struct _fio_read_data *read_data}
+        const s32 fd = static_cast<s32>(ram_read32(buf));
+        const u32 ptr = ram_read32(buf + 4);
+        const s32 size = static_cast<s32>(ram_read32(buf + 8));
+        const u32 read_data = ram_read32(buf + 12);
+        std::vector<u8> bytes;
+        const s32 r = fileio::read(fd, size > 0 ? static_cast<u32>(size) : 0u, &bytes);
+        // The real server DMAs the aligned middle straight to `ptr` and the unaligned head/tail
+        // into _fio_read_data for the EE end function (_fio_read_intr) to copy. Writing all of it
+        // to `ptr` and reporting empty head/tail (size1 = size2 = 0) gives the EE the same bytes.
+        ee_write(ctx, ptr, bytes.data(), bytes.size());
+        u8 rd[48] = {};
+        const u32 dest1 = ptr;
+        for (int i = 0; i < 4; ++i) rd[8 + i] = static_cast<u8>(dest1 >> (8 * i));
+        if (read_data) ee_write(ctx, read_data, rd, sizeof rd);
+        return reply_int(buf, r);
+    }
     case 3: {  // FIO_F_WRITE: {int fd; void *ptr; u32 size; u32 mis; u8 aligned[16]}
         const s32 fd = static_cast<s32>(ram_read32(buf));
         const u32 ptr = ram_read32(buf + 4);
         const u32 size = ram_read32(buf + 8);
         u32 mis = ram_read32(buf + 12);
         if (mis > 16 || mis > size) mis = size < 16 ? size : 16;
-        if (!is_console_fd(fd) && fd < 3) {
-            log_once("fileio write to unknown fd", static_cast<u32>(fd), "returns -EBADF");
-            return reply_int(buf, -kEBADF);
-        }
-        std::string bytes;
+        if (size > 0x7FFFFFFFu) return reply_int(buf, -fileio::kEINVAL);
+        std::vector<u8> bytes;
         bytes.reserve(size);
         // The unaligned head travels inside the argument, the rest is pulled from EE memory
-        // (the real server fetches it with SIF DMA).
-        for (u32 i = 0; i < mis; ++i) bytes.push_back(static_cast<char>(ram_read8(buf + 16 + i)));
-        for (u32 i = mis; i < size; ++i) bytes.push_back(static_cast<char>(recomp::rt::mem_read8(ctx, ptr + i)));
-        mmio_console_write(bytes.data(), bytes.size());
-        return reply_int(buf, static_cast<s32>(size));
+        // (the real server fetches it with sceSifGetOtherData).
+        for (u32 i = 0; i < mis; ++i) bytes.push_back(ram_read8(buf + 16 + i));
+        for (u32 i = mis; i < size; ++i) bytes.push_back(recomp::rt::mem_read8(ctx, ptr + i));
+        const s32 r = fileio::write(fd, bytes.data(), size);
+        if (r == -fileio::kEBADF)
+            log_once("fileio write to an fd that is not open for writing", static_cast<u32>(fd), "returns -EBADF");
+        return reply_int(buf, r);
     }
-    case 4:  // FIO_F_LSEEK on a tty: position 0
-        return reply_int(buf, 0);
+    case 4:  // FIO_F_LSEEK: {int fd; int offset; int whence}
+        return reply_int(buf, fileio::lseek(static_cast<s32>(ram_read32(buf)), static_cast<s32>(ram_read32(buf + 4)),
+                                            static_cast<s32>(ram_read32(buf + 8))));
+    case 6:  // FIO_F_REMOVE: {char path[256]}
+        return reply_int(buf, fileio::remove(read_iop_string(buf, 256)));
+    case 7:  // FIO_F_MKDIR: {char path[256]}
+        return reply_int(buf, fileio::mkdir(read_iop_string(buf, 256)));
+    case 8:  // FIO_F_RMDIR: {char path[256]}
+        return reply_int(buf, fileio::rmdir(read_iop_string(buf, 256)));
+    case 9:  // FIO_F_DOPEN: {char name[256]}
+        return reply_int(buf, fileio::dopen(read_iop_string(buf, 256)));
+    case 10:  // FIO_F_DCLOSE: {int fd}
+        return reply_int(buf, fileio::dclose(static_cast<s32>(ram_read32(buf))));
+    case 11: {  // FIO_F_DREAD: {int fd; io_dirent_t *buf} -> 300 bytes DMAed to buf on success
+        const s32 fd = static_cast<s32>(ram_read32(buf));
+        const u32 dest = ram_read32(buf + 4);
+        fileio::IoStat stat;
+        std::string name;
+        const s32 r = fileio::dread(fd, &stat, &name);
+        if (r > 0) {
+            u8 d[fileio::kIoDirentSize];
+            fileio::dirent_to_bytes(stat, name, d);
+            ee_write(ctx, dest, d, sizeof d);
+        }
+        return reply_int(buf, r);
+    }
+    case 12: {  // FIO_F_GETSTAT: {io_stat_t *buf; char name[256]} -> 40 bytes DMAed on success
+        const u32 dest = ram_read32(buf);
+        fileio::IoStat stat;
+        const s32 r = fileio::getstat(read_iop_string(buf + 4, 256), &stat);
+        if (r >= 0) {
+            u8 d[fileio::kIoStatSize];
+            fileio::stat_to_bytes(stat, d);
+            ee_write(ctx, dest, d, sizeof d);
+        }
+        return reply_int(buf, r);
+    }
+    case 13: {  // FIO_F_CHSTAT: {int cbit; io_stat_t stat; char name[256]}
+        log_once("fileio chstat", fno, "accepted when the path exists; modes and times are fixed, nothing changes");
+        return reply_int(buf, fileio::chstat(read_iop_string(buf + 4 + fileio::kIoStatSize, 256)));
+    }
     default:
         log_once("fileio function (not modelled)", fno, "returns -EIO");
         return reply_int(buf, -kEIO);
@@ -137,6 +194,9 @@ const Server* find_server_by_sd(u32 sd) {
     return nullptr;
 }
 
-void servers_reset() { st() = ServerState{}; }
+void servers_reset() {
+    st() = ServerState{};
+    fileio::reset();
+}
 
 }  // namespace ps2::iop

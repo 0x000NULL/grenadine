@@ -18,7 +18,7 @@ f=$(git ls-files | grep -Ei '\.(iso|chd|cue|img|mdf|nrg|rom)$' || true)
 #    contains a signature today). The ps2sdk samples and own ps2sdk programs under
 #    tests/elf/bin/samples/ link the same libcglue and carry the same string (DECISIONS.md #19).
 sig=$(git ls-files -z | xargs -0 grep -laE 'SCPH-?[0-9]{5}|ROMVER|rom0:OSDSYS|PlayStation 2 BIOS' 2>/dev/null \
-   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^docs/[^/]*\.md$|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tools/legal-scan\.sh$|^tests/elf/bin/autotests(-own)?/.*\.elf$|^tests/elf/bin/samples/.*\.elf$' || true)
+   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^docs/[^/]*\.md$|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tests/unit/fileio_test\.cpp$|^tools/legal-scan\.sh$|^tests/elf/bin/autotests(-own)?/.*\.elf$|^tests/elf/bin/samples/.*\.elf$' || true)
 [ -z "$sig" ] || fail "BIOS signature in: $sig"
 
 # 3. size cap on tracked files (8 MB); a submodule shows up in ls-files as a directory (gitlink)

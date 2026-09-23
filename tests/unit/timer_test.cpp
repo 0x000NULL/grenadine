@@ -542,10 +542,11 @@ TEST_CASE("idle: a sleeping guest with --frames stops at the N-th VBLANK instead
 }
 
 // ------------------------------------------------------------------- kintr phases 1-2
-TEST_CASE("kintr.elf: VBLANK handler + iWakeupThread and kernel alarms log 'v0 w v3 rc B A D' (phase 3 waits for M2.3)") {
+TEST_CASE("kintr.elf: VBLANK handler + iWakeupThread and kernel alarms log 'v0 w v3 rc B A D', then phase 3's 'd'") {
     // The own test program (tests/elf/ee/kintr.c) logs to memory and prints only at the end.
-    // Its phase 3 needs DMAC channel 9 (toSPR), which is M2.3, so the program blocks there and
-    // prints nothing yet; the in-memory log shows phases 1 and 2 are right.
+    // Phases 1 and 2 are M2.2's; phase 3 (DMAC channel 9 toSPR completion interrupt) is M2.3
+    // (dmac_test.cpp also runs the program to its printed end). At the end the program turns the
+    // log's trailing space into a NUL, so the log is compared as a C string.
     const IngestResult r = ingest(RECOMP_SOURCE_DIR / "tests" / "elf" / "bin" / "samples" / "kintr.elf");
     REQUIRE_MESSAGE(r.ok, r.error);
     u32 log_addr = 0, len_addr = 0;
@@ -567,9 +568,9 @@ TEST_CASE("kintr.elf: VBLANK handler + iWakeupThread and kernel alarms log 'v0 w
     ps2::events_set_frame_limit(10);      // ~0.17 s of guest time; mostly idle
     ps2::interp_run(c, 50000000);
     CHECK(c->exited);
-    CHECK(c->exit_code == 0);  // stopped by --frames, blocked in phase 3's WaitSema
+    CHECK(c->exit_code == 0);
     const u32 len = mem_read32(c, len_addr);
     std::string log;
     for (u32 i = 0; i < len && i < 256; ++i) log.push_back(static_cast<char>(mem_read8(c, log_addr + i)));
-    CHECK(log == "v0 w v3 rc B A D ");
+    CHECK(std::string(log.c_str()) == "v0 w v3 rc B A D d");
 }

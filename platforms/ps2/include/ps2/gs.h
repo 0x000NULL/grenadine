@@ -1,20 +1,35 @@
-// GS privileged registers as the EE sees them (M2.2: CSR vsync/hsync/field bits; the rest is
-// plain storage until M2.3/M3 give them meaning).
+// GS as the EE sees it: the privileged registers (M2.2 vsync bits, M2.3 storage + events) and
+// the general register file the GIF writes (M2.3). No rasterisation: that is M3's software GS,
+// and the register file below is its interface (gp_write is the one entry point every GIF write
+// goes through; M3 hooks vertex kicks on XYZ2/XYZF2, transfers on HWREG and the rest there).
 //
-//   0x12000000..0x120000FF  PMODE, SMODE1/2, SRFSH, SYNCH1/2, SYNCV, DISPFB1/2, DISPLAY1/2,
-//                           EXTBUF, EXTDATA, EXTWRITE, BGCOLOR: 64-bit storage, one per 16 bytes.
-//   0x12001000              CSR (bits from ps2sdk libgs.h GS_SET_CSR and ee/graph/src/graph.c):
-//                             0 SIGNAL, 1 FINISH, 2 HSINT, 3 VSINT, 4 EDWINT: event bits, write 1
-//                             to clear; 9 RESET (write 1: clears the event bits); 13 FIELD.
-//                           HSINT and VSINT are functions of the virtual clock (ps2/clock.h): set
-//                           once an H line / a VBLANK start has happened since the bit was last
-//                           cleared (at reset: since cycle 0). FIELD is the parity of the number
-//                           of VBLANK starts so far (it flips at every field of the interlaced
-//                           NTSC frame). SIGNAL/FINISH/EDWINT are set only by csr_set_event (the
-//                           GIF, M2.3). NFIELD, FIFO and the ID/REV bytes read 0.
-//   0x12001010              IMR: storage (GsPutIMR / GsGetIMR use the same value).
-//   0x12001020..0x120010FF  BUSDIR, SIGLBLID, ...: storage.
-// The GS interrupt (INTC line 0 on an unmasked CSR event) is not raised yet.
+// Privileged registers (ps2tek "GS"; 64-bit, one per 16 bytes):
+//   0x12000000..0x120000F0  PMODE, SMODE1, SMODE2, SRFSH, SYNCH1, SYNCH2, SYNCV, DISPFB1,
+//                           DISPLAY1, DISPFB2, DISPLAY2, EXTBUF, EXTDATA, EXTWRITE, BGCOLOR:
+//                           storage.
+//   0x12001000  CSR  0 SIGNAL, 1 FINISH, 2 HSINT, 3 VSINT, 4 EDWINT: event bits, write 1 to
+//                    clear; 9 RESET (write 1: clears the event bits); 13 FIELD. HSINT/VSINT are
+//                    functions of the virtual clock (set once an H line / VBLANK start happened
+//                    since last cleared; at reset: since cycle 0), FIELD is the parity of the
+//                    VBLANK count. SIGNAL/FINISH/EDWINT are set by raise_events (GIF writes to
+//                    SIGNAL/FINISH, applied at the DMA's completion cycle). NFIELD, FIFO and the
+//                    ID/REV bytes read 0. A CSR read first syncs the DMAC (ps2/dmac.h), so a
+//                    FINISH poll sees the event at the completion cycle.
+//   0x12001010  IMR  storage (GsPutIMR/GsGetIMR); bits 8 SIGMSK, 9 FINISHMSK, 10 HSMSK,
+//                    11 VSMSK, 12 EDWMSK: 1 = masked.
+//   0x12001040  BUSDIR storage.
+//   0x12001080  SIGLBLID  bits 0-31 SIGID, 32-63 LBLID; set by SIGNAL/LABEL, storage otherwise.
+//   Other offsets in the two 16-register banks: storage.
+// GS interrupt: raise_events() raises INTC line 0 when it sets a SIGNAL/FINISH/EDWINT bit whose
+// IMR mask bit is 0. HSINT/VSINT do not raise it (INTC lines 2/3 carry VBLANK; nothing here
+// needs the GS line for them).
+//
+// General registers (address 0x00..0x7F, ps2sdk gs_gp.h): stored as written, 64 bits each.
+// SIGNAL (0x60): SIGID = (SIGID & ~IDMSK) | (ID & IDMSK) with ID = bits 0-31, IDMSK = 32-63,
+// and CSR.SIGNAL. A SIGNAL while CSR.SIGNAL is still set would stall the GS until the CPU clears
+// it; here it is applied at once (logged once). FINISH (0x61): CSR.FINISH (drawing is instant).
+// LABEL (0x62): LBLID = (LBLID & ~IDMSK) | (ID & IDMSK), no event. NOP (0x7F) is dropped
+// silently; any address ps2sdk's gs_gp.h does not name is dropped and logged once.
 #pragma once
 #include "common/types.h"
 #include "recomp/ctx.h"
@@ -31,18 +46,41 @@ inline constexpr u32 kCsrEdwint = 1u << 4;
 inline constexpr u32 kCsrReset = 1u << 9;
 inline constexpr u32 kCsrField = 1u << 13;
 
+// General register addresses (ps2sdk gs_gp.h names).
+inline constexpr u32 kRegPrim = 0x00, kRegRgbaq = 0x01, kRegSt = 0x02, kRegUv = 0x03, kRegXyzf2 = 0x04,
+                     kRegXyz2 = 0x05, kRegTex0_1 = 0x06, kRegFog = 0x0A, kRegXyzf3 = 0x0C, kRegXyz3 = 0x0D,
+                     kRegHwreg = 0x54, kRegSignal = 0x60, kRegFinish = 0x61, kRegLabel = 0x62, kRegNop = 0x7F;
+inline constexpr u32 kGpRegs = 0x80;
+
 /// Privileged register block 0x12000000..0x12001FFF. `width` in bytes.
 u64 mmio_read(Ctx* ctx, u32 phys, u32 width);
 void mmio_write(Ctx* ctx, u32 phys, u32 width, u64 value);
 
-/// CSR as read at cycle `now`.
+/// CSR as read at cycle `now` (no DMAC sync; mmio_read does that).
 u64 csr_read(u64 now);
-/// Sets SIGNAL/FINISH/EDWINT (callers: the GIF, M2.3).
-void csr_set_event(u32 bits);
+/// Sets SIGNAL/FINISH/EDWINT in CSR and raises INTC line 0 for the unmasked ones.
+void raise_events(u32 bits);
+/// Old name of raise_events (M2.2).
+inline void csr_set_event(u32 bits) { raise_events(bits); }
 
 /// IMR (GsGetIMR / GsPutIMR).
 u64 imr();
 void set_imr(u64 value);
+/// SIGLBLID.
+u64 siglblid();
+
+/// Writes general register `addr` (0x00..0x7F). Returns the CSR event bits the write raises
+/// (kCsrSignal / kCsrFinish); the caller applies them with raise_events when they take effect.
+u32 gp_write(u32 addr, u64 value);
+/// Last value written to general register `addr` (0 if never written or out of range).
+u64 gp_read(u32 addr);
+/// The internal Q that a PACKED ST write sets and a PACKED RGBAQ write uses (float bits).
+u32 packed_q();
+void set_packed_q(u32 q);
+
+/// Statistics for tests and M3: vertex kicks (XYZ2/XYZF2 writes), HWREG writes.
+u64 vertex_kicks();
+u64 hwreg_writes();
 
 void reset();
 

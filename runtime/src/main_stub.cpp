@@ -4,12 +4,21 @@
 //
 // Options: --headless (accepted), --frames N (stop cleanly, exit 0 with stdout flushed, at the
 // N-th virtual VBLANK start: cycle ceil(N * 24600576 / 5), ps2/clock.h; M2.2), --trace <path>,
-// --dump-dir <dir> (accepted, ignored at M0), --no-translate (run everything in the interpreter).
+// --dump-dir <dir> (accepted, ignored at M0), --no-translate (run everything in the interpreter),
+// --host-dir <dir> (the directory the guest's `host:` / `host0:` device maps to; M2.4,
+// ps2/iop/fileio.h). Default host root: `<dir of this executable>/data` when that directory
+// exists (the layout `recomp build` packages into dist/<triple>/<title>/, src/package), else the
+// directory of this executable. The working directory is never used, so a game finds the same
+// files wherever it is started from.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <string>
+#include <system_error>
 
 #include "ps2/events.h"
+#include "ps2/iop/fileio.h"
 #include "ps2/mmio.h"
 #include "recomp/abi.h"
 #include "recomp/ctx.h"
@@ -21,6 +30,13 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 using namespace recomp::rt;
@@ -33,7 +49,7 @@ constexpr recomp::u32 kInitialSp = 0x02000000u - 16;
 void usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s [--headless] [--frames N] [--trace <path>] [--dump-dir <dir>] "
-                 "[--no-translate]\n",
+                 "[--host-dir <dir>] [--no-translate]\n",
                  argv0);
 }
 
@@ -46,6 +62,23 @@ void load_image(Ctx* ctx, const EmbeddedImage& image) {
     }
 }
 
+/// The directory holding this executable: GetModuleFileNameW on Windows, /proc/self/exe on
+/// Linux, else argv[0] made absolute.
+std::filesystem::path exe_dir(const char* argv0) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+#ifdef _WIN32
+    wchar_t buf[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(sizeof buf / sizeof buf[0]));
+    if (n > 0 && n < sizeof buf / sizeof buf[0]) return fs::path(std::wstring(buf, n)).parent_path();
+#else
+    const fs::path self = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec && !self.empty()) return self.parent_path();
+#endif
+    const fs::path abs = fs::absolute(fs::path(argv0 ? argv0 : ""), ec);
+    return ec ? fs::path() : abs.parent_path();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -56,6 +89,7 @@ int main(int argc, char** argv) {
 #endif
 
     const char* trace_path = nullptr;
+    const char* host_dir = nullptr;
     bool translate = true;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
@@ -64,7 +98,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--no-translate") == 0) {
             translate = false;
         } else if (std::strcmp(a, "--frames") == 0 || std::strcmp(a, "--dump-dir") == 0 ||
-                   std::strcmp(a, "--trace") == 0) {
+                   std::strcmp(a, "--trace") == 0 || std::strcmp(a, "--host-dir") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "recomp: %s needs an argument\n", a);
                 usage(argv[0]);
@@ -72,6 +106,7 @@ int main(int argc, char** argv) {
             }
             const char* value = argv[++i];
             if (std::strcmp(a, "--trace") == 0) trace_path = value;
+            if (std::strcmp(a, "--host-dir") == 0) host_dir = value;
             if (std::strcmp(a, "--frames") == 0) {
                 char* end = nullptr;
                 const unsigned long long n = std::strtoull(value, &end, 10);
@@ -87,6 +122,23 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "recomp: unknown option %s\n", a);
             usage(argv[0]);
             return 2;
+        }
+    }
+
+    {
+        std::string error;
+        if (host_dir) {
+            if (!ps2::iop::fileio::set_host_root(std::filesystem::path(host_dir), &error)) {
+                std::fprintf(stderr, "recomp: --host-dir: %s\n", error.c_str());
+                return 2;
+            }
+        } else {
+            const std::filesystem::path dir = exe_dir(argv[0]);
+            std::error_code ec;
+            const std::filesystem::path data = dir / "data";
+            const std::filesystem::path root = std::filesystem::is_directory(data, ec) ? data : dir;
+            if (!ps2::iop::fileio::set_host_root(root, &error))
+                std::fprintf(stderr, "recomp: no host: directory (%s); host: paths fail with -ENODEV\n", error.c_str());
         }
     }
 

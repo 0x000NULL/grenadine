@@ -18,7 +18,8 @@
 //     params (fixed defaults), GetMemorySize = 32 MB, FlushCache, the kernel-patch calls ps2sdk
 //     crt0 makes (SetSyscall / Copy / GetEntryAddress / _InitTLB / _SetTLBEntry), Exit.
 //   * INTC / DMAC handler tables and enable masks, kernel alarms (M2.2). Sources: DMAC channel
-//     completion (D_STAT CIS & CIM; SIF0 from the HLE IOP), INTC lines (I_STAT & I_MASK; VBLANK
+//     completion (D_STAT CIS & CIM; SIF0 from the HLE IOP, the other channels from
+//     ps2/dmac.h at their scheduled completion cycle, M2.3), INTC lines (I_STAT & I_MASK; VBLANK
 //     start/end and TIMER0-3 from ps2/timer.h) and due alarms (H-sync ticks, ps2/clock.h). A
 //     source is delivered at the end of a syscall, at a safe point (kernel_deliver_interrupt,
 //     ps2/events.h) when the running thread has interrupts enabled, or from the idle loop,
@@ -67,7 +68,8 @@ inline constexpr u32 kKernelIrqStackTop = 0x0007E000u;     // interrupt handler 
 bool kernel_syscall(recomp::rt::Ctx* ctx);
 
 /// Forgets every thread, semaphore, handler, alarm, OSD/heap setting, the SIF/IOP state, the
-/// TIMER/INTC/GS device state (ps2/timer.h, ps2/gs.h) and the --frames limit (ps2/events.h).
+/// TIMER/INTC/GS/DMAC/GIF/VIF1 device state (ps2/timer.h, ps2/gs.h, ps2/dmac.h, ps2/gif.h,
+/// ps2/vif.h) and the --frames limit (ps2/events.h).
 void kernel_reset();
 
 // --------------------------------------------------------- interrupts (M2.2, ps2/events.h)

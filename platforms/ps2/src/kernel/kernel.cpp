@@ -14,13 +14,16 @@
 #include <vector>
 
 #include "ps2/clock.h"
+#include "ps2/dmac.h"
 #include "ps2/events.h"
+#include "ps2/gif.h"
 #include "ps2/gs.h"
 #include "ps2/kernel/syscall_table.h"
 #include "ps2/mmio.h"
 #include "ps2/r5900_ops.h"
 #include "ps2/sif.h"
 #include "ps2/timer.h"
+#include "ps2/vif.h"
 #include "recomp/mem.h"
 
 namespace ps2 {
@@ -257,13 +260,13 @@ void park_current(Ctx* ctx, u32 status) {
 // ---------------------------------------------------------------------- interrupts
 /// A DMAC line that is pending, unmasked and has at least one handler. Pending lines with no
 /// handler are acknowledged and dropped (the real dispatcher has nothing to call either).
-int deliverable_line() {
+int deliverable_line(Ctx* ctx) {
     Kernel& k = K();
-    u32 pending = sif::dmac_pending();
+    u32 pending = dmac::pending(ctx);  // every channel's CIS & CIM (ps2/dmac.h merges SIF's)
     for (int c = 0; c < kLines && pending; ++c) {
         if (!(pending & (1u << c))) continue;
         if (!k.dmac[c].empty()) return c;
-        sif::dmac_ack(c);
+        dmac::ack(ctx, c);
         pending &= ~(1u << c);
     }
     return -1;
@@ -340,9 +343,9 @@ bool take_due_alarms(u64 now, std::vector<Call>& out) {
 /// I_STAT before it walks the handler list). Returns true if a handler chain was entered.
 bool enter_pending(Ctx* ctx, bool from_idle) {
     Kernel& k = K();
-    const int ch = deliverable_line();
+    const int ch = deliverable_line(ctx);
     if (ch >= 0) {
-        sif::dmac_ack(ch);  // acknowledged before the handlers run, so a re-raise is kept
+        dmac::ack(ctx, ch);  // acknowledged before the handlers run, so a re-raise is kept
         enter_irq(ctx, handler_calls(k.dmac[ch], ch), true, from_idle);
         return true;
     }
@@ -1119,6 +1122,15 @@ bool dispatch(Ctx* ctx, s32 num) {
         gs::set_imr(ctx->gpr[4].d[0]);
         ret(ctx, 0);
         return true;
+    case 0x01: {  // ResetEE(init_bitfield): kernel.h INIT_DMAC/VU1/VIF1/GIF/VU0/VIF0/IPU
+        const u32 bits = arg(ctx, 0);
+        if (bits & 0x01u) dmac::reset_channels();  // channels 0-4/8/9; the SIF link stays up
+        if (bits & 0x04u) vif::reset_vif1();
+        if (bits & 0x08u) gif::reset();
+        if (bits & 0x72u) note_stub(num, "INIT_VU0/VU1/VIF0/IPU: nothing modelled to reset");
+        ret(ctx, 0);
+        return true;
+    }
     case 0x02:  // SetGsCrt(interlace, mode, ffmd): recorded; no display model before M3
         note_stub(num, "records interlace/mode/ffmd; no display output before M3");
         k.gs_crt[0] = arg(ctx, 0);
@@ -1136,7 +1148,7 @@ bool dispatch(Ctx* ctx, s32 num) {
             return true;
         }
         const bool enable = num == 0x16 || num == -0x1C;
-        const bool was = sif::dmac_set_mask(static_cast<int>(line), enable);
+        const bool was = dmac::set_mask(static_cast<int>(line), enable);
         ret(ctx, was != enable ? 1 : 0);
         return true;
     }
@@ -1209,6 +1221,9 @@ void kernel_reset() {
     sif::reset();
     hw::reset();
     gs::reset();
+    dmac::reset();
+    gif::reset();
+    vif::reset_vif1();
     events_reset();
 }
 

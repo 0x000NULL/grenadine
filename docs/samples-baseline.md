@@ -423,3 +423,119 @@ coverage figure yet:
 hits its 120 s cap, writes no trace, and the build keeps the round-1 static translation, which is
 what the translated column above ran. Giving the profile run a `--frames` budget for such
 programs is left to M2.5/M2.6.
+
+## Status after M2.4 (2026-09-23)
+
+M2.4 backed the FILEIO RPC server (0x80000001) with a host directory (`ps2/iop/fileio.h`; the
+DECISIONS.md entry "host: fileio"). The runtime takes `--host-dir <dir>`. The default is
+`<executable dir>/data` if that directory exists, otherwise the executable's own directory. The
+runs used the same `recomp build` commands as M2.2 (`--rounds 1 --no-translate` for interp,
+`--rounds 2` for translated). Each binary then ran from `/tmp` with
+`--host-dir <fresh copy of tests/elf/bin/samples/host>`.
+
+| name | interp | translated | ends how | stdout |
+|---|---|---|---|---|
+| regress | exit 0, 14/14 | exit 0, byte-identical (sha256 `b418dd2a...77eb`) | `--frames 700` (the tests, then one `sleep(10)`) | `Running 14 tests`, 14 × `SUCCESS: all checks passed`, `SUCCESS: all tests passed!`, `I am alive` |
+| rewinddir | exit 0 | exit 0, byte-identical | `--frames 300` (init_scr + sleep(3), then SleepThread) | the listing below, twice |
+
+Both builds still exit 1 after linking. These samples never exit, so the profile run reaches its
+120 s cap (M2.2 note above). `tests/e2e/regress.cmake` accepts exactly that failure.
+
+**regress, and why its output is right.** libcglue's cwd is `host:/` (argc = 0, so
+`chdir("host:")`, which `__path_absolute` turns into `host:/`). Every test path therefore lands in
+the host root:
+
+- `testfiles/dummy` is the sample's own input, `hello world\n` (12 bytes). fopen, fgets, fread,
+  fgetc and fseek/ftell (`SEEK_END` gives 12) read it back.
+- `testfiles/dummy2` is created and removed by test 2. Test 5 (`w+`) then creates it again and
+  leaves `hehello world` (13 bytes) behind.
+- Test 8's stat prints `mode 100666, size 12` and `time Sat Jan  1 00:00:00 2000`. The mode is
+  fixed at FIO_SO_IFREG|R|W, which libcglue maps to S_IFREG|0666. The timestamp is the HLE's
+  fixed one; the GMT OSD timezone keeps mktime/ctime from shifting it.
+- Test 9 prints `testfiles/ mode 40777, size 0`.
+- Tests 10 and 11 create and remove `dummydir`.
+- Test 13 lists `testfiles/` twice as `dummy`, `dummy2`. That is sorted order, with no `.`/`..`
+  (the same answer as Play!'s host device).
+- Test 14's missing file gives -ENOENT, which libcglue turns into -1.
+
+These values match what the host directory holds after the run. No `FAILURE` line is printed.
+
+**rewinddir, and why its output is right.** `getcwd` returns `host:/`, so `opendir` lists the host
+root. With the sample's host directory as the root, that root holds only `testfiles/`:
+
+```
+
+
+Starting rewinddir TESTS...
+testfiles -> Directory
+
+
+Executing rewinddir function...
+testfiles -> Directory
+
+
+Test finished!
+```
+
+`d_type` comes from dread's FIO_SO_IFDIR. `rewinddir` works through `lseek(fd, 0, SEEK_SET)` →
+libcglue's dclose + dopen, so the second pass lists the same snapshot again. With the default root
+(the binary's directory, `x86_64-linux/`, whose only entry is the binary), both passes print
+`rewinddir -> File`. `fileio_test` runs rewinddir.elf against a root holding `a_dir/`, `b.txt` and
+`testfiles/`. The byte order it checks is `a_dir -> Directory`, `b.txt -> File`,
+`testfiles -> Directory`.
+
+**Unknown RPCs.** Both samples use only fileio functions 0-4 and 6-12. No fileXio/iomanX server
+is bound. The only IOP log line is the pre-existing `iopheap load ... rom:ROMVER`.
+
+**The other samples were rerun in interp mode with M2.4 and are unchanged.**
+
+- timer_alarm: the same 12 lines.
+- timer_alarm_stop: 4 lines.
+- timer_alarm_sleep: 28 lines.
+- systemTime: 46321 lines at `--frames 30`.
+- nanosleep: 16 lines, ending in `nanosecond looks to works properly`.
+- kthread: equal to kthread.expected.
+- kintr: now prints `kintr: v0 w v3 rc B A D d` / `kintr: done`. This is M2.3's in-progress
+  DMAC channel 9 work, not M2.4.
+
+**Gates:**
+
+- `e2e_samples_regress` (tests/e2e/regress.cmake, `--no-translate`) runs in make check.
+- tests/unit/fileio_test.cpp covers path mapping and escape rejection, file I/O, sorted dread,
+  the stat and dirent layouts, errno values, FILEIO over SIF, and regress/rewinddir run in-process.
+
+## Status after M2.3 (2026-09-23)
+
+M2.3 added the DMAC channels 0-4/8/9 with completion events, the GIF PATH3 parser into a GS
+register file, GS SIGNAL/FINISH/LABEL + IMR + the GS interrupt, VIF1 registers, CPCOND0 (BC0x)
+and ResetEE (DECISIONS #23). Runs: the M2.2 commands (`--rounds 1 --no-translate` interp,
+`--rounds 2` translated, `<bin> --headless --frames N`), with the tool built from the working
+tree, compared against the tool built from HEAD 242e352 (M2.2).
+
+| name | before (M2.2) | after (M2.3), interp and translated |
+|---|---|---|
+| kintr | blocked in phase 3, no stdout; `unhandled mmio write 0x1000d480/d410/d420/d400` | exit 0 by itself; stdout **equal to kintr.expected** in both modes |
+| graph | `unhandled mmio write 0x1000a040/a050/a080/a020/a010/a000`; spins forever in `draw_wait_finish` (FINISH never set) | reaches `--frames 120`; no MMIO or syscall log line besides the common ones and `SetGsCrt`; 21 vsync waits, 20 sprites, then SleepThread |
+| nanosleep | `unhandled mmio write/read 0x1000a0x0` (init_scr's GIF DMA ignored) | no DMAC/GIF/GS log lines; same 16 lines of stdout (sha256 `b9d6bcd1...`), both modes |
+| rewinddir | same GIF DMA lines before its own test | no DMAC/GIF/GS log lines (the rest of its output is M2.4) |
+| kthread, timer_alarm, timer_alarm_stop, timer_alarm_sleep, systemTime | M2.2 outputs | unchanged: 133 B (= expected), 12, 4, 28 lines, systemTime 46321 lines at `--frames 30` (per-mode numbers as before) |
+
+The remaining stderr of graph/nanosleep/rewinddir is the M2.2 common set (SetSyscall,
+GetEntryAddress, `iopheap load ... rom:ROMVER`) plus `SetGsCrt (2) HLE: records ...`.
+
+**graph, and why its run is right.** The sample (ps2sdk ee/graph/samples/graph.c) sends every
+packet with `dma_channel_send_normal(DMA_CHANNEL_GIF, ...)`, waits with `draw_wait_finish`
+(polls CSR.FINISH, then writes it back to clear) and `graph_wait_vsync` (CSR.VSINT), and before
+reusing its one packet buffer spins in `dma_wait_fast` (BC0F on CPCOND0, with D_PCR.CPC2 set by
+`dma_channel_fast_waits`). Each FINISH becomes visible at the completion cycle of the DMA that
+carried it (16 + 2 * Q EE cycles after CHCR.STR). CIS2 stays set between transfers (no handler,
+CIM2 clear), so CPCOND0 holds. `gif_test.cpp` runs graph.elf to `--frames 40`. After the 21
+vsyncs and 20 sprites, the last XYZ2 in the GS register file is the 20th sprite's second corner,
+`((19*20+100)+2048)<<4 = 0x9E00`, `((19*10+100)+2048)<<4 = 0x9220`. The guest then idles in
+SleepThread until the 40th field. Nothing is drawn: the register file is M3's input.
+
+**kintr** phase 3 is a toSPR (ch9) normal transfer of 4 qwords. Its completion at start + 24
+cycles raises CIS9, and with CIM9 set (EnableDmac) the kernel runs the handler. That handler's
+iSignalSema wakes main, which was blocked in WaitSema, so the idle loop advances the clock to the
+completion. The scratchpad words match, so the log ends with `d`. The program then prints both
+expected lines and returns.

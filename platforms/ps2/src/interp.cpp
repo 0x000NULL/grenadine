@@ -46,6 +46,7 @@
 #include <cstring>
 
 #include "lift/r5900/decode.h"
+#include "ps2/dmac.h"
 #include "ps2/events.h"
 #include "ps2/kernel.h"
 #include "ps2/r5900_ops.h"
@@ -856,13 +857,14 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
     case Op::BC2T:
     case Op::BC2TL:
         return branch(d, pc, ops::vu0_busy(ctx->vi[ops::kViVpuStat]));
-    // BC0x need CPCOND0 (DMAC), which does not exist yet, so they stop the guest.
+    // BC0x test CPCOND0: the DMAC's ((~D_PCR.CPC | D_STAT.CIS) & 0x3FF) == 0x3FF (ps2/dmac.h,
+    // M2.3; libdma's dma_wait_fast spins on it).
     case Op::BC0F:
-    case Op::BC0T:
     case Op::BC0FL:
+        return branch(d, pc, !dmac::cpcond0(ctx));
+    case Op::BC0T:
     case Op::BC0TL:
-        unimplemented(ctx, d, pc);
-        return next();
+        return branch(d, pc, dmac::cpcond0(ctx));
 
     // ------------------------------------------------------------------------ traps
     case Op::TGE:
@@ -1375,7 +1377,7 @@ void step(Ctx* ctx) {
         ctx->pc = e.flow == Flow::Taken ? e.target : pc0 + 4u;
         return;
     }
-    if (ctx->exited) {  // a branch that stops the guest (BC0x): pc names the branch, never its slot
+    if (ctx->exited) {  // a branch that stops the guest: pc names the branch, never its slot
         ctx->pc = pc0;
         return;
     }

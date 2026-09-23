@@ -7,16 +7,15 @@
 // instruction via the ps2::ops lane helpers. COP0 (M1.6) is ps2::ops::cop0_mfc0/cop0_mtc0:
 // Count ticks with the cycle clock, performance counters PCCR/PCR0/PCR1 (DECISIONS #16).
 // The integer ISA, MMI, COP1 (M1.5; BC1x test FCR31.C) and COP2 macro mode (M1.7; BC2x test
-// VU0 busy) execute. TLB ops are ignored (no TLB model, logged once). VCALLMS/VCALLMSR (VU0
-// micro programs, M5) and BC0x (no CPCOND0 yet) stop the guest with exit 253 and one stderr
-// line naming the mnemonic; a stopping BC0x leaves ctx->pc at the branch itself, never in its
-// delay slot. SYSCALL goes to the kernel HLE (ps2/kernel.h); an unhandled syscall stops with
+// VU0 busy) and BC0x (M2.3; CPCOND0 from the DMAC, ps2/dmac.h) execute. TLB ops are ignored
+// (no TLB model, logged once). VCALLMS/VCALLMSR (VU0 micro programs, M5) stop the guest with
+// exit 253 and one stderr line naming the mnemonic. SYSCALL goes to the kernel HLE (ps2/kernel.h); an unhandled syscall stops with
 // 250, BREAK with 251. See interp.cpp for the register-write rules and the hardware rule for a
 // branch in a delay slot (M1.14).
 //
 // Exit codes the interpreter itself produces (ctx->exit_code, with ctx->exited = true):
 //   250  SYSCALL          251  BREAK           252  conditional trap taken
-//   253  unimplemented (VCALLMS / BC0x / a runaway chain of branches in delay slots)
+//   253  unimplemented (VCALLMS / a runaway chain of branches in delay slots)
 //   254  instruction fetch fault                  255  Op::Invalid encoding
 #pragma once
 #include "common/types.h"

@@ -1,8 +1,11 @@
 #include "ps2/mmio.h"
 
+#include "ps2/dmac.h"
+#include "ps2/gif.h"
 #include "ps2/gs.h"
 #include "ps2/sif.h"
 #include "ps2/timer.h"
+#include "ps2/vif.h"
 
 #include <cstdio>
 #include <string>
@@ -94,8 +97,7 @@ void vu_mem_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
 }
 
 // Table ----------------------------------------------------------------------------------
-// Later tasks add DMAC (0x10008000), GIF (0x10003000), ... rows here. Ranges must not overlap;
-// first match wins.
+// Ranges must not overlap; first match wins.
 constexpr Device kDevices[] = {
     // TIMER0-3 and INTC (ps2/timer.h), GS privileged registers (ps2/gs.h); M2.2.
     {0x10000000u, 0x2000u, "TIMER", hw::timer_read, hw::timer_write},
@@ -103,9 +105,17 @@ constexpr Device kDevices[] = {
     {0x12000000u, 0x2000u, "GS_PRIV", gs::mmio_read, gs::mmio_write},
     {kSioBase, kSioSize, "SIO", sio_read, sio_write},
     {kDebugExit, 0x10u, "DEBUG_EXIT", debug_exit_read, debug_exit_write},
-    // SIF + DMAC channels 5/6/7 and the DMAC control block (ps2/sif.h owns the state).
+    // DMAC channels 0-4 and 8/9, GIF, VIF1, GIF FIFO (ps2/dmac.h, ps2/gif.h, ps2/vif.h); M2.3.
+    {0x10008000u, 0x3800u, "DMAC", dmac::chan_read, dmac::chan_write},
+    {0x1000D000u, 0x0800u, "DMAC_SPR", dmac::chan_read, dmac::chan_write},
+    {0x1000F500u, 0x0100u, "DMAC_ENABLE", dmac::enable_read, dmac::enable_write},
+    {0x10003000u, 0x0800u, "GIF", gif::mmio_read, gif::mmio_write},
+    {0x10003C00u, 0x0400u, "VIF1", vif::vif1_read, vif::vif1_write},
+    {0x10006000u, 0x1000u, "GIF_FIFO", gif::fifo_read, gif::fifo_write},
+    // SIF + DMAC channels 5/6/7 (ps2/sif.h owns the state). The DMAC control block goes through
+    // ps2/dmac.h, which forwards to ps2/sif.h and merges the other channels' D_STAT bits.
     {0x1000C000u, 0x0C00u, "DMAC_SIF", sif::mmio_read, sif::mmio_write},
-    {0x1000E000u, 0x0100u, "DMAC_CTRL", sif::mmio_read, sif::mmio_write},
+    {0x1000E000u, 0x0100u, "DMAC_CTRL", dmac::ctrl_read, dmac::ctrl_write},
     {0x1000F200u, 0x0070u, "SIF", sif::mmio_read, sif::mmio_write},
     {kVuMemBase, kVuMemSize, "VU_MEM", vu_mem_read, vu_mem_write},
 };

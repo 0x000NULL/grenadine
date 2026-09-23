@@ -1,7 +1,8 @@
 // Virtual-clock events and interrupt delivery at safe points (M2.2, DECISIONS #20).
 //
 // Ctx::next_event is the one pending word: the EE cycle at which something scheduled happens
-// (a VBLANK start/end, a timer flag edge, a kernel alarm, the --frames stop), or 0 when
+// (a VBLANK start/end, a timer flag edge, a kernel alarm, a DMA completion (M2.3, ps2/dmac.h),
+// the --frames stop), or 0 when
 // something must be re-examined now (EI, MTC0 Status, an I_MASK or timer register write, the
 // return from an interrupt handler). Whoever runs guest code checks `ctx->cycles >=
 // ctx->next_event` only at safe points and then calls events_service():
@@ -12,7 +13,7 @@
 // So an interrupt lands at a different instruction in the two modes (per unit vs. per block /
 // back-edge); both are deterministic functions of the virtual clock.
 //
-// events_service brings the devices up to ctx->cycles (ps2/timer.h), stops the guest at the
+// events_service brings the devices up to ctx->cycles (ps2/timer.h, ps2/dmac.h), stops the guest at the
 // --frames limit, lets the kernel HLE deliver a pending interrupt (INTC, DMAC or a kernel alarm;
 // kernel.h) and recomputes ctx->next_event. When no thread can run, the kernel advances the
 // clock to events_next_wake() instead of reporting a deadlock.
@@ -26,8 +27,9 @@ namespace ps2 {
 void events_service(recomp::rt::Ctx* ctx);
 
 /// Earliest cycle > the last device sync at which something could wake an idle guest: the
-/// --frames stop, the next kernel alarm, or a VBLANK/timer edge on an INTC line that is unmasked
-/// and has a handler. clock::kNever when nothing is scheduled (a real deadlock).
+/// --frames stop, the next kernel alarm, the next DMA completion, or a VBLANK/timer edge on an
+/// INTC line that is unmasked and has a handler. clock::kNever when nothing is scheduled (a real
+/// deadlock).
 u64 events_next_wake(const recomp::rt::Ctx* ctx);
 
 /// Idle: advances ctx->cycles to `cycle` (cycles that no instruction executes, kept out of the

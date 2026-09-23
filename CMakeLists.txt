@@ -58,4 +58,12 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
             -DOUT=${CMAKE_BINARY_DIR}/e2e/autotests-gate
             -P ${CMAKE_SOURCE_DIR}/tests/e2e/autotests_gate.cmake)
   set_tests_properties(autotests_interp_gate PROPERTIES LABELS e2e TIMEOUT 3000)
+  # host: fileio (STATUS.md M2.4): ps2sdk's libcglue/regress must pass all 14 of its stdio
+  # self-checks against a copy of tests/elf/bin/samples/host, interpreter only (its build waits
+  # out the 120 s profile cap: the sample never exits, tests/e2e/regress.cmake).
+  add_test(NAME e2e_samples_regress
+    COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
+            -DMODE=notranslate -DOUT=${CMAKE_BINARY_DIR}/e2e/samples/regress
+            -P ${CMAKE_SOURCE_DIR}/tests/e2e/regress.cmake)
+  set_tests_properties(e2e_samples_regress PROPERTIES LABELS e2e TIMEOUT 900)
 endif()
