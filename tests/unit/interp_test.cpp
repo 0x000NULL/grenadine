@@ -522,22 +522,22 @@ TEST_CASE("interp: mfsa/mtsa/mtsab/mtsah") {
     c.set(1, 0x12345678u);
     c.set(2, 5);
     c.load({
-        R(sp::MTSA, 0, 1, 0),   // sa = 0x12345678
+        R(sp::MTSA, 0, 1, 0),   // sa = 0x12345678 & 15 = 8 (SA is a 4-bit byte count)
         R(sp::MFSA, 3, 0, 0),
-        RI(ri::MTSAB, 2, 3),    // sa = ((5 ^ 3) & 15) * 8 = 48
+        RI(ri::MTSAB, 2, 3),    // sa = (5 ^ 3) & 15 = 6
         R(sp::MFSA, 4, 0, 0),
-        RI(ri::MTSAH, 2, 1),    // sa = ((5 ^ 1) & 7) * 16 = 64
+        RI(ri::MTSAH, 2, 1),    // sa = ((5 ^ 1) & 7) * 2 = 8
         R(sp::MFSA, 5, 0, 0),
-        RI(ri::MTSAB, 0, 0x1F), // sa = (0x1F & 15) * 8 = 120
+        RI(ri::MTSAB, 0, 0x1F), // sa = 0x1F & 15 = 15
         R(sp::MFSA, 6, 0, 0),
         kBreak,
     });
     c.run();
-    CHECK(c.r(3) == 0x12345678u);
-    CHECK(c.ctx->sa == 120);
-    CHECK(c.r(4) == 48);
-    CHECK(c.r(5) == 64);
-    CHECK(c.r(6) == 120);
+    CHECK(c.r(3) == 8);
+    CHECK(c.ctx->sa == 15);
+    CHECK(c.r(4) == 6);
+    CHECK(c.r(5) == 8);
+    CHECK(c.r(6) == 15);
 }
 
 // ============================================================================ loads / stores
@@ -960,10 +960,11 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
         {"lwc1 (COP1)", M(opc::LWC1, 1, 1, 0), 253, true},
         {"qmfc2 (COP2)", mk_rtype(opc::COP2, c2::QMFC2, 1, 2, 0, 0), 253, true},
         {"vadd (COP2 macro)", mk_rtype(opc::COP2, c2::SPECIAL_MIN | 0xF, 2, 1, 3, c2::s1::VADD), 253, true},
-        {"paddw (MMI0)", MMI(mm::MMI0, 3, 1, 2, mm::mmi0::PADDW), 253, true},
-        {"plzcw (MMI)", MMI(mm::PLZCW, 3, 1, 0), 253, true},
-        {"pmfhl.lw (MMI)", MMI(mm::PMFHL, 3, 0, 0, mm::pmfhl::LW), 253, true},
-        {"psllh (MMI)", MMI(mm::PSLLH, 3, 0, 1, 4), 253, true},
+        // MMI is implemented (M1.4): these execute and the terminating BREAK stops the guest.
+        {"paddw (MMI0) executes", MMI(mm::MMI0, 3, 1, 2, mm::mmi0::PADDW), 251, false},
+        {"plzcw (MMI) executes", MMI(mm::PLZCW, 3, 1, 0), 251, false},
+        {"pmfhl.lw (MMI) executes", MMI(mm::PMFHL, 3, 0, 0, mm::pmfhl::LW), 251, false},
+        {"psllh (MMI) executes", MMI(mm::PSLLH, 3, 0, 1, 4), 251, false},
         {"bc0f (COP0 branch)", mk_itype(opc::COP0, c0::BC0, c0::BC0F, 1), 253, true},
         {"bc1t (COP1 branch)", mk_itype(opc::COP1, c1::BC1, 1, 1), 253, true},
         {"invalid (COP3 opcode 0x13)", 0x4C000000u, 255, true},

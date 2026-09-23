@@ -36,7 +36,7 @@ constexpr u32 jalr(u32 rd, u32 rs) { return mk_rtype(0, rs, 0, rd, 0, 9); }
 constexpr u32 syscall_word() { return mk_rtype(0, 0, 0, 0, 0, 12); }
 constexpr u32 teq(u32 rs, u32 rt) { return mk_rtype(0, rs, rt, 0, 0, 0x34); }
 constexpr u32 mult1(u32 rd, u32 rs, u32 rt) { return mk_rtype(0x1C, rs, rt, rd, 0, 0x18); }
-constexpr u32 paddw(u32 rd, u32 rs, u32 rt) { return mk_rtype(0x1C, rs, rt, rd, 0, 0x08); }
+constexpr u32 kAddS = 0x46041000u;   // add.s $f0,$f2,$f4: COP1, untranslated until M1.5
 constexpr u32 kDmult = 0x0000001Cu;  // SPECIAL funct 0x1C: absent on the R5900 -> Op::Invalid
 constexpr u32 kEret = 0x42000018u;
 
@@ -259,10 +259,11 @@ TEST_CASE("lift: branch in delay slot is not liftable and names the pc") {
     CHECK(text.find("branch in delay slot") != std::string::npos);
 }
 
-TEST_CASE("lift: an MMI op ends the block with Unimplemented at its pc") {
+TEST_CASE("lift: a COP1 op ends the block with Unimplemented at its pc") {
+    // (Was an MMI op until M1.4; MMI is now a plain instruction, see mmi_test.cpp.)
     const IrFunction fn = lift_words({
         addiu(kV0, kZero, 1),   // 0x100000
-        paddw(kV0, kA0, kA1),   // 0x100004: MMI -> interpreter from here
+        kAddS,                  // 0x100004: COP1 -> interpreter from here
         addiu(kV0, kV0, 1),     // 0x100008: not in the same block
         jr(kRa), kNop,          // 0x10000c
     });
@@ -275,8 +276,8 @@ TEST_CASE("lift: an MMI op ends the block with Unimplemented at its pc") {
     CHECK(b0.end == 0x00100008u);
     CHECK(!b0.has_delay_slot);
     REQUIRE(b0.insts.size() == 2);
-    CHECK(b0.insts[1].d.op == r5900::Op::PADDW);
-    CHECK(b0.insts[1].d.group == r5900::Group::Mmi);
+    CHECK(b0.insts[1].d.op == r5900::Op::ADD_S);
+    CHECK(b0.insts[1].d.group == r5900::Group::Cop1);
     const IrBlock& b1 = fn.blocks[1];
     CHECK(b1.start == 0x00100008u);
     CHECK(b1.term == Term::Return);
@@ -298,8 +299,8 @@ TEST_CASE("lift: COP1, ERET and an untranslated delay slot hand over to the inte
     CHECK(!eret.blocks[0].has_delay_slot);
     CHECK(eret.blocks[0].insts.size() == 1);
 
-    // MMI in the slot of a jr: the pair is handed over at the jr's pc, the slot stays paired.
-    const IrFunction slot = lift_words({addiu(kV0, kZero, 1), jr(kRa), paddw(kV0, kA0, kA1)});
+    // COP1 in the slot of a jr: the pair is handed over at the jr's pc, the slot stays paired.
+    const IrFunction slot = lift_words({addiu(kV0, kZero, 1), jr(kRa), kAddS});
     REQUIRE(slot.liftable);
     REQUIRE(slot.blocks.size() == 1);
     CHECK(slot.blocks[0].term == Term::Unimplemented);

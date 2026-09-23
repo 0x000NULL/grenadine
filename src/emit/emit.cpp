@@ -8,6 +8,9 @@
 //   * gpr[0]: reads render as the literal 0, writes are dropped; a load into $zero still performs
 //     the memory read (MMIO side effects), like the interpreter.
 //   * MULT family: LO/HI of the lane, then the LO copy into rd. DIV family: LO/HI only.
+//   * MMI: whole u128 operands (`ctx->gpr[n]`) into the ps2::ops lane helpers, whole u128
+//     results assigned to `ctx->gpr[rd]`; the parallel multiplies/divides assign ctx->lo and
+//     ctx->hi whole from the helper's struct. Same helper, same operand order as interp.cpp.
 //   * Loads/stores: effective address = low 32 bits of base + sign-extended offset; the
 //     unaligned family reads the aligned word/doubleword and merges with ops::*_merge.
 //   * Every store is followed by `if (ctx->exited)` -> account cycles, set pc to what the
@@ -66,6 +69,9 @@ std::string r64(u8 n) { return n == 0 ? std::string("0ull") : fmt("ctx->gpr[%u].
 std::string r32(u8 n) { return n == 0 ? std::string("0u") : fmt("u32(ctx->gpr[%u].d[0])", unsigned(n)); }
 /// Low 64 bits of a GPR as a signed value.
 std::string rs64(u8 n) { return "s64(" + r64(n) + ")"; }
+/// A whole 128-bit GPR (MMI operand). gpr[0] is never written, so reading it is the literal
+/// zero quadword and needs no special case.
+std::string r128(u8 n) { return fmt("ctx->gpr[%u]", unsigned(n)); }
 
 /// Sign-extended 16-bit immediate as a u32 / u64 literal.
 std::string imm_u32(s32 imm) { return imm < 0 ? fmt("u32(%d)", int(imm)) : fmt("%du", int(imm)); }
@@ -208,6 +214,31 @@ private:
         }
         line(fmt("ctx->gpr[%u].d[0] = ", unsigned(n)) + expr + ";");
     }
+    /// Writes all 128 bits of gpr[n] (MMI results; dropped for $zero).
+    void set_gpr128(u8 n, const std::string& expr) {
+        if (n == 0) {
+            line("// write to $zero dropped");
+            return;
+        }
+        line(fmt("ctx->gpr[%u] = ", unsigned(n)) + expr + ";");
+    }
+    /// A parallel-multiply result: HI/LO whole, then rd.
+    void set_mulhilo128(u8 rd, const std::string& call) {
+        open();
+        line("const ops::MulHiLo128 m = " + call + ";");
+        line("ctx->lo = m.lo;");
+        line("ctx->hi = m.hi;");
+        set_gpr128(rd, "m.rd");
+        close();
+    }
+    /// A parallel-divide / PMTHL result: HI/LO whole.
+    void set_hilo128(const std::string& call) {
+        open();
+        line("const ops::HiLo128 m = " + call + ";");
+        line("ctx->lo = m.lo;");
+        line("ctx->hi = m.hi;");
+        close();
+    }
 
     void cycles(u32 n) {
         if (n != 0) line(fmt("RECOMP_BLOCK_CYCLES(ctx, %uu);", n));
@@ -264,7 +295,6 @@ private:
         switch (d.group) {
         case Group::Cop1:
         case Group::Cop2Macro:
-        case Group::Mmi:
         case Group::Invalid:
             return true;
         default:
@@ -366,8 +396,7 @@ private:
         switch (d.group) {
         case Group::Cop1:
         case Group::Cop2Macro:
-        case Group::Mmi:
-            handover(i.pc, cyc_before, "coprocessor / MMI instruction (M1)");
+            handover(i.pc, cyc_before, "coprocessor instruction (M1)");
             return false;
         case Group::Invalid:
             handover(i.pc, cyc_before, "invalid encoding");
@@ -453,7 +482,7 @@ private:
             set_gpr(rd, "ops::sext32(ctx->sa)");
             return true;
         case Op::MTSA:
-            line("ctx->sa = " + r32(rs) + ";");
+            line("ctx->sa = ops::mtsa(" + r32(rs) + ");");
             return true;
         case Op::MTSAB:
             line("ctx->sa = ops::mtsab(" + r32(rs) + ", " + imm_u32(imm) + ");");
@@ -588,6 +617,100 @@ private:
             close();
             return true;
         }
+
+        // -------------------------------------------------------------------------- MMI
+        // Whole-register operands (r128) and whole-register results (set_gpr128), the lane
+        // rules being the same ps2::ops helpers the interpreter calls, in the same operand
+        // order. HI/LO-producing forms assign ctx->lo / ctx->hi whole from the helper's struct.
+        case Op::PLZCW:  // 64-bit result into d[0]; the upper half of rd is kept
+            set_gpr(rd, "ops::plzcw(" + r64(rs) + ")");
+            return true;
+        case Op::PMFHL_LW:
+            set_gpr128(rd, "ops::pmfhl_lw(ctx->hi, ctx->lo)");
+            return true;
+        case Op::PMFHL_UW:
+            set_gpr128(rd, "ops::pmfhl_uw(ctx->hi, ctx->lo)");
+            return true;
+        case Op::PMFHL_SLW:
+            set_gpr128(rd, "ops::pmfhl_slw(ctx->hi, ctx->lo)");
+            return true;
+        case Op::PMFHL_LH:
+            set_gpr128(rd, "ops::pmfhl_lh(ctx->hi, ctx->lo)");
+            return true;
+        case Op::PMFHL_SH:
+            set_gpr128(rd, "ops::pmfhl_sh(ctx->hi, ctx->lo)");
+            return true;
+        case Op::PMTHL_LW:
+            set_hilo128("ops::pmthl_lw(ctx->hi, ctx->lo, " + r128(rs) + ")");
+            return true;
+        case Op::PSLLH:
+        case Op::PSRLH:
+        case Op::PSRAH:
+        case Op::PSLLW:
+        case Op::PSRLW:
+        case Op::PSRAW: {
+            const char* h = d.op == Op::PSLLH ? "psllh" : d.op == Op::PSRLH ? "psrlh" : d.op == Op::PSRAH ? "psrah"
+                          : d.op == Op::PSLLW ? "psllw" : d.op == Op::PSRLW ? "psrlw" : "psraw";
+            set_gpr128(rd, std::string("ops::") + h + "(" + r128(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        }
+        case Op::PSLLVW:
+        case Op::PSRLVW:
+        case Op::PSRAVW: {
+            const char* h = d.op == Op::PSLLVW ? "psllvw" : d.op == Op::PSRLVW ? "psrlvw" : "psravw";
+            set_gpr128(rd, std::string("ops::") + h + "(" + r128(rt) + ", " + r128(rs) + ")");
+            return true;
+        }
+        case Op::QFSRV:
+            set_gpr128(rd, "ops::qfsrv(" + r128(rs) + ", " + r128(rt) + ", ctx->sa)");
+            return true;
+        case Op::PMFHI:
+            set_gpr128(rd, "ctx->hi");
+            return true;
+        case Op::PMFLO:
+            set_gpr128(rd, "ctx->lo");
+            return true;
+        case Op::PMTHI:
+            line("ctx->hi = " + r128(rs) + ";");
+            return true;
+        case Op::PMTLO:
+            line("ctx->lo = " + r128(rs) + ";");
+            return true;
+        // rd <- f(rs, rt)
+        case Op::PADDW: case Op::PSUBW: case Op::PCGTW: case Op::PMAXW:
+        case Op::PADDH: case Op::PSUBH: case Op::PCGTH: case Op::PMAXH:
+        case Op::PADDB: case Op::PSUBB: case Op::PCGTB:
+        case Op::PADDSW: case Op::PSUBSW: case Op::PEXTLW: case Op::PPACW:
+        case Op::PADDSH: case Op::PSUBSH: case Op::PEXTLH: case Op::PPACH:
+        case Op::PADDSB: case Op::PSUBSB: case Op::PEXTLB: case Op::PPACB:
+        case Op::PCEQW: case Op::PMINW: case Op::PADSBH: case Op::PCEQH: case Op::PMINH: case Op::PCEQB:
+        case Op::PADDUW: case Op::PSUBUW: case Op::PEXTUW:
+        case Op::PADDUH: case Op::PSUBUH: case Op::PEXTUH:
+        case Op::PADDUB: case Op::PSUBUB: case Op::PEXTUB:
+        case Op::PINTH: case Op::PCPYLD: case Op::PAND: case Op::PXOR:
+        case Op::PINTEH: case Op::PCPYUD: case Op::POR: case Op::PNOR:
+            set_gpr128(rd, std::string("ops::") + r5900::mnemonic(d.op) + "(" + r128(rs) + ", " + r128(rt) + ")");
+            return true;
+        // rd <- f(rt)
+        case Op::PEXT5: case Op::PPAC5: case Op::PABSW: case Op::PABSH:
+        case Op::PEXEH: case Op::PREVH: case Op::PEXEW: case Op::PROT3W:
+        case Op::PEXCH: case Op::PCPYH: case Op::PEXCW:
+            set_gpr128(rd, std::string("ops::") + r5900::mnemonic(d.op) + "(" + r128(rt) + ")");
+            return true;
+        // HI/LO (+ rd) <- f(rs, rt)
+        case Op::PMULTW: case Op::PMULTUW: case Op::PMULTH: case Op::PHMADH: case Op::PHMSBH:
+            set_mulhilo128(rd, std::string("ops::") + r5900::mnemonic(d.op) + "(" + r128(rs) + ", " + r128(rt) + ")");
+            return true;
+        // HI/LO (+ rd) <- f(HI, LO, rs, rt)
+        case Op::PMADDW: case Op::PMSUBW: case Op::PMADDUW:
+        case Op::PMADDH: case Op::PMSUBH:
+            set_mulhilo128(rd, std::string("ops::") + r5900::mnemonic(d.op) + "(ctx->hi, ctx->lo, " + r128(rs) + ", " +
+                                   r128(rt) + ")");
+            return true;
+        // HI/LO <- f(rs, rt)
+        case Op::PDIVW: case Op::PDIVUW: case Op::PDIVBW:
+            set_hilo128(std::string("ops::") + r5900::mnemonic(d.op) + "(" + r128(rs) + ", " + r128(rt) + ")");
+            return true;
 
         // ------------------------------------------------------------------------ loads
         case Op::LB:
@@ -806,7 +929,7 @@ private:
             transfer(b.fallthrough);
             break;
         case Term::Unimplemented:
-            handover(b.target, cyc, "untranslated instruction (COP1 / COP2 / MMI / ERET / BCz slot pair)");
+            handover(b.target, cyc, "untranslated instruction (COP1 / COP2 / ERET / BCz slot pair)");
             break;
         case Term::Invalid:
             handover(b.target, cyc, "invalid encoding");

@@ -87,9 +87,22 @@ inline void set64(Ctx* ctx, u8 r, u64 v) {
 }
 /// 32-bit result: sign-extended into the low 64 bits.
 inline void set32(Ctx* ctx, u8 r, u32 v) { set64(ctx, r, sext32(v)); }
-/// Full quadword write (LQ).
+/// Full quadword write (LQ and every MMI result).
 inline void set128(Ctx* ctx, u8 r, const u128& v) {
     if (r != 0) ctx->gpr[r] = v;
+}
+/// Whole 128-bit register read (gpr[0] is always zero, so $zero needs no special case).
+inline const u128& r128(const Ctx* ctx, u8 r) { return ctx->gpr[r]; }
+/// HI/LO written whole, as the parallel divides and PMTHL return them.
+inline void set_hilo128(Ctx* ctx, const ops::HiLo128& m) {
+    ctx->lo = m.lo;
+    ctx->hi = m.hi;
+}
+/// The parallel multiply family: HI/LO whole, then rd (skipped for $zero).
+inline void set_mulhilo128(Ctx* ctx, u8 rd, const ops::MulHiLo128& m) {
+    ctx->lo = m.lo;
+    ctx->hi = m.hi;
+    set128(ctx, rd, m.rd);
 }
 
 // ------------------------------------------------------------------------------- logging
@@ -207,11 +220,11 @@ void trap_if(Ctx* ctx, const Decoded& d, u32 pc, bool cond) {
 /// Executes one decoded instruction located at `pc`. Never advances ctx->pc itself (the
 /// caller does, using the returned Flow), so delay slots can be sequenced by interp_step.
 Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
-    // Whole groups that are M1 work: visible, never silently skipped.
+    // Whole groups that are M1 work: visible, never silently skipped. (MMI is implemented:
+    // see the "MMI" cases below.)
     switch (d.group) {
     case Group::Cop1:
     case Group::Cop2Macro:
-    case Group::Mmi:
         unimplemented(ctx, d, pc);
         return next();
     case Group::Invalid:
@@ -289,12 +302,12 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
         set32(ctx, rd, ctx->sa);
         return next();
     case Op::MTSA:
-        ctx->sa = r32(ctx, rs);
+        ctx->sa = ops::mtsa(r32(ctx, rs));
         return next();
-    case Op::MTSAB:  // byte shift amount: SA = ((rs ^ imm) & 15) * 8
+    case Op::MTSAB:  // byte shift amount: SA = (rs ^ imm) & 15 (bytes, see r5900_ops.h)
         ctx->sa = ops::mtsab(r32(ctx, rs), static_cast<u32>(imm));
         return next();
-    case Op::MTSAH:  // halfword shift amount: SA = ((rs ^ imm) & 7) * 16
+    case Op::MTSAH:  // halfword shift amount: SA = ((rs ^ imm) & 7) * 2 (bytes)
         ctx->sa = ops::mtsah(r32(ctx, rs), static_cast<u32>(imm));
         return next();
 
@@ -419,6 +432,288 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
         return next();
     case Op::DIVU1:
         set_muldiv(ctx, 1, ops::divu32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+
+    // -------------------------------------------------------------------------- MMI
+    // Every MMI op reads whole 128-bit registers and writes all 128 bits of rd (set128), the
+    // lane rules being ps2::ops (r5900_ops.h, "MMI" section). The HI/LO-producing forms write
+    // both u128 registers exactly as the helper returns them.
+    case Op::PLZCW:  // 64-bit result: the upper half of rd is kept (r5900_ops.h)
+        set64(ctx, rd, ops::plzcw(r64(ctx, rs)));
+        return next();
+    case Op::PMFHL_LW:
+        set128(ctx, rd, ops::pmfhl_lw(ctx->hi, ctx->lo));
+        return next();
+    case Op::PMFHL_UW:
+        set128(ctx, rd, ops::pmfhl_uw(ctx->hi, ctx->lo));
+        return next();
+    case Op::PMFHL_SLW:
+        set128(ctx, rd, ops::pmfhl_slw(ctx->hi, ctx->lo));
+        return next();
+    case Op::PMFHL_LH:
+        set128(ctx, rd, ops::pmfhl_lh(ctx->hi, ctx->lo));
+        return next();
+    case Op::PMFHL_SH:
+        set128(ctx, rd, ops::pmfhl_sh(ctx->hi, ctx->lo));
+        return next();
+    case Op::PMTHL_LW:
+        set_hilo128(ctx, ops::pmthl_lw(ctx->hi, ctx->lo, r128(ctx, rs)));
+        return next();
+    case Op::PSLLH:
+        set128(ctx, rd, ops::psllh(r128(ctx, rt), sa));
+        return next();
+    case Op::PSRLH:
+        set128(ctx, rd, ops::psrlh(r128(ctx, rt), sa));
+        return next();
+    case Op::PSRAH:
+        set128(ctx, rd, ops::psrah(r128(ctx, rt), sa));
+        return next();
+    case Op::PSLLW:
+        set128(ctx, rd, ops::psllw(r128(ctx, rt), sa));
+        return next();
+    case Op::PSRLW:
+        set128(ctx, rd, ops::psrlw(r128(ctx, rt), sa));
+        return next();
+    case Op::PSRAW:
+        set128(ctx, rd, ops::psraw(r128(ctx, rt), sa));
+        return next();
+    // MMI0
+    case Op::PADDW:
+        set128(ctx, rd, ops::paddw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBW:
+        set128(ctx, rd, ops::psubw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PCGTW:
+        set128(ctx, rd, ops::pcgtw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMAXW:
+        set128(ctx, rd, ops::pmaxw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADDH:
+        set128(ctx, rd, ops::paddh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBH:
+        set128(ctx, rd, ops::psubh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PCGTH:
+        set128(ctx, rd, ops::pcgth(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMAXH:
+        set128(ctx, rd, ops::pmaxh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADDB:
+        set128(ctx, rd, ops::paddb(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBB:
+        set128(ctx, rd, ops::psubb(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PCGTB:
+        set128(ctx, rd, ops::pcgtb(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADDSW:
+        set128(ctx, rd, ops::paddsw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBSW:
+        set128(ctx, rd, ops::psubsw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXTLW:
+        set128(ctx, rd, ops::pextlw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PPACW:
+        set128(ctx, rd, ops::ppacw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADDSH:
+        set128(ctx, rd, ops::paddsh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBSH:
+        set128(ctx, rd, ops::psubsh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXTLH:
+        set128(ctx, rd, ops::pextlh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PPACH:
+        set128(ctx, rd, ops::ppach(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADDSB:
+        set128(ctx, rd, ops::paddsb(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBSB:
+        set128(ctx, rd, ops::psubsb(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXTLB:
+        set128(ctx, rd, ops::pextlb(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PPACB:
+        set128(ctx, rd, ops::ppacb(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXT5:
+        set128(ctx, rd, ops::pext5(r128(ctx, rt)));
+        return next();
+    case Op::PPAC5:
+        set128(ctx, rd, ops::ppac5(r128(ctx, rt)));
+        return next();
+    // MMI1
+    case Op::PABSW:
+        set128(ctx, rd, ops::pabsw(r128(ctx, rt)));
+        return next();
+    case Op::PCEQW:
+        set128(ctx, rd, ops::pceqw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMINW:
+        set128(ctx, rd, ops::pminw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADSBH:
+        set128(ctx, rd, ops::padsbh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PABSH:
+        set128(ctx, rd, ops::pabsh(r128(ctx, rt)));
+        return next();
+    case Op::PCEQH:
+        set128(ctx, rd, ops::pceqh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMINH:
+        set128(ctx, rd, ops::pminh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PCEQB:
+        set128(ctx, rd, ops::pceqb(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADDUW:
+        set128(ctx, rd, ops::padduw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBUW:
+        set128(ctx, rd, ops::psubuw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXTUW:
+        set128(ctx, rd, ops::pextuw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADDUH:
+        set128(ctx, rd, ops::padduh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBUH:
+        set128(ctx, rd, ops::psubuh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXTUH:
+        set128(ctx, rd, ops::pextuh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PADDUB:
+        set128(ctx, rd, ops::paddub(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSUBUB:
+        set128(ctx, rd, ops::psubub(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXTUB:
+        set128(ctx, rd, ops::pextub(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::QFSRV:
+        set128(ctx, rd, ops::qfsrv(r128(ctx, rs), r128(ctx, rt), ctx->sa));
+        return next();
+    // MMI2
+    case Op::PMADDW:
+        set_mulhilo128(ctx, rd, ops::pmaddw(ctx->hi, ctx->lo, r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSLLVW:
+        set128(ctx, rd, ops::psllvw(r128(ctx, rt), r128(ctx, rs)));
+        return next();
+    case Op::PSRLVW:
+        set128(ctx, rd, ops::psrlvw(r128(ctx, rt), r128(ctx, rs)));
+        return next();
+    case Op::PMSUBW:
+        set_mulhilo128(ctx, rd, ops::pmsubw(ctx->hi, ctx->lo, r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMFHI:
+        set128(ctx, rd, ctx->hi);
+        return next();
+    case Op::PMFLO:
+        set128(ctx, rd, ctx->lo);
+        return next();
+    case Op::PINTH:
+        set128(ctx, rd, ops::pinth(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMULTW:
+        set_mulhilo128(ctx, rd, ops::pmultw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PDIVW:
+        set_hilo128(ctx, ops::pdivw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PCPYLD:
+        set128(ctx, rd, ops::pcpyld(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMADDH:
+        set_mulhilo128(ctx, rd, ops::pmaddh(ctx->hi, ctx->lo, r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PHMADH:
+        set_mulhilo128(ctx, rd, ops::phmadh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PAND:
+        set128(ctx, rd, ops::pand(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PXOR:
+        set128(ctx, rd, ops::pxor(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMSUBH:
+        set_mulhilo128(ctx, rd, ops::pmsubh(ctx->hi, ctx->lo, r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PHMSBH:
+        set_mulhilo128(ctx, rd, ops::phmsbh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXEH:
+        set128(ctx, rd, ops::pexeh(r128(ctx, rt)));
+        return next();
+    case Op::PREVH:
+        set128(ctx, rd, ops::prevh(r128(ctx, rt)));
+        return next();
+    case Op::PMULTH:
+        set_mulhilo128(ctx, rd, ops::pmulth(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PDIVBW:
+        set_hilo128(ctx, ops::pdivbw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXEW:
+        set128(ctx, rd, ops::pexew(r128(ctx, rt)));
+        return next();
+    case Op::PROT3W:
+        set128(ctx, rd, ops::prot3w(r128(ctx, rt)));
+        return next();
+    // MMI3
+    case Op::PMADDUW:
+        set_mulhilo128(ctx, rd, ops::pmadduw(ctx->hi, ctx->lo, r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PSRAVW:
+        set128(ctx, rd, ops::psravw(r128(ctx, rt), r128(ctx, rs)));
+        return next();
+    case Op::PMTHI:
+        ctx->hi = r128(ctx, rs);
+        return next();
+    case Op::PMTLO:
+        ctx->lo = r128(ctx, rs);
+        return next();
+    case Op::PINTEH:
+        set128(ctx, rd, ops::pinteh(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PMULTUW:
+        set_mulhilo128(ctx, rd, ops::pmultuw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PDIVUW:
+        set_hilo128(ctx, ops::pdivuw(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PCPYUD:
+        set128(ctx, rd, ops::pcpyud(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::POR:
+        set128(ctx, rd, ops::por(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PNOR:
+        set128(ctx, rd, ops::pnor(r128(ctx, rs), r128(ctx, rt)));
+        return next();
+    case Op::PEXCH:
+        set128(ctx, rd, ops::pexch(r128(ctx, rt)));
+        return next();
+    case Op::PCPYH:
+        set128(ctx, rd, ops::pcpyh(r128(ctx, rt)));
+        return next();
+    case Op::PEXCW:
+        set128(ctx, rd, ops::pexcw(r128(ctx, rt)));
         return next();
 
     // ------------------------------------------------------------------------ loads

@@ -66,13 +66,15 @@ TEST_CASE("ops: 64-bit shifts, the +32 forms, and dsra32 sign") {
 
 TEST_CASE("ops: mtsab / mtsah") {
     CHECK(ops::mtsab(0u, 0u) == 0);
-    CHECK(ops::mtsab(3u, 0u) == 24);
-    CHECK(ops::mtsab(0u, 15u) == 120);
+    CHECK(ops::mtsab(3u, 0u) == 3);              // SA is a byte count
+    CHECK(ops::mtsab(0u, 15u) == 15);
     CHECK(ops::mtsab(0x10u, 0u) == 0);           // only the low 4 bits
-    CHECK(ops::mtsab(5u, 3u) == (6u << 3));      // xor
-    CHECK(ops::mtsah(0u, 7u) == 112);
+    CHECK(ops::mtsab(5u, 3u) == 6u);             // xor
+    CHECK(ops::mtsah(0u, 7u) == 14);             // halfwords -> bytes
     CHECK(ops::mtsah(8u, 0u) == 0);              // only the low 3 bits
-    CHECK(ops::mtsah(1u, 2u) == 48);
+    CHECK(ops::mtsah(1u, 2u) == 6);
+    CHECK(ops::mtsa(0xFFFFu) == 15);             // hardware: MFSA after MTSA 0xFFFF reads 15
+    CHECK(ops::mtsa(16u) == 0);
 }
 
 TEST_CASE("ops: mult / multu / madd place LO and HI sign-extended") {
