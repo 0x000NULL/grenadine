@@ -15,6 +15,9 @@ MSYS_NO_PATHCONV=1 docker compose run --rm -w /work/.verify/tree build \
   make check BUILD_DIR=/work/build/verify > .verify/check.log 2>&1 || rc=$?
 tail -12 .verify/check.log
 git worktree remove --force .verify/tree
+# Inside the container the worktree's .git pointer is a Windows path, so the legal scan there sees
+# an empty file list; run it on the host against the index as well.
+sh tools/legal-scan.sh || rc=1
 if [ "$rc" -eq 0 ] && grep -q RECOMP_CHECK_OK .verify/check.log; then
   echo "VERIFY_HEAD_OK $(git rev-parse --short "$ref")"
 else
