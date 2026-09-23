@@ -1,0 +1,2 @@
+# Own program tests/elf/ee/kintr.c; exits by itself (600 fields is only a guard).
+frames = 600

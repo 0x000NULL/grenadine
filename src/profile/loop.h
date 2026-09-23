@@ -42,6 +42,14 @@ struct LoopOptions {
     const Inventory* prior = nullptr;
     /// Wall-clock cap for one profile run (seconds).
     int timeout_seconds = 120;
+    /// Frame budget of every profile run (M2.5): `--frames N`, so the run stops cleanly at the
+    /// N-th virtual VBLANK start (N * 1001/60000 s of guest time) with its trace written, also for
+    /// a program that never ends. 0 = no budget (the run ends when the guest exits or the wall-clock
+    /// cap kills it, which leaves no trace). Default 600 frames = 10.01 s of guest time.
+    int profile_frames = 600;
+    /// Extra runtime options for every profile run (ProfileOptions::extra_args), e.g. the host:
+    /// directory a test's spec names. Runtime flags only.
+    std::vector<std::string> profile_args;
     /// false: a guest exit status != 0 ends the loop with an error (`recomp build`). true: the
     /// round's trace is used as usual and the status is reported (the autotests runner, where a
     /// test that stops early still has a coverage figure).

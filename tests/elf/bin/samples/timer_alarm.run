@@ -1,0 +1,4 @@
+# ps2sdk kernel/timer_alarm (never ends). Runtime options for `recomp verify --samples`
+# (src/verify/samples.h); why these values: docs/samples-status.md.
+# 300 fields = 5.005 s of guest time: alarms at 1.414, 2, 2.828, 4, 4.242 s; the next at 5.656 s.
+frames = 300

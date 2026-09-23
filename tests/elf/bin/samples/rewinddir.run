@@ -1,0 +1,4 @@
+# ps2sdk libcglue/rewinddir (ends in SleepThread). See docs/samples-status.md.
+# 300 fields = 5.005 s: init_scr + sleep(3), the two listings of host:/, then idle.
+frames = 300
+host = host

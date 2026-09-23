@@ -1,0 +1,84 @@
+Running 14 tests
+
+Test 1: fopen, fclose
+ 
+SUCCESS: all checks passed
+
+
+Test 2: create, remove
+ 
+SUCCESS: all checks passed
+
+
+Test 3: fgets
+ 
+SUCCESS: all checks passed
+
+
+Test 4: fread
+ 
+SUCCESS: all checks passed
+
+
+Test 5: fwrite
+ 
+SUCCESS: all checks passed
+
+
+Test 6: fgetc
+ 
+SUCCESS: all checks passed
+
+
+Test 7: fseek, ftell
+ 
+SUCCESS: all checks passed
+
+
+Test 8: stat file
+ fn testfiles/dummy mode 100666, size 12
+ time Sat Jan  1 00:00:00 2000
+
+
+SUCCESS: all checks passed
+
+
+Test 9: stat dir
+ fn testfiles/ mode 40777, size 0
+ time Sat Jan  1 00:00:00 2000
+
+
+SUCCESS: all checks passed
+
+
+Test 10: mkdir
+ 
+SUCCESS: all checks passed
+
+
+Test 11: rmdir
+ 
+SUCCESS: all checks passed
+
+
+Test 12: opendir, closedir
+ 
+SUCCESS: all checks passed
+
+
+Test 13: readdir, rewinddir
+ entry[0] = dummy
+entry[1] = dummy2
+entry[0] = dummy
+entry[1] = dummy2
+
+SUCCESS: all checks passed
+
+
+Test 14: failed open
+ 
+SUCCESS: all checks passed
+
+
+SUCCESS: all tests passed!
+I am alive

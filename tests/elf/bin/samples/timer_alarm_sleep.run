@@ -1,0 +1,3 @@
+# ps2sdk kernel/timer_alarm_sleep (never ends). See docs/samples-status.md.
+# 600 fields = 10.01 s: DelayThread(350 ms) wakes at 0.35 k s, k = 1..28 (9.80 s); k = 29 is 10.15 s.
+frames = 600

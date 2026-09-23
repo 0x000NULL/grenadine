@@ -119,6 +119,8 @@ LoopResult run_loop(const Image& image, const LoopOptions& opts) {
         popts.trace_path = opts.out_dir / "profile" / ("round" + std::to_string(r) + ".trace.json");
         popts.stdout_capture = opts.out_dir / "profile" / ("round" + std::to_string(r) + ".stdout");
         popts.timeout_seconds = opts.timeout_seconds;
+        popts.frames = opts.profile_frames;
+        popts.extra_args = opts.profile_args;
         res.prof = profile(popts);
         if (!res.prof.ok) {
             res.error = res.prof.error;

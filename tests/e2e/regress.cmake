@@ -10,12 +10,11 @@
 # MODE=default     `recomp build --rounds 2` (translated), for hand runs.
 #
 # regress never exits: after its summary it loops `sleep(10); printf("I am alive\n")`. So
-#  * `recomp build`'s stage-6 profile run hits its 120 s cap and writes no trace, and the build
-#    exits 1 after linking (DECISIONS.md #20, "a frame budget for such programs is M2.5/M2.6").
-#    That exact failure is accepted here when the binary exists; any other build failure is not.
+#  * `recomp build`'s stage-6 profile run stops at its frame budget (--profile-frames, default
+#    600 fields; M2.5, DECISIONS.md #26) with exit 0 and a trace, and the build must exit 0;
 #  * the game runs with `--frames 700` (11.7 s of guest time: the tests, then one sleep(10)).
-# No expected file is frozen (M2.6 freezes sample outputs after review); the checks below are the
-# sample's own verdicts plus what the tests leave in the host directory.
+# The checks below are the sample's own verdicts plus what the tests leave in the host directory;
+# the byte-exact output is tests/elf/bin/samples/regress.expected, checked by samples_gate.
 cmake_minimum_required(VERSION 3.25)
 
 foreach(v RECOMP ROOT MODE OUT)
@@ -56,11 +55,7 @@ if(NOT EXISTS "${binary}")
   message(FATAL_ERROR "recomp build regress (${MODE}) produced no ${binary} (exit ${build_rc})\n--- stdout ---\n${build_out}\n--- stderr ---\n${build_err}")
 endif()
 if(NOT build_rc EQUAL 0)
-  string(FIND "${build_err}" "(exit 124) wrote no readable trace" _capped)
-  if(_capped EQUAL -1)
-    message(FATAL_ERROR "recomp build regress (${MODE}) failed with ${build_rc} for a reason other than the profile run's time cap\n--- stdout ---\n${build_out}\n--- stderr ---\n${build_err}")
-  endif()
-  message(STATUS "recomp build regress (${MODE}): profile run capped at 120 s (never-ending sample, DECISIONS.md #20); binary linked")
+  message(FATAL_ERROR "recomp build regress (${MODE}) exited ${build_rc}\n--- stdout ---\n${build_out}\n--- stderr ---\n${build_err}")
 endif()
 
 # 2. run it against the copied host directory.

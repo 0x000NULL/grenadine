@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "verify/verify.h"
 
@@ -22,6 +23,16 @@ bool write_file(const fs::path& path, const std::string& text) {
     if (!f) return false;
     const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
     return std::fclose(f) == 0 && ok;
+}
+
+bool read_back(const fs::path& path, std::string& out) {
+    std::FILE* f = std::fopen(path.string().c_str(), "rb");
+    if (!f) return false;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+    std::fclose(f);
+    return true;
 }
 
 /// A fake game that prints `stdout_text` (shell-expanded, so `$$` becomes the pid) and writes a
@@ -134,6 +145,109 @@ TEST_CASE("verify: determinism passes for a stable game and fails when stdout ca
 
     // A binary that cannot run is a failure with a reason, never a pass.
     r = verify_determinism(dir / "missing", dir / "missing-work");
+    CHECK_FALSE(r.pass);
+    CHECK_FALSE(r.detail.empty());
+    fs::remove_all(dir);
+}
+
+// ------------------------------------------------------------------ M2.5 hash determinism
+namespace {
+
+/// A fake `--deterministic` game: writes a trace, a hash.json whose frame-2 record holds
+/// `frame2_state` (shell-expanded, so `$$` differs per run) and records the host dir it got.
+fs::path write_fake_hash_game(const fs::path& path, const std::string& frame2_state) {
+    std::string s;
+    s += "#!/bin/sh\n";
+    s += "t=; h=; d=\n";
+    s += "while [ $# -gt 0 ]; do\n";
+    s += "  case \"$1\" in --trace) shift; t=\"$1\";; --hash-out) shift; h=\"$1\";; --host-dir) shift; d=\"$1\";; esac\n";
+    s += "  shift\n";
+    s += "done\n";
+    s += "ls \"$d\"\n";
+    s += "touch \"$d/written-by-the-run\"\n";
+    s += "printf '{\"cycles_total\":10,\"cycles_translated\":0,\"interp_entries\":[],\"indirect_misses\":[]}' > \"$t\"\n";
+    s += "printf '{\"format\":\"recomp-hash-1\",\"mode\":\"interp\",\n\"frames\":[\n' > \"$h\"\n";
+    s += "printf '{\"frame\":1,\"cycle\":10,\"state\":\"aa\",\"stdout_bytes\":0,\"stdout\":\"bb\"},\n' >> \"$h\"\n";
+    s += "printf '{\"frame\":2,\"cycle\":20,\"state\":\"%s\",\"stdout_bytes\":0,\"stdout\":\"bb\"}],\n' \"" + frame2_state +
+         "\" >> \"$h\"\n";
+    s += "printf '\"final\":{\"frame\":2,\"cycle\":25,\"exit_code\":0,\"state_sha256\":\"ss\",\"stdout_bytes\":0,"
+         "\"stdout_sha256\":\"oo\"}}\n' >> \"$h\"\n";
+    s += "exit 0\n";
+    REQUIRE(write_file(path, s));
+    std::error_code ec;
+    fs::permissions(path, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add,
+                    ec);
+    REQUIRE_FALSE(ec);
+    return path;
+}
+
+}  // namespace
+
+TEST_CASE("verify: hash_json_first_diff names the first differing frame record; the summary reads the final record") {
+    const std::string a =
+        "{\"format\":\"recomp-hash-1\",\"mode\":\"interp\",\n\"frames\":[\n"
+        "{\"frame\":1,\"cycle\":10,\"state\":\"aa\",\"stdout_bytes\":0,\"stdout\":\"bb\"},\n"
+        "{\"frame\":2,\"cycle\":20,\"state\":\"cc\",\"stdout_bytes\":0,\"stdout\":\"bb\"}],\n"
+        "\"final\":{\"frame\":2,\"cycle\":25,\"exit_code\":0,\"state_sha256\":\"ss\",\"stdout_bytes\":0,\"stdout_sha256\":\"oo\"}}\n";
+    CHECK(hash_json_first_diff(a, a) == -1);
+    std::string b = a;
+    b.replace(b.find("\"cc\""), 4, "\"cd\"");
+    CHECK(hash_json_first_diff(a, b) == 2);
+    std::string c = a;
+    c.replace(c.find("\"ss\""), 4, "\"st\"");
+    CHECK(hash_json_first_diff(a, c) == 0);
+    // One run recorded fewer frames: the first missing record is named.
+    const std::string d =
+        "{\"format\":\"recomp-hash-1\",\"mode\":\"interp\",\n\"frames\":[\n"
+        "{\"frame\":1,\"cycle\":10,\"state\":\"aa\",\"stdout_bytes\":0,\"stdout\":\"bb\"}],\n"
+        "\"final\":{\"frame\":1,\"cycle\":15,\"exit_code\":0,\"state_sha256\":\"ss\",\"stdout_bytes\":0,\"stdout_sha256\":\"oo\"}}\n";
+    CHECK(hash_json_first_diff(a, d) == 1);  // frame 1's line differs in its trailing "]," vs ","
+    std::uint64_t n = 0;
+    std::string ss, so;
+    REQUIRE(hash_json_summary(a, n, ss, so));
+    CHECK(n == 2);
+    CHECK(ss == "ss");
+    CHECK(so == "oo");
+    CHECK_FALSE(hash_json_summary("{\"cycles_total\":1}", n, ss, so));
+}
+
+TEST_CASE("verify: hash determinism passes for a stable game, names the frame of a leak, gives every run a fresh host dir") {
+    const fs::path dir = fs::temp_directory_path() / "recomp-verify-test-hashdet";
+    fs::remove_all(dir);
+    REQUIRE(fs::create_directories(dir / "host" / "sub"));
+    REQUIRE(write_file(dir / "host" / "sub" / "f", "x"));
+
+    DeterminismOptions o;
+    o.binary = write_fake_hash_game(dir / "stable.sh", "cc");
+    o.work_dir = dir / "stable-work";
+    o.host_dir = dir / "host";
+    o.frames = 2;
+    o.jobs = 3;
+    DeterminismReport r = verify_determinism_hash(o);
+    CHECK_MESSAGE(r.pass, r.detail);
+    CHECK(r.exit_codes == std::vector<int>{0, 0, 0});
+    CHECK(r.first_diff_frame == -1);
+    CHECK(r.frame_records == 2);
+    CHECK(r.final_state_sha256 == "ss");
+    CHECK(fs::is_regular_file(dir / "stable-work" / "run3" / "hash.json"));
+    // Each run saw the pristine copy (not the file the previous run added) and the source is untouched.
+    std::string first_ls;
+    REQUIRE(read_back(r.stdout_paths[2], first_ls));
+    CHECK(first_ls == "sub\n");
+    CHECK_FALSE(fs::exists(dir / "host" / "written-by-the-run"));
+
+    o.binary = write_fake_hash_game(dir / "leak.sh", "$$");
+    o.work_dir = dir / "leak-work";
+    o.jobs = 1;
+    r = verify_determinism_hash(o);
+    CHECK_FALSE(r.pass);
+    CHECK(r.first_diff_frame == 2);
+    CHECK(r.first_diff_run == 2);
+    CHECK(r.detail.find("first at frame 2") != std::string::npos);
+
+    o.binary = dir / "missing";
+    o.work_dir = dir / "missing-work";
+    r = verify_determinism_hash(o);
     CHECK_FALSE(r.pass);
     CHECK_FALSE(r.detail.empty());
     fs::remove_all(dir);

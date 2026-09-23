@@ -1,0 +1,4 @@
+# ps2sdk kernel/systemTime (prints forever). See docs/samples-status.md. No .expected: every line
+# prints a clock difference that depends on the cycle cost of printf, which differs between the
+# interpreter and translated code; the gate is determinism only.
+frames = 30

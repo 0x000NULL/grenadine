@@ -60,13 +60,23 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
             -P ${CMAKE_SOURCE_DIR}/tests/e2e/autotests_gate.cmake)
   set_tests_properties(autotests_interp_gate PROPERTIES LABELS e2e TIMEOUT 3000)
   # host: fileio (STATUS.md M2.4): ps2sdk's libcglue/regress must pass all 14 of its stdio
-  # self-checks against a copy of tests/elf/bin/samples/host, interpreter only (its build waits
-  # out the 120 s profile cap: the sample never exits, tests/e2e/regress.cmake).
+  # self-checks against a copy of tests/elf/bin/samples/host, interpreter only (the sample never
+  # exits; its profile run stops at the --profile-frames budget, tests/e2e/regress.cmake).
   add_test(NAME e2e_samples_regress
     COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
             -DMODE=notranslate -DOUT=${CMAKE_BINARY_DIR}/e2e/samples/regress
             -P ${CMAKE_SOURCE_DIR}/tests/e2e/regress.cmake)
   set_tests_properties(e2e_samples_regress PROPERTIES LABELS e2e TIMEOUT 900)
+  # Samples floor (STATUS.md M2.5/M2.6): `recomp verify --samples` in interp mode over every
+  # tests/elf/bin/samples/<name>.elf with a .run spec: 3 --deterministic runs with identical
+  # hash.json, stdout == .expected where one is frozen; fails below tests/elf/bin/samples/FLOOR.
+  add_test(NAME samples_gate
+    COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp>
+            -DDIR=${CMAKE_SOURCE_DIR}/tests/elf/bin/samples
+            -DFLOOR=${CMAKE_SOURCE_DIR}/tests/elf/bin/samples/FLOOR
+            -DOUT=${CMAKE_BINARY_DIR}/e2e/samples-gate
+            -P ${CMAKE_SOURCE_DIR}/tests/e2e/samples_gate.cmake)
+  set_tests_properties(samples_gate PROPERTIES LABELS e2e TIMEOUT 1800)
   # Translator-vs-interpreter differential fuzzer (STATUS.md M1.8, DECISIONS.md #17): replay every
   # minimized regression case, then a fixed-seed smoke run, so every commit keeps parity.
   if(TARGET recomp_fuzz)

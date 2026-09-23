@@ -10,6 +10,12 @@
 // exists (the layout `recomp build` packages into dist/<triple>/<title>/, src/package), else the
 // directory of this executable. The working directory is never used, so a game finds the same
 // files wherever it is started from.
+// --deterministic (M2.5): the run is a pure function of the binary, its options and the host:
+// directory contents. Nothing in the runtime reads a host clock, a random source or the
+// environment (the M2.5 audit, DECISIONS.md #26), the virtual clock gives every frame a fixed
+// cycle budget, and there is no vsync pacing to switch off yet; the flag records the promise,
+// turns the state hash on and prints the final SHA-256s to stderr. --hash-out <path> (implies
+// --deterministic) also writes hash.json there: per-frame and final hashes, recomp/state_hash.h.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +31,7 @@
 #include "recomp/dispatch.h"
 #include "recomp/image.h"
 #include "recomp/mem.h"
+#include "recomp/state_hash.h"
 #include "recomp/trace.h"
 
 #ifdef _WIN32
@@ -49,7 +56,7 @@ constexpr recomp::u32 kInitialSp = 0x02000000u - 16;
 void usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s [--headless] [--frames N] [--trace <path>] [--dump-dir <dir>] "
-                 "[--host-dir <dir>] [--no-translate]\n",
+                 "[--host-dir <dir>] [--no-translate] [--deterministic] [--hash-out <path>]\n",
                  argv0);
 }
 
@@ -90,6 +97,8 @@ int main(int argc, char** argv) {
 
     const char* trace_path = nullptr;
     const char* host_dir = nullptr;
+    const char* hash_out = nullptr;
+    bool deterministic = false;
     bool translate = true;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
@@ -97,8 +106,11 @@ int main(int argc, char** argv) {
             // Always headless at M0.
         } else if (std::strcmp(a, "--no-translate") == 0) {
             translate = false;
+        } else if (std::strcmp(a, "--deterministic") == 0) {
+            deterministic = true;
         } else if (std::strcmp(a, "--frames") == 0 || std::strcmp(a, "--dump-dir") == 0 ||
-                   std::strcmp(a, "--trace") == 0 || std::strcmp(a, "--host-dir") == 0) {
+                   std::strcmp(a, "--trace") == 0 || std::strcmp(a, "--host-dir") == 0 ||
+                   std::strcmp(a, "--hash-out") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "recomp: %s needs an argument\n", a);
                 usage(argv[0]);
@@ -107,6 +119,10 @@ int main(int argc, char** argv) {
             const char* value = argv[++i];
             if (std::strcmp(a, "--trace") == 0) trace_path = value;
             if (std::strcmp(a, "--host-dir") == 0) host_dir = value;
+            if (std::strcmp(a, "--hash-out") == 0) {
+                hash_out = value;
+                deterministic = true;
+            }
             if (std::strcmp(a, "--frames") == 0) {
                 char* end = nullptr;
                 const unsigned long long n = std::strtoull(value, &end, 10);
@@ -161,11 +177,25 @@ int main(int argc, char** argv) {
     ctx->pc = image.entry;
     ctx->gpr[29].d[0] = kInitialSp;
 
+    StateRecorder recorder(translate ? "translated" : "interp");
+    if (deterministic) recorder.attach();
+
     const int exit_code = run(ctx, g_recomp_entries, translate);
     ps2::mmio_flush(ctx);
     std::fflush(stdout);
 
     int rc = exit_code;
+    if (deterministic) {
+        recorder.finish(ctx);
+        recorder.detach();
+        std::fprintf(stderr, "recomp: deterministic: %llu frame records, final state sha256 %s, stdout sha256 %s\n",
+                     static_cast<unsigned long long>(recorder.frames().size()), recorder.final_state_sha256().c_str(),
+                     recorder.final_stdout_sha256().c_str());
+        if (hash_out && !recorder.write_json(hash_out)) {
+            std::fprintf(stderr, "recomp: could not write hash to %s\n", hash_out);
+            if (rc == 0) rc = 3;
+        }
+    }
     if (trace_path && !trace_write_json(trace, trace_path)) {
         std::fprintf(stderr, "recomp: could not write trace to %s\n", trace_path);
         if (rc == 0) rc = 3;

@@ -1,0 +1,4 @@
+# ps2sdk kernel/timer_alarm_stop (never ends). See docs/samples-status.md.
+# 420 fields = 7.007 s: 2 s alarm at 2 and 4 s, 5 s alarm at 5 s releases the one due at 6 s;
+# the next event is the 5 s alarm at 10 s.
+frames = 420

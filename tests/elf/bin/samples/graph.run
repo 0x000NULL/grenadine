@@ -1,0 +1,3 @@
+# ps2sdk graph (renders, then SleepThread). Prints nothing: determinism hash only (the GS
+# register file is part of the hashed state). See docs/samples-status.md.
+frames = 120

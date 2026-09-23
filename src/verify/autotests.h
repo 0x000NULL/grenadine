@@ -69,6 +69,23 @@ struct BuildOutcome {
     std::vector<double> round_coverage;
 };
 
+/// How build_elf builds (the in-process pipeline).
+struct BuildParams {
+    std::filesystem::path recomp_root;  // the checkout holding cmake/game.cmake
+    int jobs = 3;                       // ninja cap
+    int translated_rounds = 5;          // profile-loop rounds (cap 5)
+    int timeout_seconds = 60;           // wall-clock cap of one profile run
+    int profile_frames = 600;           // frame budget of one profile run (LoopOptions)
+    std::vector<std::string> profile_args;  // extra runtime options of the profile runs
+};
+
+/// Builds `elf` in `mode` under `work_dir` (created by the caller) for x86_64-linux: stages 1-5
+/// with no translated function (interp), or the fixed-point profile loop of `recomp build`
+/// (translated; a guest that exits non-zero still yields its round's trace). Shared by
+/// pipeline_builder and the samples runner (verify/samples.h).
+BuildOutcome build_elf(const std::filesystem::path& elf, Mode mode, const std::filesystem::path& work_dir,
+                       const BuildParams& params);
+
 /// Builds `tc` in `mode` under `work_dir` (created by the caller). The real one is
 /// pipeline_builder(); the unit test passes stand-ins that write shell scripts.
 using BuildFn = std::function<BuildOutcome(const TestCase& tc, Mode mode, const std::filesystem::path& work_dir)>;

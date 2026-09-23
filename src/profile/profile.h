@@ -11,6 +11,7 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "recomp/trace.h"
 
@@ -22,8 +23,12 @@ struct ProfileOptions {
     /// Where the game writes its trace (`--trace <path>`); the parent directory is created.
     std::filesystem::path trace_path;
     /// `--frames N` handed to the game when > 0 (the runtime stops at the N-th VBLANK since M2.2).
-    /// 0 = no limit: the profile run must see the whole program, not its first frame.
+    /// 0 = no limit. The profile loop passes its frame budget here (LoopOptions::profile_frames,
+    /// M2.5), so a program that never ends still stops cleanly with a trace.
     int frames = 0;
+    /// Further runtime options appended after the standard ones, one argv entry each (e.g.
+    /// `--host-dir <dir>`, `--no-translate`, `--hash-out <path>`). Must not contain '"'.
+    std::vector<std::string> extra_args;
     /// Scripted-input file. Accepted, unused at M0 (the runtime has no input yet).
     std::filesystem::path input_script;
     /// The game's stdout goes here byte for byte (stage 7 compares it against `.expected`);
@@ -45,7 +50,7 @@ struct ProfileResult {
     double coverage = 0.0;
 };
 
-/// Runs `<binary> --headless [--frames N] --trace <trace_path>` with stdout/stderr redirected to
+/// Runs `<binary> --headless [--frames N] --trace <trace_path> [extra_args]` with stdout/stderr redirected to
 /// the capture files, then loads the trace. `ok` is false when the binary could not be started
 /// or the trace could not be read (a non-zero `exit_code` alone is not a failure: it is the
 /// guest's exit status, reported for the caller to judge).

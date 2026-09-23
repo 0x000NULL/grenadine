@@ -121,6 +121,12 @@ ProfileResult profile(const ProfileOptions& opts) {
         res.error = "profile: paths must not contain double quotes";
         return res;
     }
+    for (const std::string& a : opts.extra_args) {
+        if (a.find('"') != std::string::npos) {
+            res.error = "profile: runtime arguments must not contain double quotes";
+            return res;
+        }
+    }
     for (const fs::path& p : {trace_path, stdout_capture}) {
         const fs::path dir = p.parent_path();
         if (dir.empty()) continue;
@@ -143,6 +149,7 @@ ProfileResult profile(const ProfileOptions& opts) {
     if (opts.frames > 0) cmd += " --frames " + std::to_string(opts.frames);
     cmd += " --trace " +
            quoted(slashes(trace_path));
+    for (const std::string& a : opts.extra_args) cmd += " " + quoted(a);
     cmd += " > " + quoted(slashes(stdout_capture)) + " 2> " + quoted(slashes(stderr_capture));
 
     const int rc = std::system(cmd.c_str());

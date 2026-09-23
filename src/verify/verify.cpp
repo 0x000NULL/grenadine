@@ -5,6 +5,11 @@
 #include <cstdio>
 #include <string>
 #include <system_error>
+#include <utility>
+
+#ifndef _WIN32
+#include <thread>
+#endif
 
 #include "profile/profile.h"
 
@@ -62,7 +67,192 @@ std::string printable(const std::string& line) {
     return out;
 }
 
+/// Splits `text` into lines (without their '\n').
+std::vector<std::string> split_lines(const std::string& text) {
+    std::vector<std::string> out;
+    size_t begin = 0;
+    while (begin < text.size()) {
+        size_t end = text.find('\n', begin);
+        if (end == std::string::npos) end = text.size();
+        out.push_back(text.substr(begin, end - begin));
+        begin = end + 1;
+    }
+    return out;
+}
+
+/// The unsigned integer after `"key":` in `line`; false when absent.
+bool field_u64(const std::string& line, const char* key, unsigned long long& out) {
+    const std::string k = std::string("\"") + key + "\":";
+    const size_t p = line.find(k);
+    if (p == std::string::npos) return false;
+    size_t i = p + k.size();
+    if (i >= line.size() || line[i] < '0' || line[i] > '9') return false;
+    unsigned long long v = 0;
+    while (i < line.size() && line[i] >= '0' && line[i] <= '9') v = v * 10 + static_cast<unsigned>(line[i++] - '0');
+    out = v;
+    return true;
+}
+
+/// The string after `"key":"` in `line`; empty when absent.
+std::string field_str(const std::string& line, const char* key) {
+    const std::string k = std::string("\"") + key + "\":\"";
+    const size_t p = line.find(k);
+    if (p == std::string::npos) return "";
+    const size_t b = p + k.size();
+    const size_t e = line.find('"', b);
+    return e == std::string::npos ? "" : line.substr(b, e - b);
+}
+
+/// Recursive copy of `from` into the (new) directory `to`; false with `err` on failure.
+bool copy_tree(const fs::path& from, const fs::path& to, std::string& err) {
+    std::error_code ec;
+    fs::remove_all(to, ec);
+    fs::create_directories(to, ec);
+    if (ec) {
+        err = "cannot create " + slashes(to) + ": " + ec.message();
+        return false;
+    }
+    if (from.empty()) return true;
+    fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        err = "cannot copy " + slashes(from) + " to " + slashes(to) + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
+
+long long hash_json_first_diff(const std::string& a, const std::string& b) {
+    if (a == b) return -1;
+    const std::vector<std::string> la = split_lines(a), lb = split_lines(b);
+    const size_t n = std::max(la.size(), lb.size());
+    for (size_t i = 0; i < n; ++i) {
+        const std::string* x = i < la.size() ? &la[i] : nullptr;
+        const std::string* y = i < lb.size() ? &lb[i] : nullptr;
+        if (x && y && *x == *y) continue;
+        // A frame record line starts with {"frame":N ; the final record is on the "final" line.
+        for (const std::string* line : {x, y}) {
+            if (!line || line->rfind("{\"frame\":", 0) != 0) continue;
+            unsigned long long f = 0;
+            if (field_u64(*line, "frame", f)) return static_cast<long long>(f);
+        }
+        return 0;
+    }
+    return 0;
+}
+
+bool hash_json_summary(const std::string& text, std::uint64_t& frame_records, std::string& state_sha256,
+                       std::string& stdout_sha256) {
+    if (text.rfind("{\"format\":\"recomp-hash-1\"", 0) != 0) return false;
+    frame_records = 0;
+    state_sha256.clear();
+    stdout_sha256.clear();
+    for (const std::string& line : split_lines(text)) {
+        if (line.rfind("{\"frame\":", 0) == 0) ++frame_records;
+        if (line.rfind("\"final\":", 0) == 0) {
+            state_sha256 = field_str(line, "state_sha256");
+            stdout_sha256 = field_str(line, "stdout_sha256");
+        }
+    }
+    return true;
+}
+
+DeterminismReport verify_determinism_hash(const DeterminismOptions& opts) {
+    DeterminismReport rep;
+    const int runs = std::max(opts.runs, 2);
+    std::error_code ec;
+    fs::create_directories(opts.work_dir, ec);
+    if (ec) {
+        rep.detail = "verify: cannot create " + slashes(opts.work_dir) + ": " + ec.message();
+        return rep;
+    }
+    struct Run {
+        profile::ProfileOptions po;
+        profile::ProfileResult pr;
+        fs::path hash;
+        std::string setup_error;
+    };
+    std::vector<Run> rs(static_cast<size_t>(runs));
+    for (int i = 0; i < runs; ++i) {
+        Run& r = rs[static_cast<size_t>(i)];
+        const fs::path dir = opts.work_dir / ("run" + std::to_string(i + 1));
+        fs::remove_all(dir, ec);
+        const fs::path host = dir / "host";
+        if (!copy_tree(opts.host_dir, host, r.setup_error)) continue;
+        r.hash = dir / "hash.json";
+        r.po.binary = opts.binary;
+        r.po.trace_path = dir / "trace.json";
+        r.po.stdout_capture = dir / "stdout";
+        r.po.timeout_seconds = opts.timeout_seconds;
+        r.po.frames = static_cast<int>(std::min<std::uint64_t>(opts.frames, 1000000000u));
+        r.po.extra_args = {"--deterministic", "--hash-out", slashes(fs::absolute(r.hash, ec)), "--host-dir",
+                           slashes(fs::absolute(host, ec))};
+        if (opts.no_translate) r.po.extra_args.push_back("--no-translate");
+        for (const std::string& a : opts.extra_args) r.po.extra_args.push_back(a);
+    }
+    auto run_one = [](Run* r) {
+        if (r->setup_error.empty()) r->pr = profile::profile(r->po);
+    };
+#ifndef _WIN32
+    const int jobs = std::max(1, opts.jobs);
+    for (int base = 0; base < runs; base += jobs) {
+        std::vector<std::thread> ts;
+        for (int i = base; i < std::min(runs, base + jobs); ++i) ts.emplace_back(run_one, &rs[static_cast<size_t>(i)]);
+        for (std::thread& t : ts) t.join();
+    }
+#else
+    for (Run& r : rs) run_one(&r);
+#endif
+
+    std::string first;
+    for (int i = 0; i < runs; ++i) {
+        const Run& r = rs[static_cast<size_t>(i)];
+        const std::string tag = "run" + std::to_string(i + 1);
+        rep.exit_codes.push_back(r.pr.exit_code);
+        rep.stdout_paths.push_back(r.po.stdout_capture);
+        rep.hash_paths.push_back(r.hash);
+        rep.trace_paths.push_back(r.po.trace_path);
+        if (!r.setup_error.empty()) {
+            rep.detail = "verify: " + tag + ": " + r.setup_error;
+            return rep;
+        }
+        if (!r.pr.ok) {
+            rep.detail = "verify: " + tag + ": " + r.pr.error;
+            return rep;
+        }
+        std::string text;
+        if (!read_text(r.hash, text)) {
+            rep.detail = "verify: " + tag + " (exit " + std::to_string(r.pr.exit_code) + ") wrote no " + slashes(r.hash);
+            return rep;
+        }
+        if (i == 0) {
+            first = std::move(text);
+            if (!hash_json_summary(first, rep.frame_records, rep.final_state_sha256, rep.final_stdout_sha256)) {
+                rep.detail = "verify: " + slashes(r.hash) + " is not a recomp hash file";
+                return rep;
+            }
+            continue;
+        }
+        if (r.pr.exit_code != rep.exit_codes[0]) {
+            rep.detail = "verify: exit code differs: run1 " + std::to_string(rep.exit_codes[0]) + ", " + tag + " " +
+                         std::to_string(r.pr.exit_code);
+            rep.first_diff_run = i + 1;
+            return rep;
+        }
+        const long long d = hash_json_first_diff(first, text);
+        if (d >= 0) {
+            rep.first_diff_frame = d;
+            rep.first_diff_run = i + 1;
+            rep.detail = "verify: hash.json of " + tag + " differs from run1 " +
+                         (d > 0 ? "first at frame " + std::to_string(d) : std::string("in the final record")) + " (" +
+                         slashes(r.hash) + " vs " + slashes(rs[0].hash) + ")";
+            return rep;
+        }
+    }
+    rep.pass = true;
+    return rep;
+}
 
 VerifyReport compare_bytes(const std::string& got, const std::string& want, const std::string& got_name,
                            const std::string& want_name) {

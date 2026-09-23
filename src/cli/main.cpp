@@ -23,6 +23,7 @@
 #include "profile/profile.h"
 #include "recomp/trace.h"
 #include "verify/autotests.h"
+#include "verify/samples.h"
 #include "verify/verify.h"
 
 namespace {
@@ -137,7 +138,12 @@ int cmd_lift(int argc, char** argv) {
 
 // `recomp build <rom|elf> --platform ps2 --target <triple> [--out out] [--rounds N]
 // [--no-translate] [--strict] [--jobs N] [--build-dir <dir>] [--expect <file>] [--dist <dir>]
-// [--no-package]`: the whole pipeline.
+// [--no-package] [--profile-frames N]`: the whole pipeline.
+//
+// Every profile run gets a frame budget (--profile-frames, default 600 = 10.01 s of guest time,
+// 0 = none; M2.5): it stops cleanly at that VBLANK with its trace, so a program that never ends
+// (most ps2sdk samples, every game) still yields a trace and a coverage figure. --expect compares
+// the output of that budgeted run.
 //
 // Round r (r <= --rounds, default and cap 5): ingest once, then discover (seeded by
 // <out>/<title>/inventory.json when present, plus everything earlier rounds learned) -> lift
@@ -214,6 +220,7 @@ int cmd_build(int argc, char** argv) {
     std::string dist_arg;
     int rounds = 5;
     int jobs = 3;
+    int profile_frames = 600;
     bool no_translate = false;
     bool no_package = false;
     bool strict = false;
@@ -222,6 +229,12 @@ int cmd_build(int argc, char** argv) {
         const char* a = argv[i];
         const bool has_value = i + 1 < argc;
         if (std::strcmp(a, "--platform") == 0 && has_value) platform = argv[++i];
+        else if (std::strcmp(a, "--profile-frames") == 0 && has_value) {
+            char* end = nullptr;
+            const long v = std::strtol(argv[++i], &end, 10);
+            if (!end || *end != '\0' || v < 0 || v > 1000000000L) bad = true;
+            else profile_frames = static_cast<int>(v);
+        }
         else if (std::strcmp(a, "--target") == 0 && has_value) target_triple = argv[++i];
         else if (std::strcmp(a, "--out") == 0 && has_value) out_root = argv[++i];
         else if (std::strcmp(a, "--build-dir") == 0 && has_value) build_dir_arg = argv[++i];
@@ -239,7 +252,7 @@ int cmd_build(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: recomp build <rom|elf> --platform ps2 --target <triple> [--out out] [--rounds N]\n"
                      "                    [--no-translate] [--strict] [--jobs N] [--build-dir <dir>]\n"
-                     "                    [--expect <file>] [--dist <dir>] [--no-package]\n"
+                     "                    [--expect <file>] [--dist <dir>] [--no-package] [--profile-frames N]\n"
                      "targets:");
         for (const std::string& t : recomp::link::known_triples()) std::fprintf(stderr, " %s", t.c_str());
         std::fprintf(stderr, "\n");
@@ -330,6 +343,7 @@ int cmd_build(int argc, char** argv) {
     loop_opts.link = lopts;
     loop_opts.link.build_dir = build_dir_for(linux_target, true);
     loop_opts.prior = have_prior ? &prior : nullptr;
+    loop_opts.profile_frames = profile_frames;
     const recomp::profile::LoopResult loop = recomp::profile::run_loop(image, loop_opts);
     if (!loop.ok) {
         std::fprintf(stderr, "recomp: %s\n", loop.error.c_str());
@@ -507,6 +521,127 @@ int cmd_verify_autotests(int argc, char** argv) {
     return 0;
 }
 
+// `recomp verify --samples <dir> [--mode interp|translated|both] [--out <dir>] [--runs N] [--jobs N]
+// [--timeout S] [--rounds N]`: the ps2sdk samples runner (src/verify/samples.h). Every
+// <dir>/<name>.elf with a <name>.run spec is built in each mode, run --runs times (default 3)
+// with --deterministic --hash-out (hash files must be byte-identical) and, when <name>.expected
+// exists, its stdout compared byte for byte. Writes <out>/samples.json and <out>/samples.md
+// (--out defaults to out/samples), prints the table and `samples: interp P/N translated P/N` on
+// stdout, progress on stderr. Exit 0 when every sample was attempted (gating on the counts is the
+// caller's job), 1 when nothing was found or a report could not be written, 2 on usage errors.
+int cmd_verify_samples(int argc, char** argv) {
+    using namespace build_detail;
+    namespace sm = recomp::verify::samples;
+    namespace at = recomp::verify::autotests;
+    std::string dir_arg;
+    std::string mode_arg = "interp";
+    std::string out_arg = "out/samples";
+    sm::Options opts;
+    bool bad = false;
+    for (int i = 2; i < argc; ++i) {
+        const char* a = argv[i];
+        const bool has_value = i + 1 < argc;
+        if (std::strcmp(a, "--samples") == 0 && has_value) dir_arg = argv[++i];
+        else if (std::strcmp(a, "--mode") == 0 && has_value) mode_arg = argv[++i];
+        else if (std::strcmp(a, "--out") == 0 && has_value) out_arg = argv[++i];
+        else if (std::strcmp(a, "--runs") == 0 && has_value) opts.runs = std::atoi(argv[++i]);
+        else if (std::strcmp(a, "--jobs") == 0 && has_value) opts.jobs = std::atoi(argv[++i]);
+        else if (std::strcmp(a, "--timeout") == 0 && has_value) opts.timeout_seconds = std::atoi(argv[++i]);
+        else if (std::strcmp(a, "--rounds") == 0 && has_value) opts.translated_rounds = std::atoi(argv[++i]);
+        else bad = true;
+    }
+    if (mode_arg == "interp") opts.modes = {at::Mode::Interp};
+    else if (mode_arg == "translated") opts.modes = {at::Mode::Translated};
+    else if (mode_arg == "both") opts.modes = {at::Mode::Interp, at::Mode::Translated};
+    else bad = true;
+    if (bad || dir_arg.empty() || opts.runs < 2 || opts.jobs < 1 || opts.timeout_seconds < 1 || opts.translated_rounds < 1) {
+        std::fprintf(stderr,
+                     "usage: recomp verify --samples <dir> [--mode interp|translated|both] [--out <dir>] [--runs N>=2]\n"
+                     "                     [--jobs N] [--timeout seconds] [--rounds N]\n");
+        return 2;
+    }
+    const fs::path root = recomp::link::find_recomp_root();
+    if (root.empty()) {
+        std::fprintf(stderr, "recomp: cannot locate the recomp checkout (no cmake/game.cmake above the executable; set RECOMP_ROOT)\n");
+        return 1;
+    }
+    opts.dir = dir_arg;
+    opts.out = out_arg;
+    if (sm::find_samples(opts.dir).empty()) {
+        std::fprintf(stderr, "recomp: no <name>.elf with a sibling <name>.run under %s\n", dir_arg.c_str());
+        return 1;
+    }
+    const std::vector<sm::Result> results = sm::run_all(opts, root, stderr);
+    const std::string md = sm::report_markdown(results);
+    const fs::path json_path = opts.out / "samples.json";
+    const fs::path md_path = opts.out / "samples.md";
+    if (!write_text(json_path, sm::report_json(results)) || !write_text(md_path, md)) {
+        std::fprintf(stderr, "recomp: cannot write %s / %s\n", slashes(json_path).c_str(), slashes(md_path).c_str());
+        return 1;
+    }
+    std::fputs(md.c_str(), stdout);
+    std::fprintf(stderr, "samples: reports in %s and %s\n", slashes(json_path).c_str(), slashes(md_path).c_str());
+    return 0;
+}
+
+// `recomp verify --determinism <binary> [--runs N] [--frames N] [--no-translate] [--host-dir <dir>]
+// [--work <dir>] [--jobs N] [--timeout S]`: PLAN.md 7(d). Runs the binary N times (default 3) with
+// --deterministic --hash-out (verify.h verify_determinism_hash; every run gets a fresh copy of
+// --host-dir, or an empty directory) and compares the hash.json files byte for byte. Prints one line
+// per run and `determinism: pass ...` or `determinism: FAIL ... first differing frame F`. Exit 0 iff
+// the runs agree. --work defaults to <binary>.determinism/.
+int cmd_verify_determinism(int argc, char** argv) {
+    using namespace build_detail;
+    recomp::verify::DeterminismOptions d;
+    std::string work_arg;
+    bool bad = false;
+    for (int i = 2; i < argc; ++i) {
+        const char* a = argv[i];
+        const bool has_value = i + 1 < argc;
+        if (std::strcmp(a, "--determinism") == 0 && has_value) d.binary = argv[++i];
+        else if (std::strcmp(a, "--runs") == 0 && has_value) d.runs = std::atoi(argv[++i]);
+        else if (std::strcmp(a, "--frames") == 0 && has_value) {
+            char* end = nullptr;
+            const long long v = std::strtoll(argv[++i], &end, 10);
+            if (!end || *end != '\0' || v < 0) bad = true;
+            else d.frames = static_cast<std::uint64_t>(v);
+        }
+        else if (std::strcmp(a, "--no-translate") == 0) d.no_translate = true;
+        else if (std::strcmp(a, "--host-dir") == 0 && has_value) d.host_dir = argv[++i];
+        else if (std::strcmp(a, "--work") == 0 && has_value) work_arg = argv[++i];
+        else if (std::strcmp(a, "--jobs") == 0 && has_value) d.jobs = std::atoi(argv[++i]);
+        else if (std::strcmp(a, "--timeout") == 0 && has_value) d.timeout_seconds = std::atoi(argv[++i]);
+        else bad = true;
+    }
+    if (bad || d.binary.empty() || d.runs < 2 || d.jobs < 1 || d.timeout_seconds < 1) {
+        std::fprintf(stderr,
+                     "usage: recomp verify --determinism <binary> [--runs N>=2] [--frames N] [--no-translate]\n"
+                     "                     [--host-dir <dir>] [--work <dir>] [--jobs N] [--timeout seconds]\n");
+        return 2;
+    }
+    d.work_dir = work_arg.empty() ? fs::path(d.binary.string() + ".determinism") : fs::path(work_arg);
+    const recomp::verify::DeterminismReport rep = recomp::verify::verify_determinism_hash(d);
+    for (size_t i = 0; i < rep.exit_codes.size(); ++i) {
+        std::printf("run%zu: exit %d, %s\n", i + 1, rep.exit_codes[i], i < rep.hash_paths.size() ? slashes(rep.hash_paths[i]).c_str() : "");
+    }
+    if (rep.pass) {
+        std::printf("determinism: pass (%d runs, %llu frame records, final state sha256 %s, stdout sha256 %s)\n",
+                    static_cast<int>(rep.exit_codes.size()), static_cast<unsigned long long>(rep.frame_records),
+                    rep.final_state_sha256.c_str(), rep.final_stdout_sha256.c_str());
+        return 0;
+    }
+    if (rep.first_diff_frame > 0) {
+        std::printf("determinism: FAIL run%d differs from run1, first differing frame %lld\n", rep.first_diff_run,
+                    rep.first_diff_frame);
+    } else if (rep.first_diff_frame == 0) {
+        std::printf("determinism: FAIL run%d differs from run1 in the final record only\n", rep.first_diff_run);
+    } else {
+        std::printf("determinism: FAIL\n");
+    }
+    std::fprintf(stderr, "recomp: %s\n", rep.detail.c_str());
+    return 1;
+}
+
 // `recomp verify <binary> [--expect <file>] [--work <dir>]`: stage 7 on an already built binary.
 // Runs it once headless and compares stdout with --expect (when given), then checks determinism
 // (two runs, identical stdout and trace.json). Exit 0 iff every check passes. --work defaults to
@@ -515,6 +650,8 @@ int cmd_verify(int argc, char** argv) {
     using namespace build_detail;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--autotests") == 0) return cmd_verify_autotests(argc, argv);
+        if (std::strcmp(argv[i], "--samples") == 0) return cmd_verify_samples(argc, argv);
+        if (std::strcmp(argv[i], "--determinism") == 0) return cmd_verify_determinism(argc, argv);
     }
     const char* binary = nullptr;
     std::string expect_arg;
@@ -619,10 +756,14 @@ int usage(std::FILE* to) {
                  "%s\n"
                  "usage: recomp build <rom|elf> --platform ps2 --target <triple> [--out out/]\n"
                  "                    [--rounds 5] [--no-translate] [--strict] [--expect <file>]\n"
-                 "                    [--dist <dir>] [--no-package]\n"
+                 "                    [--dist <dir>] [--no-package] [--profile-frames N]\n"
                  "       recomp verify <binary> [--expect <file>] [--work <dir>]\n"
                  "       recomp verify --autotests <dir> [--mode interp|translated|both] [--out <dir>] [--jobs N]\n"
                  "                     [--timeout seconds] [--rounds N]\n"
+                 "       recomp verify --samples <dir> [--mode interp|translated|both] [--out <dir>] [--runs N]\n"
+                 "                     [--jobs N] [--timeout seconds] [--rounds N]\n"
+                 "       recomp verify --determinism <binary> [--runs N] [--frames N] [--no-translate]\n"
+                 "                     [--host-dir <dir>] [--work <dir>] [--jobs N] [--timeout seconds]\n"
                  "       recomp ingest|discover|lift|emit|link|profile|package ...\n"
                  "targets: x86_64-linux, x86_64-windows\n",
                  recomp::version_string());

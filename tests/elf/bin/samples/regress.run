@@ -1,0 +1,5 @@
+# ps2sdk libcglue/regress (never ends). See docs/samples-status.md.
+# 700 fields = 11.68 s: the 14 tests, then one sleep(10) and "I am alive" (the next is at ~20 s).
+# The tests read and write host:, so every run gets a fresh copy of host/.
+frames = 700
+host = host

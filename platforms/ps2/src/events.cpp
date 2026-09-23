@@ -17,6 +17,20 @@ namespace {
 using recomp::rt::Ctx;
 
 u64 g_frame_limit = 0;
+FrameHook g_frame_hook = nullptr;
+void* g_frame_hook_user = nullptr;
+u64 g_frames_observed = 0;  // VBLANK starts already reported to the frame hook
+
+/// Reports the VBLANK starts since the last report to the frame hook (M2.5).
+void observe_frames(Ctx* ctx) {
+    if (!g_frame_hook) return;
+    const u64 k = clock::vblank_starts(ctx->cycles);
+    if (k < g_frames_observed) g_frames_observed = k;  // the Ctx was reset (tests)
+    if (k == g_frames_observed) return;
+    const u64 first = g_frames_observed + 1;
+    g_frames_observed = k;
+    g_frame_hook(ctx, first, k, g_frame_hook_user);
+}
 
 u64 frame_stop_cycle() {
     return g_frame_limit ? clock::vblank_start_cycle(g_frame_limit) : clock::kNever;
@@ -42,6 +56,7 @@ u64 min_u64(u64 a, u64 b) { return a < b ? a : b; }
 void events_service(Ctx* ctx) {
     hw::sync(ctx->cycles);
     dmac::sync(ctx->cycles);  // DMA completions (CIS, STR, GS events) due by now
+    observe_frames(ctx);
     if (check_frames(ctx)) return;
     kernel_deliver_interrupt(ctx);
     // A due alarm (or a pending INTC/DMAC line) that could not be delivered now waits for the
@@ -75,12 +90,21 @@ void events_idle_advance(Ctx* ctx, u64 cycle) {
     }
     hw::sync(ctx->cycles);
     dmac::sync(ctx->cycles);
+    observe_frames(ctx);
     check_frames(ctx);
     ctx->next_event = 0;
 }
 
 void events_set_frame_limit(u64 frames) { g_frame_limit = frames; }
 u64 events_frame_limit() { return g_frame_limit; }
-void events_reset() { g_frame_limit = 0; }
+void events_set_frame_hook(FrameHook hook, void* user) {
+    g_frame_hook = hook;
+    g_frame_hook_user = user;
+    g_frames_observed = 0;
+}
+void events_reset() {
+    g_frame_limit = 0;
+    g_frames_observed = 0;
+}
 
 }  // namespace ps2

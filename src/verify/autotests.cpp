@@ -182,74 +182,86 @@ FirstDiff first_diff(const std::string& got, const std::string& want) {
 }
 
 BuildFn pipeline_builder(const fs::path& recomp_root, int jobs, int translated_rounds, int timeout_seconds) {
-    return [recomp_root, jobs, translated_rounds, timeout_seconds](const TestCase& tc, Mode mode,
-                                                                   const fs::path& work_dir) -> BuildOutcome {
-        BuildOutcome b;
-        link::Target target;
-        if (!link::target_from_triple("x86_64-linux", recomp_root, target)) {
-            b.error = "no x86_64-linux target";
+    BuildParams p;
+    p.recomp_root = recomp_root;
+    p.jobs = jobs;
+    p.translated_rounds = translated_rounds;
+    p.timeout_seconds = timeout_seconds;
+    return [p](const TestCase& tc, Mode mode, const fs::path& work_dir) -> BuildOutcome {
+        return build_elf(tc.elf, mode, work_dir, p);
+    };
+}
+
+BuildOutcome build_elf(const fs::path& elf, Mode mode, const fs::path& work_dir, const BuildParams& params) {
+    const fs::path& recomp_root = params.recomp_root;
+    const int jobs = params.jobs;
+    BuildOutcome b;
+    link::Target target;
+    if (!link::target_from_triple("x86_64-linux", recomp_root, target)) {
+        b.error = "no x86_64-linux target";
+        return b;
+    }
+    const IngestResult ing = ingest(elf);
+    if (!ing.ok) {
+        b.error = "ingest: " + ing.error;
+        return b;
+    }
+    const Image& image = ing.image;
+    link::LinkOptions lo;
+    lo.recomp_root = recomp_root;
+    lo.out_dir = work_dir;
+    lo.title = image.title;
+    lo.jobs = jobs;
+    if (mode == Mode::Translated) {
+        // The same fixed-point loop as `recomp build` (src/profile/loop.h), from scratch (no
+        // prior inventory); non-liftable functions are left to the interpreter as without
+        // --strict. A guest that exits non-zero still yields its round's trace, so a failing
+        // test keeps a coverage figure; run_built judges the final binary.
+        profile::LoopOptions lp;
+        lp.out_dir = work_dir;
+        lp.title = image.title;
+        lp.rounds = params.translated_rounds;
+        lp.target = target;
+        lp.link = lo;
+        lp.timeout_seconds = params.timeout_seconds;
+        lp.profile_frames = params.profile_frames;
+        lp.profile_args = params.profile_args;
+        lp.allow_guest_failure = true;
+        lp.log = nullptr;
+        const profile::LoopResult loop = profile::run_loop(image, lp);
+        b.functions = loop.inv.functions.size();
+        b.lifted = loop.lifted;
+        b.tus = loop.emitted.tus.size();
+        b.rounds_run = loop.rounds_run;
+        b.fixed_point = loop.fixed_point;
+        for (const profile::RoundStats& st : loop.rounds) b.round_coverage.push_back(st.coverage);
+        if (!loop.ok) {
+            b.error = "profile loop round " + std::to_string(loop.rounds_run + 1) + ": " + loop.error;
             return b;
         }
-        const IngestResult ing = ingest(tc.elf);
-        if (!ing.ok) {
-            b.error = "ingest: " + ing.error;
-            return b;
-        }
-        const Image& image = ing.image;
-        link::LinkOptions lo;
-        lo.recomp_root = recomp_root;
-        lo.out_dir = work_dir;
-        lo.title = image.title;
-        lo.jobs = jobs;
-        if (mode == Mode::Translated) {
-            // The same fixed-point loop as `recomp build` (src/profile/loop.h), from scratch (no
-            // prior inventory); non-liftable functions are left to the interpreter as without
-            // --strict. A guest that exits non-zero still yields its round's trace, so a failing
-            // test keeps a coverage figure; run_built judges the final binary.
-            profile::LoopOptions lp;
-            lp.out_dir = work_dir;
-            lp.title = image.title;
-            lp.rounds = translated_rounds;
-            lp.target = target;
-            lp.link = lo;
-            lp.timeout_seconds = timeout_seconds;
-            lp.allow_guest_failure = true;
-            lp.log = nullptr;
-            const profile::LoopResult loop = profile::run_loop(image, lp);
-            b.functions = loop.inv.functions.size();
-            b.lifted = loop.lifted;
-            b.tus = loop.emitted.tus.size();
-            b.rounds_run = loop.rounds_run;
-            b.fixed_point = loop.fixed_point;
-            for (const profile::RoundStats& st : loop.rounds) b.round_coverage.push_back(st.coverage);
-            if (!loop.ok) {
-                b.error = "profile loop round " + std::to_string(loop.rounds_run + 1) + ": " + loop.error;
-                return b;
-            }
-            b.binary = loop.linked.binary;
-            b.ok = true;
-            return b;
-        }
-        const Inventory inv = discover(image, nullptr, nullptr);
-        b.functions = inv.functions.size();
-        emit::EmitOptions eo;
-        eo.out_dir = work_dir;
-        eo.title = image.title;
-        const emit::EmitResult emitted = emit::emit(image, {}, eo);
-        if (!emitted.ok) {
-            b.error = "emit: " + emitted.error;
-            return b;
-        }
-        b.tus = emitted.tus.size();
-        const link::LinkResult linked = link::link(emitted, target, lo);
-        if (!linked.ok) {
-            b.error = "link: " + linked.error;
-            return b;
-        }
-        b.binary = linked.binary;
+        b.binary = loop.linked.binary;
         b.ok = true;
         return b;
-    };
+    }
+    const Inventory inv = discover(image, nullptr, nullptr);
+    b.functions = inv.functions.size();
+    emit::EmitOptions eo;
+    eo.out_dir = work_dir;
+    eo.title = image.title;
+    const emit::EmitResult emitted = emit::emit(image, {}, eo);
+    if (!emitted.ok) {
+        b.error = "emit: " + emitted.error;
+        return b;
+    }
+    b.tus = emitted.tus.size();
+    const link::LinkResult linked = link::link(emitted, target, lo);
+    if (!linked.ok) {
+        b.error = "link: " + linked.error;
+        return b;
+    }
+    b.binary = linked.binary;
+    b.ok = true;
+    return b;
 }
 
 void run_built(const TestCase& tc, const fs::path& binary, const fs::path& work_dir, int timeout_seconds, Result& r) {

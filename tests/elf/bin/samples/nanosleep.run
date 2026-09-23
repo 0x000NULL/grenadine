@@ -1,0 +1,3 @@
+# ps2sdk libcglue/nanosleep (ends in SleepThread). See docs/samples-status.md.
+# 3600 fields = 60.06 s: init_scr + sleep(3) + nanosleep 1..10 s = 58 s, then idle.
+frames = 3600

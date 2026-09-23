@@ -41,7 +41,16 @@ void events_idle_advance(recomp::rt::Ctx* ctx, u64 cycle);
 void events_set_frame_limit(u64 frames);
 u64 events_frame_limit();
 
-/// Forgets the frame limit (the devices are reset by kernel_reset()).
+/// Frame observer (M2.5, `--deterministic`): called at the first safe point (or idle advance) at
+/// or after each VBLANK start, before the --frames stop is applied and before any interrupt is
+/// delivered, with the numbers of the VBLANK starts that happened since the last call
+/// (`first`..`last`, 1-based; more than one when the idle clock jumped over several fields).
+/// Must not change guest state. nullptr (the default) turns it off.
+using FrameHook = void (*)(recomp::rt::Ctx* ctx, u64 first, u64 last, void* user);
+void events_set_frame_hook(FrameHook hook, void* user);
+
+/// Forgets the frame limit and the frame hook's position (the devices are reset by
+/// kernel_reset()).
 void events_reset();
 
 }  // namespace ps2
