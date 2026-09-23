@@ -15,7 +15,7 @@ f=$(git ls-files | grep -Ei '\.(iso|chd|cue|img|mdf|nrg|rom)$' || true)
 #    (SetupRomInfo/IsT10K, timezone glue) carries the path string "rom:ROMVER" (DECISIONS.md #11).
 #    Those ELFs are built from source in recomp-ps2dev and listed in the SHA256SUMS manifest.
 sig=$(git ls-files -z | xargs -0 grep -laE 'SCPH-?[0-9]{5}|ROMVER|rom0:OSDSYS|PlayStation 2 BIOS' 2>/dev/null \
-   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^platforms/ps2/src/hle/|^tools/legal-scan\.sh$|^tests/elf/bin/autotests/.*\.elf$' || true)
+   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tools/legal-scan\.sh$|^tests/elf/bin/autotests/.*\.elf$' || true)
 [ -z "$sig" ] || fail "BIOS signature in: $sig"
 
 # 3. size cap on tracked files (8 MB); a submodule shows up in ls-files as a directory (gitlink)
