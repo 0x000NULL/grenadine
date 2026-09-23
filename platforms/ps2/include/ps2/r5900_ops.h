@@ -195,8 +195,10 @@ constexpr u64 sdr_merge(u64 reg, u32 b, u64 mem) {
 }
 
 // -------------------------------------------------------------------------------- control flow
-/// Link value of JAL/JALR/BxxAL: the address after the delay slot.
-constexpr u32 link_address(u32 pc) { return pc + 8u; }
+/// Link value of JAL/JALR/BxxAL: the address after the delay slot, as the 64-bit PC (a KSEG0
+/// pc such as 0x80001000 links 0xFFFFFFFF80001008, so 64-bit compares against `lui`-built
+/// addresses agree with hardware).
+constexpr u64 link_address(u32 pc) { return sext32(pc + 8u); }
 
 // -------------------------------------------------------------------------------------- COP0
 // Status bits (ps2tek "COP0 Status register") the M0 model touches: EI/DI flip EIE, ERET clears

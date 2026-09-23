@@ -840,14 +840,32 @@ private:
         close();
     }
 
-    /// Branch / jump terminator (index `ti`) with its delay slot.
+    /// Branch / jump terminator (index `ti`) with its delay slot. `emit_plain` is the single
+    /// authority on what can be translated: if it hands over while emitting the slot, everything
+    /// emitted for this terminator is unwound and the interpreter takes the pair from the branch
+    /// pc (never from the slot pc, which would drop the branch).
     void emit_control_flow(const IrBlock& b, std::size_t ti, u32 cyc) {
+        const std::size_t mark = out_.size();
+        const int indent_mark = indent_;
+        slot_failed_ = false;
+        emit_control_flow_impl(b, ti, cyc);
+        if (!slot_failed_) return;
+        out_.resize(mark);
+        indent_ = indent_mark;
+        const IrInst& t = b.insts[ti];
+        line("// " + disasm(t));
+        if (ti + 1 < b.insts.size()) line("// " + disasm(b.insts[ti + 1]));
+        handover(t.pc, cyc, "delay slot holds an instruction this emitter does not translate");
+    }
+    bool slot_failed_ = false;
+
+    void emit_control_flow_impl(const IrBlock& b, std::size_t ti, u32 cyc) {
         const IrInst& t = b.insts[ti];
         const IrInst* slot = (b.has_delay_slot && ti + 1 < b.insts.size()) ? &b.insts[ti + 1] : nullptr;
         const Decoded& d = t.d;
         const u32 cyc_t = cyc + d.cycles;
         const u32 cyc_all = cyc_t + (slot ? slot->d.cycles : 0);
-        const std::string link = fmt("0x%08xull", ops_link(t.pc));
+        const std::string link = link_literal(t.pc);
 
         line("// " + disasm(t));
 
@@ -874,7 +892,9 @@ private:
 
         auto emit_slot = [&](const std::string& next_expr) {
             if (!slot) return true;
-            return emit_plain(*slot, cyc_all, next_expr);
+            const bool ok = emit_plain(*slot, cyc_all, next_expr);
+            if (!ok) slot_failed_ = true;
+            return ok;
         };
         auto next_static = [&](u32 addr) { return fmt("0x%08xu", addr); };
 
@@ -962,7 +982,14 @@ private:
         }
     }
 
-    static u32 ops_link(u32 pc) { return ps2::ops::link_address(pc); }
+    static u64 ops_link(u32 pc) { return ps2::ops::link_address(pc); }
+    /// The link value as a C++ literal: 32-bit form when it fits (every user-space pc), else the
+    /// full sign-extended 64-bit value.
+    static std::string link_literal(u32 pc) {
+        const u64 v = ops_link(pc);
+        if (v <= 0xFFFFFFFFull) return fmt("0x%08xull", unsigned(v));
+        return fmt("0x%016llxull", static_cast<unsigned long long>(v));
+    }
 };
 
 // ------------------------------------------------------------------------------ file helpers
