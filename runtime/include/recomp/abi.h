@@ -12,10 +12,11 @@
 // Bump kAbiVersion whenever any of these change.
 //
 // History: 1 = placeholder before the runtime existed; 2 = first real layout (Ctx, EntryTable,
-// EmbeddedImage, mem helpers defined).
+// EmbeddedImage, mem helpers defined); 3 = VU0 macro-mode state appended to Ctx (vf, vacc, vi,
+// vu0_mem; M1.7). Existing offsets unchanged, but sizeof(Ctx) and the new fields are ABI.
 #pragma once
 
 namespace recomp::rt {
-inline constexpr unsigned kAbiVersion = 2;
+inline constexpr unsigned kAbiVersion = 3;
 unsigned abi_version();
 }  // namespace recomp::rt

@@ -36,4 +36,17 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
               -DMODE=${mode} -DOUT=${CMAKE_BINARY_DIR}/e2e -P ${CMAKE_SOURCE_DIR}/tests/e2e/hello.cmake)
     set_tests_properties(${_e2e_name} PROPERTIES LABELS e2e TIMEOUT 600)
   endforeach()
+  # ps2autotests through the kernel + SIF + IOP HLE (STATUS.md M1.2): printf must reach stdout
+  # byte-exact. Interpreter only here (a translated autotest build takes ~6 min at -j3). One
+  # upstream-prebuilt ELF (2015-2018 ps2sdk) and one own-built ELF (today's ps2sdk).
+  foreach(_at ee/muldiv ee/branch)
+    get_filename_component(_at_name "${_at}" NAME)
+    add_test(NAME e2e_autotests_${_at_name}
+      COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp>
+              -DELF=${CMAKE_SOURCE_DIR}/tests/elf/bin/autotests/${_at}.elf
+              -DEXPECTED=${CMAKE_SOURCE_DIR}/tests/elf/bin/autotests/${_at}.expected
+              -DMODE=notranslate -DOUT=${CMAKE_BINARY_DIR}/e2e/autotests/${_at}
+              -P ${CMAKE_SOURCE_DIR}/tests/e2e/autotest.cmake)
+    set_tests_properties(e2e_autotests_${_at_name} PROPERTIES LABELS e2e TIMEOUT 600)
+  endforeach()
 endif()

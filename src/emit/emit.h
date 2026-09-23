@@ -23,7 +23,7 @@
 //   * J to a block of the same function is a goto; every other transfer (JAL, JR, JALR, J out
 //     of the function, branch out of the function) sets ctx->pc and returns to the dispatcher.
 //     No direct C-to-C calls at M0 (a later optimization);
-//   * SYSCALL/BREAK, conditional traps that fire, COP1/COP2/MMI/ERET, invalid words, BCz
+//   * SYSCALL/BREAK, conditional traps that fire, VCALLMS/ERET, invalid words, BCz
 //     branches, unmodelled COP0 registers and TLB ops hand over to the interpreter at exactly
 //     that pc; the store that hits the debug exit port is followed by an `exited` check so a
 //     translated spin loop cannot outlive the guest.

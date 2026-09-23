@@ -9,6 +9,7 @@
 
 #include "lift/r5900/ee_decode.h"
 #include "ps2/interp.h"
+#include "ps2/kernel.h"
 #include "ps2/mmio.h"
 #include "recomp/ctx.h"
 #include "recomp/dispatch.h"
@@ -955,17 +956,19 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
         {"tgeiu $3,0 (0xFF..FF >=u 0)", RI(ri::TGEIU, 3, 0), 252, true},
         {"tlti $3,0 (-1 < 0)", RI(ri::TLTI, 3, 0), 252, true},
         {"tltiu $1,-1 (1 <u 0xFF..FF)", RI(ri::TLTIU, 1, -1), 252, true},
-        {"vsub (COP2 macro)", mk_rtype(opc::COP2, c2::SPECIAL_MIN | 0xF, 2, 1, 3, c2::s1::VSUB), 253, true},
-        {"lqc2 (COP2)", M(opc::LQC2, 1, 1, 0), 253, true},
-        {"qmfc2 (COP2)", mk_rtype(opc::COP2, c2::QMFC2, 1, 2, 0, 0), 253, true},
-        {"vadd (COP2 macro)", mk_rtype(opc::COP2, c2::SPECIAL_MIN | 0xF, 2, 1, 3, c2::s1::VADD), 253, true},
+        // COP2 macro mode is implemented (M1.7): these execute; only the VU0 micro-program
+        // starts (M5) stop the guest. (BC2x: vu0_macro_test.cpp, it needs a delay slot.)
+        {"vsub (COP2 macro) executes", mk_rtype(opc::COP2, c2::SPECIAL_MIN | 0xF, 2, 1, 3, c2::s1::VSUB), 251, false},
+        {"lqc2 (COP2) executes", M(opc::LQC2, 1, 1, 0), 251, false},
+        {"qmfc2 (COP2) executes", mk_rtype(opc::COP2, c2::QMFC2, 1, 2, 0, 0), 251, false},
+        {"vcallms (VU0 micro start, M5)", mk_rtype(opc::COP2, c2::SPECIAL_MIN, 0, 8, 0, c2::s1::VCALLMS), 253, true},
         // MMI is implemented (M1.4): these execute and the terminating BREAK stops the guest.
         {"paddw (MMI0) executes", MMI(mm::MMI0, 3, 1, 2, mm::mmi0::PADDW), 251, false},
         {"plzcw (MMI) executes", MMI(mm::PLZCW, 3, 1, 0), 251, false},
         {"pmfhl.lw (MMI) executes", MMI(mm::PMFHL, 3, 0, 0, mm::pmfhl::LW), 251, false},
         {"psllh (MMI) executes", MMI(mm::PSLLH, 3, 0, 1, 4), 251, false},
         {"bc0f (COP0 branch)", mk_itype(opc::COP0, c0::BC0, c0::BC0F, 1), 253, true},
-        {"bc2t (COP2 branch)", mk_itype(opc::COP2, c2::BC2, c2::BC2T, 1), 253, true},
+        {"vcallmsr (VU0 micro start, M5)", mk_rtype(opc::COP2, c2::SPECIAL_MIN, 0, 27, 0, c2::s1::VCALLMSR), 253, true},
         {"invalid (COP3 opcode 0x13)", 0x4C000000u, 255, true},
         {"invalid (dmult, SPECIAL 0x1C)", R(0x1C, 0, 1, 2), 255, true},
         {"invalid (ll, opcode 0x30)", 0xC0000000u, 255, true},
@@ -993,14 +996,28 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
 
 TEST_CASE("interp: syscall leaves $v1 and its operands alone and reports the number") {
     Cpu c;
-    c.set(3, 0x3C);  // $v1 = syscall number (ps2sdk convention)
+    c.set(3, 0x7D);  // $v1 = syscall number (ps2sdk convention); 0x7D is not modelled by the kernel HLE
     c.set(4, 0x1234);
-    c.load({LI(3, 0x3C), mk_rtype(opc::SPECIAL, 0, 0, 0, 0, sp::SYSCALL), kBreak});
+    c.load({LI(3, 0x7D), mk_rtype(opc::SPECIAL, 0, 0, 0, 0, sp::SYSCALL), kBreak});
     c.run();
     CHECK(c.ctx->exit_code == 250);
-    CHECK(c.r(3) == 0x3C);
+    CHECK(c.r(3) == 0x7D);
     CHECK(c.r(4) == 0x1234);
     CHECK(c.ctx->pc == kBase + 8);
+}
+
+TEST_CASE("interp: a syscall the kernel HLE handles sets $v0 and continues at pc + 4") {
+    ps2::kernel_reset();
+    Cpu c;
+    c.set(2, 0xDEAD);
+    // GetMemorySize (0x7F), then BREAK: the BREAK after the syscall is what stops the run.
+    c.load({LI(3, 0x7F), mk_rtype(opc::SPECIAL, 0, 0, 0, 0, sp::SYSCALL), kBreak});
+    c.run();
+    CHECK(c.ctx->exit_code == 251);
+    CHECK(c.r(2) == 32u * 1024 * 1024);
+    CHECK(c.r(3) == 0x7F);
+    CHECK(c.ctx->pc == kBase + 12);
+    ps2::kernel_reset();
 }
 
 // ================================================================================== COP0

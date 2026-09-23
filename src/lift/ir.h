@@ -29,7 +29,7 @@ enum class Term : u8 {
     Return,         // JR $ra: dynamic target, no fallthrough
     Syscall,        // SYSCALL / BREAK: control returns to the dispatcher with pc = fallthrough
     Trap,           // TGE..TNEI: conditional exception, otherwise fallthrough (= target)
-    Unimplemented,  // instruction at `target` is not translated (COP1/COP2/MMI/ERET): hand the
+    Unimplemented,  // instruction at `target` is not translated (VCALLMS/ERET/...): hand the
                     // interpreter control at that pc
     Invalid,        // Op::Invalid at `target`: the interpreter raises the reserved-instruction
                     // exception there

@@ -53,6 +53,19 @@ struct alignas(16) Ctx {
     bool exited;
     /// Optional profile recorder; nullptr when tracing is off.
     Trace* trace;
+    /// COP2 = VU0 in macro mode (M1.7; ABI 3). Semantics: ps2::ops VU0 section (r5900_ops.h).
+    /// vf[0] is never written and never read: VF0 is the constant (0, 0, 0, 1.0), so readers use
+    /// ps2::ops::kVf0 for register 0 (ctx_reset zeroes the storage, which is therefore unused).
+    u128 vf[32];
+    /// VU0 accumulator (ACC); x = w[0] .. w = w[3] like every VF register.
+    u128 vacc;
+    /// The COP2 control register file as CFC2/CTC2 number it: vi[0..15] are the 16-bit integer
+    /// registers (vi[0] stays 0), vi[16] status, [17] MAC, [18] clipping, [20] R (23-bit
+    /// mantissa only), [21] I, [22] Q, [27] CMSAR0, [29] VPU-STAT, [31] CMSAR1. Values that are
+    /// constant on hardware (19, 24, ...) are produced by ops::cfc2, not stored.
+    u32 vi[32];
+    /// VU0 data memory (4 KB). VILWR/VISWR/VLQI/VSQI/VLQD/VSQD address it in 16-byte units.
+    u8 vu0_mem[4096];
 };
 
 // Offsets generated code may depend on. Changing any of these means bumping kAbiVersion.
@@ -61,6 +74,7 @@ static_assert(offsetof(Ctx, hi) == 512, "Ctx::hi offset is part of the ABI");
 static_assert(offsetof(Ctx, lo) == 528, "Ctx::lo offset is part of the ABI");
 static_assert(offsetof(Ctx, pc) == 544, "Ctx::pc offset is part of the ABI");
 static_assert(alignof(Ctx) == 16, "Ctx must be 16-byte aligned so gpr[] can be loaded with SSE");
+static_assert(offsetof(Ctx, vf) % 16 == 0, "Ctx::vf must be 16-byte aligned");
 
 /// Allocates a Ctx plus its RAM and scratchpad (zeroed, 16-byte aligned) and resets it with
 /// pc = 0. Returns nullptr only if allocation fails.

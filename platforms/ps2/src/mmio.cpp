@@ -1,5 +1,7 @@
 #include "ps2/mmio.h"
 
+#include "ps2/sif.h"
+
 #include <cstdio>
 #include <string>
 #include <unordered_set>
@@ -64,6 +66,10 @@ void debug_exit_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
 constexpr Device kDevices[] = {
     {kSioBase, kSioSize, "SIO", sio_read, sio_write},
     {kDebugExit, 0x10u, "DEBUG_EXIT", debug_exit_read, debug_exit_write},
+    // SIF + DMAC channels 5/6/7 and the DMAC control block (ps2/sif.h owns the state).
+    {0x1000C000u, 0x0C00u, "DMAC_SIF", sif::mmio_read, sif::mmio_write},
+    {0x1000E000u, 0x0100u, "DMAC_CTRL", sif::mmio_read, sif::mmio_write},
+    {0x1000F200u, 0x0070u, "SIF", sif::mmio_read, sif::mmio_write},
 };
 
 const Device* find_device(u32 phys) {
@@ -109,5 +115,12 @@ void mmio_write64(Ctx* ctx, u32 phys, u64 value) { dispatch_write(ctx, phys, 8, 
 void mmio_flush(Ctx*) { sio_flush(); }
 
 void mmio_set_sio_sink(SioSink sink) { g_sio_sink = sink ? sink : sio_stdout_sink; }
+
+void mmio_console_write(const char* bytes, std::size_t len) {
+    for (std::size_t i = 0; i < len; ++i) {
+        g_sio_line.push_back(bytes[i]);
+        if (bytes[i] == '\n') sio_flush();
+    }
+}
 
 }  // namespace ps2

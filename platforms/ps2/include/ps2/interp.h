@@ -5,13 +5,14 @@
 // the unaligned LWL/LWR/LDL/LDR/SWL/SWR/SDL/SDR family), the pipeline-1 MULT1/DIV1/MADD1 and
 // MFHI1/MFLO1 lanes, SA transfers, COP0 Status/Cause/EPC/Count + EI/DI/ERET, conditional traps,
 // and (M1.4) every MMI instruction via the ps2::ops lane helpers.
-// COP1 and COP2 macro mode are decoded but stop the guest with
-// exit code 253 and one stderr line naming the mnemonic; SYSCALL/BREAK stop with 250/251 until
-// the kernel HLE lands (M2). See interp.cpp for the exact register-write rules.
+// The integer ISA, MMI, COP1 and COP2 macro mode execute. VCALLMS/VCALLMSR (VU0 micro
+// programs, M5), BCz on unmodelled conditions and TLB-dependent ops stop the guest with exit 253
+// and one stderr line naming the mnemonic. SYSCALL goes to the kernel HLE (ps2/kernel.h); an
+// unhandled syscall stops with 250, BREAK with 251. See interp.cpp for the register-write rules.
 //
 // Exit codes the interpreter itself produces (ctx->exit_code, with ctx->exited = true):
 //   250  SYSCALL          251  BREAK           252  conditional trap taken
-//   253  unimplemented (COP1 / COP2 / BCz / TLB)           254  instruction fetch fault
+//   253  unimplemented (VCALLMS / BCz / TLB)           254  instruction fetch fault
 //   255  Op::Invalid encoding
 #pragma once
 #include "common/types.h"

@@ -18,7 +18,10 @@
 //     crt0 spins forever after it, so the check is what ends the process.)
 //   * COP0: MFC0/MTC0 of Count/Status/Cause/EPC (9/12/13/14) are direct field accesses,
 //     EI/DI flip Status.EIE. Any other COP0 register and the TLB ops hand over to the
-//     interpreter (which logs them once), as do BCz branches (no CPCOND/FPU/VU state at M0).
+//     interpreter (which logs them once), as do BC0x branches (no CPCOND0 yet).
+//   * COP1 (M1.5) and COP2 macro mode (M1.7): the ps2::ops COP1/COP2 helpers, flags passed by
+//     reference (ctx->fcr31; ctx->vi[17]/[16] for VU0 MAC/status). VF0 renders as ops::kVf0,
+//     writes to vf0/vi0 are dropped. VCALLMS/VCALLMSR and CTC2 to CMSAR1/FBRST hand over.
 //   * Hand-over = RECOMP_BLOCK_CYCLES for what this block executed natively, then
 //     RECOMP_RETURN_TO that pc. The interpreter runs from there until it reaches a table entry,
 //     and every block start is one.
@@ -75,6 +78,10 @@ std::string r128(u8 n) { return fmt("ctx->gpr[%u]", unsigned(n)); }
 
 /// A COP1 register (raw bits, u32). $f0 is an ordinary register.
 std::string fpr(u8 n) { return fmt("ctx->fpr[%u]", unsigned(n)); }
+/// A VU0 vector register (COP2 macro mode). VF0 is the constant ops::kVf0, never the storage.
+std::string vf(u8 n) { return n == 0 ? std::string("ops::kVf0") : fmt("ctx->vf[%u]", unsigned(n)); }
+/// A VU0 integer register (4-bit number from a 5-bit field). VI0 reads as 0.
+std::string vi(u8 n) { return (n & 15u) == 0 ? std::string("0u") : fmt("ctx->vi[%u]", unsigned(n & 15u)); }
 
 /// Sign-extended 16-bit immediate as a u32 / u64 literal.
 std::string imm_u32(s32 imm) { return imm < 0 ? fmt("u32(%d)", int(imm)) : fmt("%du", int(imm)); }
@@ -308,13 +315,17 @@ private:
     /// the branch pc (the interpreter cannot resume inside a delay slot).
     static bool hands_over(const Decoded& d) {
         switch (d.group) {
-        case Group::Cop2Macro:
         case Group::Invalid:
             return true;
         default:
             break;
         }
         switch (d.op) {
+        case Op::VCALLMS:
+        case Op::VCALLMSR:
+            return true;
+        case Op::CTC2:
+            return ctc2_hands_over(d);
         case Op::MFC0:
         case Op::MTC0:
             return cop0_field(d.rd) == nullptr;
@@ -327,6 +338,12 @@ private:
         default:
             return false;
         }
+    }
+
+    /// CTC2 to CMSAR1 (starts VU1) or FBRST (VU reset): the interpreter stores/ignores the value
+    /// and logs that the side effect is not modelled, so translated code hands these over.
+    static bool ctc2_hands_over(const Decoded& d) {
+        return d.op == Op::CTC2 && (d.fs == ps2::ops::kViCmsar1 || d.fs == ps2::ops::kViFbrst);
     }
 
     // ------------------------------------------------------------------ conditions
@@ -361,6 +378,12 @@ private:
         case Op::BC1T:
         case Op::BC1TL:
             return "ops::fpu_cond(ctx->fcr31)";
+        case Op::BC2F:
+        case Op::BC2FL:
+            return "!ops::vu0_busy(ctx->vi[29])";
+        case Op::BC2T:
+        case Op::BC2TL:
+            return "ops::vu0_busy(ctx->vi[29])";
         default:
             return "false";
         }
@@ -399,6 +422,232 @@ private:
         }
     }
 
+    // ------------------------------------------------------------------ COP2 (VU0 macro)
+
+    /// Writes vf[n] (vf0 is read-only: the value is computed for its flag effects and dropped).
+    void set_vf(u8 n, const std::string& expr) {
+        if (n == 0) {
+            line("(void)" + expr + ";  // vf0 is read-only");
+            return;
+        }
+        line(fmt("ctx->vf[%u] = ", unsigned(n)) + expr + ";");
+    }
+    /// Writes vi[n] (vi0 is read-only).
+    void set_vi(u8 n, const std::string& expr) {
+        if ((n & 15u) == 0) {
+            line("// write to vi0 dropped");
+            return;
+        }
+        line(fmt("ctx->vi[%u] = ", unsigned(n & 15u)) + expr + ";");
+    }
+
+    /// COP2 macro-mode instruction: the ps2::ops COP2 helpers the interpreter calls, same
+    /// operands, same order (interp.cpp "COP2"). MAC = vi[17], status = vi[16], clip = vi[18],
+    /// R = vi[20], I = vi[21], Q = vi[22], VPU-STAT = vi[29].
+    bool emit_cop2(const IrInst& i, u32 cyc_before, u32 cyc_after, const std::string& next_expr) {
+        const Decoded& d = i.d;
+        const std::string dest = fmt("%uu", unsigned(d.dest));
+        const std::string flags = "ctx->vi[17], ctx->vi[16]";
+        const std::string ea = "const u32 ea = " + r32(d.rs) + " + " + imm_u32(d.imm) + ";";
+        switch (d.op) {
+        case Op::QMFC2:
+            set_gpr128(d.rt, vf(d.fs));
+            return true;
+        case Op::QMTC2:
+            set_vf(d.fs, r128(d.rt));
+            return true;
+        case Op::CFC2:
+            set_gpr(d.rt, fmt("ops::sext32(ops::cfc2(ctx->vi, %uu))", unsigned(d.fs)));
+            return true;
+        case Op::CTC2:
+            if (ctc2_hands_over(d)) {
+                handover(i.pc, cyc_before, "CTC2 to CMSAR1/FBRST (VU1 start / VU reset not modelled, logged by the interpreter)");
+                return false;
+            }
+            line(fmt("ops::ctc2(ctx->vi, %uu, ", unsigned(d.fs)) + r32(d.rt) + ");");
+            return true;
+        case Op::LQC2:
+            open();
+            line(ea);
+            set_vf(d.ft, "rt::mem_read128(ctx, ea)");
+            close();
+            return true;
+        case Op::SQC2:
+            open();
+            line(ea);
+            line("rt::mem_write128(ctx, ea, " + vf(d.ft) + ");");
+            exit_check(cyc_after, next_expr);
+            close();
+            return true;
+
+        case Op::VADDbc: case Op::VSUBbc: case Op::VMULbc: case Op::VMADDbc: case Op::VMSUBbc: case Op::VMAXbc:
+        case Op::VMINIbc: case Op::VADDq: case Op::VSUBq: case Op::VMULq: case Op::VMADDq: case Op::VMSUBq:
+        case Op::VADDi: case Op::VSUBi: case Op::VMULi: case Op::VMADDi: case Op::VMSUBi: case Op::VMAXi:
+        case Op::VMINIi: case Op::VADD: case Op::VSUB: case Op::VMUL: case Op::VMADD: case Op::VMSUB:
+        case Op::VMAX: case Op::VMINI: case Op::VOPMSUB:
+        case Op::VADDAbc: case Op::VSUBAbc: case Op::VMULAbc: case Op::VMADDAbc: case Op::VMSUBAbc:
+        case Op::VADDAq: case Op::VSUBAq: case Op::VMULAq: case Op::VMADDAq: case Op::VMSUBAq:
+        case Op::VADDAi: case Op::VSUBAi: case Op::VMULAi: case Op::VMADDAi: case Op::VMSUBAi:
+        case Op::VADDA: case Op::VSUBA: case Op::VMULA: case Op::VMADDA: case Op::VMSUBA: case Op::VOPMULA: {
+            std::string t;
+            switch (d.op) {
+            case Op::VADDq: case Op::VSUBq: case Op::VMULq: case Op::VMADDq: case Op::VMSUBq:
+            case Op::VADDAq: case Op::VSUBAq: case Op::VMULAq: case Op::VMADDAq: case Op::VMSUBAq:
+                t = "ops::vsplat(ctx->vi[22])";
+                break;
+            case Op::VADDi: case Op::VSUBi: case Op::VMULi: case Op::VMADDi: case Op::VMSUBi: case Op::VMAXi:
+            case Op::VMINIi: case Op::VADDAi: case Op::VSUBAi: case Op::VMULAi: case Op::VMADDAi: case Op::VMSUBAi:
+                t = "ops::vsplat(ctx->vi[21])";
+                break;
+            default:
+                t = (d.form == Form::VFdFsFtBc || d.form == Form::VFsFtBc) ? fmt("ops::vbc(%s, %uu)", vf(d.ft).c_str(), unsigned(d.bc))
+                                                                             : vf(d.ft);
+                break;
+            }
+            const bool to_acc = d.form == Form::VFsFt || d.form == Form::VFsFtBc || d.form == Form::VFs;
+            const std::string old = to_acc ? std::string("ctx->vacc") : vf(d.fd);
+            const std::string s = vf(d.fs);
+            std::string call;
+            switch (d.op) {
+            case Op::VADDbc: case Op::VADDq: case Op::VADDi: case Op::VADD:
+            case Op::VADDAbc: case Op::VADDAq: case Op::VADDAi: case Op::VADDA:
+                call = "ops::vadd(" + old + ", " + s + ", " + t + ", " + dest + ", " + flags + ")";
+                break;
+            case Op::VSUBbc: case Op::VSUBq: case Op::VSUBi: case Op::VSUB:
+            case Op::VSUBAbc: case Op::VSUBAq: case Op::VSUBAi: case Op::VSUBA:
+                call = "ops::vsub(" + old + ", " + s + ", " + t + ", " + dest + ", " + flags + ")";
+                break;
+            case Op::VMULbc: case Op::VMULq: case Op::VMULi: case Op::VMUL:
+            case Op::VMULAbc: case Op::VMULAq: case Op::VMULAi: case Op::VMULA:
+                call = "ops::vmul(" + old + ", " + s + ", " + t + ", " + dest + ", " + flags + ")";
+                break;
+            case Op::VMADDbc: case Op::VMADDq: case Op::VMADDi: case Op::VMADD:
+            case Op::VMADDAbc: case Op::VMADDAq: case Op::VMADDAi: case Op::VMADDA:
+                call = "ops::vmadd(" + old + ", ctx->vacc, " + s + ", " + t + ", " + dest + ", " + flags + ")";
+                break;
+            case Op::VMSUBbc: case Op::VMSUBq: case Op::VMSUBi: case Op::VMSUB:
+            case Op::VMSUBAbc: case Op::VMSUBAq: case Op::VMSUBAi: case Op::VMSUBA:
+                call = "ops::vmsub(" + old + ", ctx->vacc, " + s + ", " + t + ", " + dest + ", " + flags + ")";
+                break;
+            case Op::VMAXbc: case Op::VMAXi: case Op::VMAX:
+                call = "ops::vmax(" + old + ", " + s + ", " + t + ", " + dest + ")";
+                break;
+            case Op::VMINIbc: case Op::VMINIi: case Op::VMINI:
+                call = "ops::vmini(" + old + ", " + s + ", " + t + ", " + dest + ")";
+                break;
+            case Op::VOPMSUB:
+                call = "ops::vopmsub(" + old + ", ctx->vacc, " + s + ", " + t + ", " + dest + ", " + flags + ")";
+                break;
+            default:  // VOPMULA
+                call = "ops::vopmula(" + old + ", " + s + ", " + t + ", " + dest + ", " + flags + ")";
+                break;
+            }
+            if (to_acc) {
+                line("ctx->vacc = " + call + ";");
+            } else {
+                set_vf(d.fd, call);
+            }
+            return true;
+        }
+        case Op::VITOF0: case Op::VITOF4: case Op::VITOF12: case Op::VITOF15:
+        case Op::VFTOI0: case Op::VFTOI4: case Op::VFTOI12: case Op::VFTOI15: {
+            const bool itof = d.op == Op::VITOF0 || d.op == Op::VITOF4 || d.op == Op::VITOF12 || d.op == Op::VITOF15;
+            const unsigned sh = (d.op == Op::VITOF0 || d.op == Op::VFTOI0)   ? 0u
+                                : (d.op == Op::VITOF4 || d.op == Op::VFTOI4) ? 4u
+                                : (d.op == Op::VITOF12 || d.op == Op::VFTOI12) ? 12u
+                                                                               : 15u;
+            set_vf(d.ft, std::string(itof ? "ops::vitof(" : "ops::vftoi(") + vf(d.ft) + ", " + vf(d.fs) + ", " + dest +
+                             fmt(", %uu)", sh));
+            return true;
+        }
+        case Op::VABS:
+            set_vf(d.ft, "ops::vabs(" + vf(d.ft) + ", " + vf(d.fs) + ", " + dest + ")");
+            return true;
+        case Op::VMOVE:
+            set_vf(d.ft, "ops::vmerge(" + vf(d.ft) + ", " + vf(d.fs) + ", " + dest + ")");
+            return true;
+        case Op::VMR32:
+            set_vf(d.ft, "ops::vmr32(" + vf(d.ft) + ", " + vf(d.fs) + ", " + dest + ")");
+            return true;
+        case Op::VCLIP:
+            line("ctx->vi[18] = ops::vclip(ctx->vi[18], " + vf(d.fs) + ", " + vf(d.ft) + ".w[3]);");
+            return true;
+        case Op::VNOP:
+        case Op::VWAITQ:  // Q completes at once in macro mode
+            return true;
+        case Op::VLQI:
+            set_vf(d.ft, "ops::vmerge(" + vf(d.ft) + ", ops::vu0_load(ctx->vu0_mem, " + vi(d.fs) + "), " + dest + ")");
+            set_vi(d.fs, "ops::vi_inc(" + vi(d.fs) + ")");
+            return true;
+        case Op::VLQD:
+            set_vi(d.fs, "ops::vi_dec(" + vi(d.fs) + ")");
+            set_vf(d.ft, "ops::vmerge(" + vf(d.ft) + ", ops::vu0_load(ctx->vu0_mem, " + vi(d.fs) + "), " + dest + ")");
+            return true;
+        case Op::VSQI:
+            line("ops::vu0_store(ctx->vu0_mem, " + vi(d.ft) + ", " + vf(d.fs) + ", " + dest + ");");
+            set_vi(d.ft, "ops::vi_inc(" + vi(d.ft) + ")");
+            return true;
+        case Op::VSQD:
+            set_vi(d.ft, "ops::vi_dec(" + vi(d.ft) + ")");
+            line("ops::vu0_store(ctx->vu0_mem, " + vi(d.ft) + ", " + vf(d.fs) + ", " + dest + ");");
+            return true;
+        case Op::VILWR:
+            set_vi(d.ft, "ops::vilwr(ctx->vu0_mem, " + vi(d.fs) + ", " + dest + ")");
+            return true;
+        case Op::VISWR:
+            line("ops::viswr(ctx->vu0_mem, " + vi(d.fs) + ", " + vi(d.ft) + ", " + dest + ");");
+            return true;
+        case Op::VDIV:
+            line("ctx->vi[22] = ops::vdiv(" + vf(d.fs) + fmt(".w[%u], ", unsigned(d.fsf)) + vf(d.ft) +
+                 fmt(".w[%u], ctx->vi[16]);", unsigned(d.ftf)));
+            return true;
+        case Op::VSQRT:
+            line("ctx->vi[22] = ops::vsqrt(" + vf(d.ft) + fmt(".w[%u], ctx->vi[16]);", unsigned(d.ftf)));
+            return true;
+        case Op::VRSQRT:
+            line("ctx->vi[22] = ops::vrsqrt(" + vf(d.fs) + fmt(".w[%u], ", unsigned(d.fsf)) + vf(d.ft) +
+                 fmt(".w[%u], ctx->vi[16]);", unsigned(d.ftf)));
+            return true;
+        case Op::VMTIR:
+            set_vi(d.ft, "ops::vmtir(" + vf(d.fs) + fmt(".w[%u])", unsigned(d.fsf)));
+            return true;
+        case Op::VMFIR:
+            set_vf(d.ft, "ops::vmfir(" + vf(d.ft) + ", " + vi(d.fs) + ", " + dest + ")");
+            return true;
+        case Op::VRNEXT:
+            line("ctx->vi[20] = ops::vrnext(ctx->vi[20]);");
+            set_vf(d.ft, "ops::vrget(" + vf(d.ft) + ", ctx->vi[20], " + dest + ")");
+            return true;
+        case Op::VRGET:
+            set_vf(d.ft, "ops::vrget(" + vf(d.ft) + ", ctx->vi[20], " + dest + ")");
+            return true;
+        case Op::VRINIT:
+            line("ctx->vi[20] = ops::vrinit(" + vf(d.fs) + fmt(".w[%u]);", unsigned(d.fsf)));
+            return true;
+        case Op::VRXOR:
+            line("ctx->vi[20] = ops::vrxor(ctx->vi[20], " + vf(d.fs) + fmt(".w[%u]);", unsigned(d.fsf)));
+            return true;
+        case Op::VIADD:
+            set_vi(d.fd, "ops::viadd(" + vi(d.fs) + ", " + vi(d.ft) + ")");
+            return true;
+        case Op::VISUB:
+            set_vi(d.fd, "ops::visub(" + vi(d.fs) + ", " + vi(d.ft) + ")");
+            return true;
+        case Op::VIAND:
+            set_vi(d.fd, "ops::viand(" + vi(d.fs) + ", " + vi(d.ft) + ")");
+            return true;
+        case Op::VIOR:
+            set_vi(d.fd, "ops::vior(" + vi(d.fs) + ", " + vi(d.ft) + ")");
+            return true;
+        case Op::VIADDI:
+            set_vi(d.ft, "ops::viaddi(" + vi(d.fs) + fmt(", %d)", int(d.imm)));
+            return true;
+        default:  // VCALLMS / VCALLMSR: VU0 micro mode is M5 (block terminators; kept for slots)
+            handover(i.pc, cyc_before, "VU0 micro program start (M5)");
+            return false;
+        }
+    }
+
     // ------------------------------------------------------------------ one instruction
 
     /// Emits a non-terminator instruction. `cyc_after` = cycles of this block executed once this
@@ -415,8 +664,7 @@ private:
 
         switch (d.group) {
         case Group::Cop2Macro:
-            handover(i.pc, cyc_before, "coprocessor instruction (M1)");
-            return false;
+            return emit_cop2(i, cyc_before, cyc_after, next_expr);
         case Group::Invalid:
             handover(i.pc, cyc_before, "invalid encoding");
             return false;
@@ -1109,12 +1357,11 @@ private:
             return;
         }
 
-        // BC0x/BC2x: no CPCOND0 / VU0 status yet; the interpreter stops the guest. (BC1x read
-        // FCR31.C through branch_cond, M1.5.)
+        // BC0x: no CPCOND0 yet; the interpreter stops the guest. (BC1x read FCR31.C and BC2x
+        // VU0's busy bit through branch_cond, M1.5 / M1.7.)
         if (d.group == Group::Branch || d.group == Group::BranchLikely) {
             switch (d.op) {
             case Op::BC0F: case Op::BC0T: case Op::BC0FL: case Op::BC0TL:
-            case Op::BC2F: case Op::BC2T: case Op::BC2FL: case Op::BC2TL:
                 handover(t.pc, cyc, "coprocessor condition branch (M1)");
                 return;
             default:

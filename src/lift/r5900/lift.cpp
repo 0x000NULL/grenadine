@@ -85,9 +85,10 @@ Kind classify(const Decoded& d) {
     case Group::Trap:
         return Kind::Trap;
     case Group::Cop2Macro:
-        return Kind::Unimplemented;
+        // VU0 macro mode (M1.7) is translated; only the micro-program starts hand over (M5).
+        return (d.op == Op::VCALLMS || d.op == Op::VCALLMSR) ? Kind::Unimplemented : Kind::Plain;
     // Group::Mmi (M1.4) and Group::Cop1 (M1.5) are plain instructions: the emitter translates
-    // them. BC1x are Group::Branch / BranchLikely like every other conditional branch.
+    // them. BC1x/BC2x are Group::Branch / BranchLikely like every other conditional branch.
     case Group::Cop0:
         // ERET has no delay slot and returns to EPC: the interpreter owns it.
         return d.op == Op::ERET ? Kind::Unimplemented : Kind::Plain;

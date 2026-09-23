@@ -6,6 +6,10 @@
 //   0x1000F180  SIO TX      byte writes append to a line buffer flushed to the SIO sink on '\n'
 //                           and by mmio_flush. Wider writes take the low byte.
 //   0x1000FFF0  debug exit  32-bit write: ctx->exit_code = value, ctx->exited = true, flush SIO.
+// M1.2 devices (state and semantics in ps2/sif.h):
+//   0x1000C000..0x1000CBFF  DMAC channels 5/6/7 (SIF0/SIF1/SIF2)
+//   0x1000E000..0x1000E0FF  DMAC control (D_CTRL, D_STAT, D_PCR, ...)
+//   0x1000F200..0x1000F26F  SIF registers (MSCOM, SMCOM, MSFLG, SMFLG, CTRL, BD6)
 // Anything else: read 0, write ignored, one stderr line per (address, direction).
 #pragma once
 #include <cstddef>
@@ -34,5 +38,9 @@ void mmio_flush(Ctx* ctx);
 /// fwrite. Tests install a capturing sink.
 using SioSink = void (*)(const char* bytes, std::size_t len);
 void mmio_set_sio_sink(SioSink sink);
+
+/// Appends bytes to the same line buffer as SIO TX (flushed to the sink on '\n'), so console
+/// output from the HLE IOP (fileio writes to fd 1/2, ps2/sif.h) and from SIO stays in order.
+void mmio_console_write(const char* bytes, std::size_t len);
 
 }  // namespace ps2

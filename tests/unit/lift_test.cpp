@@ -36,9 +36,10 @@ constexpr u32 jalr(u32 rd, u32 rs) { return mk_rtype(0, rs, 0, rd, 0, 9); }
 constexpr u32 syscall_word() { return mk_rtype(0, 0, 0, 0, 0, 12); }
 constexpr u32 teq(u32 rs, u32 rt) { return mk_rtype(0, rs, rt, 0, 0, 0x34); }
 constexpr u32 mult1(u32 rd, u32 rs, u32 rt) { return mk_rtype(0x1C, rs, rt, rd, 0, 0x18); }
-// vadd.xyzw $vf3,$vf1,$vf2: COP2 macro, untranslated until M1.7 (was add.s until COP1 landed
-// in M1.5). op 0x12 | rs 0x1F (dest xyzw) | ft 2 | fs 1 | fd 3 | funct 0x28.
-constexpr u32 kVadd = 0x4BE208E8u;
+// vcallms 0x800: starts a VU0 micro program, untranslated until M5 (was vadd.xyzw until COP2
+// macro mode landed in M1.7, add.s until COP1 landed in M1.5; those are translated now, see
+// vu0_macro_test.cpp). op 0x12 | rs 0x10 | imm15 0x100 in bits 20..6 | funct 0x38 (GNU as).
+constexpr u32 kVcallms = 0x4A004038u;
 constexpr u32 kDmult = 0x0000001Cu;  // SPECIAL funct 0x1C: absent on the R5900 -> Op::Invalid
 constexpr u32 kEret = 0x42000018u;
 
@@ -261,12 +262,12 @@ TEST_CASE("lift: branch in delay slot is not liftable and names the pc") {
     CHECK(text.find("branch in delay slot") != std::string::npos);
 }
 
-TEST_CASE("lift: a COP2 macro op ends the block with Unimplemented at its pc") {
-    // (Was an MMI op until M1.4 and a COP1 op until M1.5; both are plain instructions now, see
-    // mmi_test.cpp and cop1_test.cpp.)
+TEST_CASE("lift: VCALLMS (VU0 micro-program start) ends the block with Unimplemented at its pc") {
+    // (Was an MMI op until M1.4, a COP1 op until M1.5 and a COP2 macro op until M1.7; all are
+    // plain instructions now, see mmi_test.cpp, cop1_test.cpp and vu0_macro_test.cpp.)
     const IrFunction fn = lift_words({
         addiu(kV0, kZero, 1),   // 0x100000
-        kVadd,                  // 0x100004: COP2 macro -> interpreter from here
+        kVcallms,               // 0x100004: VU0 micro start -> interpreter from here
         addiu(kV0, kV0, 1),     // 0x100008: not in the same block
         jr(kRa), kNop,          // 0x10000c
     });
@@ -279,7 +280,7 @@ TEST_CASE("lift: a COP2 macro op ends the block with Unimplemented at its pc") {
     CHECK(b0.end == 0x00100008u);
     CHECK(!b0.has_delay_slot);
     REQUIRE(b0.insts.size() == 2);
-    CHECK(b0.insts[1].d.op == r5900::Op::VADD);
+    CHECK(b0.insts[1].d.op == r5900::Op::VCALLMS);
     CHECK(b0.insts[1].d.group == r5900::Group::Cop2Macro);
     const IrBlock& b1 = fn.blocks[1];
     CHECK(b1.start == 0x00100008u);
@@ -288,8 +289,8 @@ TEST_CASE("lift: a COP2 macro op ends the block with Unimplemented at its pc") {
     CHECK(fn.cycle_estimate == 5);
 }
 
-TEST_CASE("lift: COP2 macro, ERET and an untranslated delay slot hand over to the interpreter") {
-    const IrFunction cop2 = lift_words({kVadd, jr(kRa), kNop});
+TEST_CASE("lift: VCALLMS, ERET and an untranslated delay slot hand over to the interpreter") {
+    const IrFunction cop2 = lift_words({kVcallms, jr(kRa), kNop});
     REQUIRE(cop2.liftable);
     REQUIRE(cop2.blocks.size() == 2);
     CHECK(cop2.blocks[0].term == Term::Unimplemented);
@@ -302,8 +303,8 @@ TEST_CASE("lift: COP2 macro, ERET and an untranslated delay slot hand over to th
     CHECK(!eret.blocks[0].has_delay_slot);
     CHECK(eret.blocks[0].insts.size() == 1);
 
-    // COP2 in the slot of a jr: the pair is handed over at the jr's pc, the slot stays paired.
-    const IrFunction slot = lift_words({addiu(kV0, kZero, 1), jr(kRa), kVadd});
+    // VCALLMS in the slot of a jr: the pair is handed over at the jr's pc, the slot stays paired.
+    const IrFunction slot = lift_words({addiu(kV0, kZero, 1), jr(kRa), kVcallms});
     REQUIRE(slot.liftable);
     REQUIRE(slot.blocks.size() == 1);
     CHECK(slot.blocks[0].term == Term::Unimplemented);

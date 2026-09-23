@@ -13,6 +13,7 @@
 // aligned word/doubleword with the runtime helpers and pass it in together with the low address
 // bits. The COP1 section (M1.5) wraps ps2/ps2float.h and owns the FCR0/FCR31 model; its FCR31
 // operand is passed by reference so interpreter and emitted code update Ctx::fcr31 identically.
+// The COP2 section (M1.7) does the same for VU0 macro mode over u128 registers and Ctx::vi.
 #pragma once
 #include "common/types.h"
 #include "ps2/ps2float.h"
@@ -1073,5 +1074,350 @@ constexpr u32 c_lt_s(u32 fcr31, u32 fs, u32 ft) {
 constexpr u32 c_le_s(u32 fcr31, u32 fs, u32 ft) {
     return set_fpu_cond(fcr31, ps2::ps2f::le(ps2::ps2float{fs}, ps2::ps2float{ft}));
 }
+
+// -------------------------------------------------------------------------------------- COP2
+// VU0 in macro mode (M1.7): the EE issues VU0 upper/lower operations as COP2 instructions. The
+// helpers work on raw u128 VF values (x = w[0] .. w = w[3]) and on the control-register array
+// Ctx::vi[32]; flags are updated through references, exactly as the COP1 section passes FCR31,
+// so the interpreter and emitted code agree by construction. VF0 reads as kVf0 and is never
+// written; vi[0] is never written. Helpers take the destination's old value and return the
+// whole new register (fields outside `dest` unchanged); the caller drops writes to vf0/vi0.
+//
+// Sources: ps2tek "Vector Unit (VU)" (registers, MAC/clip/status layouts, FDIV flag meanings,
+// VF0/VI0), ps2tek "EE Instruction Decoding" COP2 tables, and the real-hardware recordings in
+// ps2autotests (ISC): tests/cpu/vu0_macro/{integer,transfer}.expected (every row replayed in
+// tests/unit/vu0_macro_test.cpp) plus the micro-mode recordings tests/vu/upper/clip.expected
+// (CLIP) and tests/vu/lower/random.expected (RINIT/RXOR/RNEXT/RGET), whose operations are the
+// ones VU0 executes in macro mode. Nothing is taken from an emulator.
+//
+// Recorded (transfer.expected, "ctc2 -> viNN" = CTC2 of 0xFFFFFFFF then CFC2):
+//   vi00 reads 0; vi01..15 keep 16 bits (0000ffff); status keeps only the sticky bits 6..11
+//   (00000fc0); MAC ignores writes (00000000); clipping keeps 24 bits (00ffffff); vi19 reads
+//   00002e30 and vi24 00000c0c; vi23/vi25/FBRST/VPU-STAT read 0; R keeps the 23 mantissa bits
+//   (007fffff); I and Q keep 32 bits; CMSAR0 and CMSAR1 keep 16 bits (0000ffff).
+//   CFC2 sign-extends the 32-bit value into rt's low doubleword and keeps rt's upper
+//   doubleword ("cfc2: 12345678 12345678 ffffffff ffffffff"); QMTC2/LQC2 to vf0 are ignored
+//   and QMFC2 of vf0 gives 3f800000 00000000 00000000 00000000.
+//   integer.expected: VIADD/VISUB/VIADDI/VIAND/VIOR are 16-bit, VIADDI's imm5 is sign-extended,
+//   a write to vi00 is dropped, and none of them touches status/MAC/clip.
+//   random.expected: RINIT R <- fs.fsf & 0x7FFFFF, RXOR R <- (R ^ fs.fsf) & 0x7FFFFF, RGET/RNEXT
+//   return 0x3F800000 | R, RNEXT first steps R to ((R << 1) | (bit 22 ^ bit 4)) & 0x7FFFFF.
+//   clip.expected (basic rows): +x when fs.x > |ft.w|, -x when fs.x < -|ft.w| (likewise y, z),
+//   six new bits shifted in at the bottom of the 24-bit clipping register.
+//
+// Modelled from ps2tek, no hardware row (UNVERIFIED, listed in the M1.7 report):
+//   - FMAC arithmetic (ADD/SUB/MUL/MADD/MSUB, ACC and bc/q/i forms, OPMULA/OPMSUB) uses the
+//     EE-FPU-derived ps2float ops unchanged: no vu0_macro recording holds a float result, so
+//     the VU FMAC's own rounding/Booth/overflow details could not be re-derived. MUL passes ft
+//     as the multiplier; MADD/MSUB are never fused, like COP1.
+//   - MAC flags: per written field Z/S/U/O from the ps2float result flags; fields outside
+//     `dest` get 0. Status bits 0..3 = OR of the MAC groups, sticky bits 6..9 OR'ed in; I/D
+//     (bits 4/5) untouched by FMAC ops. MAX/MINI, ABS, MOVE, MR32, FTOI/ITOF, CLIP and the
+//     integer ops leave MAC/status alone.
+//   - FDIV (DIV/SQRT/RSQRT): Q written at once (no latency in macro mode, WAITQ is a no-op);
+//     each rewrites status I and D and ORs IS/DS; SQRT clears D ("always cleared on SQRT").
+//   - FTOIn/ITOFn: ps2float ftoi (truncate, saturate) / itof, as CVT.W.S / CVT.S.W.
+//   - VU0 data memory wraps at 4 KB (address = vi * 16 & 0xFFF); ILWR with several dest bits
+//     reads the first selected field (x first); ISWR writes the zero-extended 16-bit value to
+//     every selected field.
+//   - OPMULA/OPMSUB compute x, y, z only; a w bit in dest keeps the old w and yields no flags.
+//   - CTC2 status keeps the current flags (bits 0..5) and replaces the sticky bits.
+//   - Interlock (.I on QMFC2/QMTC2/CFC2/CTC2) and BC2x test "VU0 micro program running",
+//     which is never true at M1 (VCALLMS/VCALLMSR hand over and stop: micro mode is M5), so
+//     the interlock is a no-op and BC2F is always taken, BC2T never.
+inline constexpr u32 kViStatus = 16;
+inline constexpr u32 kViMac = 17;
+inline constexpr u32 kViClip = 18;
+inline constexpr u32 kViR = 20;
+inline constexpr u32 kViI = 21;
+inline constexpr u32 kViQ = 22;
+inline constexpr u32 kViTpc = 26;
+inline constexpr u32 kViCmsar0 = 27;
+inline constexpr u32 kViFbrst = 28;
+inline constexpr u32 kViVpuStat = 29;
+inline constexpr u32 kViCmsar1 = 31;
+inline constexpr u32 kVuStatusWritable = 0x00000FC0u;
+inline constexpr u32 kVuRMask = 0x007FFFFFu;
+inline constexpr u32 kVuOne = 0x3F800000u;
+inline constexpr u32 kVu0MemMask = 0x00000FFFu;
+/// VF0: x = y = z = 0.0, w = 1.0.
+inline constexpr u128 kVf0 = {{0ull, 0x3F80000000000000ull}};
+
+/// True when `dest` (bit 3 = x .. bit 0 = w) selects field i (0 = x .. 3 = w).
+constexpr bool vsel(u32 dest, int i) { return ((dest >> (3 - i)) & 1u) != 0; }
+/// All four fields = v.w[bc] (the bc forms' ft operand).
+inline u128 vbc(const u128& v, u32 bc) {
+    u128 r;
+    r.w[0] = r.w[1] = r.w[2] = r.w[3] = v.w[bc & 3u];
+    return r;
+}
+/// All four fields = x (the q/i forms' operand).
+inline u128 vsplat(u32 x) {
+    u128 r;
+    r.w[0] = r.w[1] = r.w[2] = r.w[3] = x;
+    return r;
+}
+/// old with the fields selected by `dest` replaced from v (VMOVE, and every masked write).
+inline u128 vmerge(const u128& old, const u128& v, u32 dest) {
+    u128 r = old;
+    for (int i = 0; i < 4; ++i) {
+        if (vsel(dest, i)) r.w[i] = v.w[i];
+    }
+    return r;
+}
+
+namespace detail {
+/// MAC bits of field i from a ps2float result's flags (O 15-i, U 11-i, S 7-i, Z 3-i).
+constexpr u32 vu_mac_bits(int i, u8 f) {
+    u32 m = 0;
+    if (f & ps2::ps2f::Flag::Z) m |= 1u << (3 - i);
+    if (f & ps2::ps2f::Flag::S) m |= 1u << (7 - i);
+    if (f & ps2::ps2f::Flag::U) m |= 1u << (11 - i);
+    if (f & ps2::ps2f::Flag::O) m |= 1u << (15 - i);
+    return m;
+}
+/// Status bits 0..3 from the MAC groups, sticky 6..9 OR'ed, I/D and their sticky bits kept.
+constexpr u32 vu_status_from_mac(u32 status, u32 mac) {
+    u32 cur = 0;
+    if (mac & 0x000Fu) cur |= 1u;  // Z
+    if (mac & 0x00F0u) cur |= 2u;  // S
+    if (mac & 0x0F00u) cur |= 4u;  // U
+    if (mac & 0xF000u) cur |= 8u;  // O
+    return ((status & 0xFF0u) | cur | (cur << 6)) & 0xFFFu;
+}
+/// Status after an FDIV op: I (bit 4) and D (bit 5) rewritten, IS/DS (10/11) OR'ed.
+constexpr u32 vu_status_fdiv(u32 status, u8 f) {
+    status &= ~0x30u;
+    if (f & ps2::ps2f::Flag::I) status |= 0x10u | 0x400u;
+    if (f & ps2::ps2f::Flag::D) status |= 0x20u | 0x800u;
+    return status & 0xFFFu;
+}
+enum class Fmac : u8 { Add, Sub, Mul, Madd, Msub };
+/// One FMAC op over the selected fields; acc is read by Madd/Msub only.
+inline u128 vu_fmac(Fmac k, const u128& old, const u128& acc, const u128& fs, const u128& ft, u32 dest, u32& mac,
+                    u32& status) {
+    u128 r = old;
+    u32 m = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (!vsel(dest, i)) continue;
+        const ps2::ps2float a{fs.w[i]};
+        const ps2::ps2float b{ft.w[i]};
+        ps2::ps2f::Result x{};
+        switch (k) {
+        case Fmac::Add: x = ps2::ps2f::add(a, b); break;
+        case Fmac::Sub: x = ps2::ps2f::sub(a, b); break;
+        case Fmac::Mul: x = ps2::ps2f::mul(a, b); break;
+        case Fmac::Madd: x = ps2::ps2f::madd(ps2::ps2float{acc.w[i]}, a, b); break;
+        case Fmac::Msub: x = ps2::ps2f::msub(ps2::ps2float{acc.w[i]}, a, b); break;
+        }
+        r.w[i] = x.v.bits;
+        m |= vu_mac_bits(i, x.flags);
+    }
+    mac = m;
+    status = vu_status_from_mac(status, mac);
+    return r;
+}
+/// The OPMULA/OPMSUB operand rotation: field i (x, y, z) takes v[(i + shift) % 3].
+inline u128 vu_cross(const u128& v, int shift) {
+    u128 r = v;
+    for (int i = 0; i < 3; ++i) r.w[i] = v.w[(i + shift) % 3];
+    return r;
+}
+}  // namespace detail
+
+// FMAC arithmetic. `old` = the destination's current value (fd or ACC); `ft` = the second
+// operand as a vector (a register, vbc(reg, bc), or vsplat(Q or I)). MAC and status updated.
+inline u128 vadd(const u128& old, const u128& fs, const u128& ft, u32 dest, u32& mac, u32& status) {
+    return detail::vu_fmac(detail::Fmac::Add, old, old, fs, ft, dest, mac, status);
+}
+inline u128 vsub(const u128& old, const u128& fs, const u128& ft, u32 dest, u32& mac, u32& status) {
+    return detail::vu_fmac(detail::Fmac::Sub, old, old, fs, ft, dest, mac, status);
+}
+inline u128 vmul(const u128& old, const u128& fs, const u128& ft, u32 dest, u32& mac, u32& status) {
+    return detail::vu_fmac(detail::Fmac::Mul, old, old, fs, ft, dest, mac, status);
+}
+/// acc + fs * ft (not fused).
+inline u128 vmadd(const u128& old, const u128& acc, const u128& fs, const u128& ft, u32 dest, u32& mac, u32& status) {
+    return detail::vu_fmac(detail::Fmac::Madd, old, acc, fs, ft, dest, mac, status);
+}
+/// acc - fs * ft (not fused).
+inline u128 vmsub(const u128& old, const u128& acc, const u128& fs, const u128& ft, u32 dest, u32& mac, u32& status) {
+    return detail::vu_fmac(detail::Fmac::Msub, old, acc, fs, ft, dest, mac, status);
+}
+/// VOPMULA.xyz ACC, fs, ft: ACC.x = fs.y*ft.z, ACC.y = fs.z*ft.x, ACC.z = fs.x*ft.y.
+inline u128 vopmula(const u128& old, const u128& fs, const u128& ft, u32 dest, u32& mac, u32& status) {
+    return detail::vu_fmac(detail::Fmac::Mul, old, old, detail::vu_cross(fs, 1), detail::vu_cross(ft, 2), dest & 0xEu,
+                           mac, status);
+}
+/// VOPMSUB.xyz fd, fs, ft: fd.x = ACC.x - fs.y*ft.z, fd.y = ACC.y - fs.z*ft.x, fd.z = ACC.z - fs.x*ft.y.
+inline u128 vopmsub(const u128& old, const u128& acc, const u128& fs, const u128& ft, u32 dest, u32& mac,
+                    u32& status) {
+    return detail::vu_fmac(detail::Fmac::Msub, old, acc, detail::vu_cross(fs, 1), detail::vu_cross(ft, 2),
+                           dest & 0xEu, mac, status);
+}
+// Field ops without flags.
+inline u128 vmax(const u128& old, const u128& fs, const u128& ft, u32 dest) {
+    u128 r = old;
+    for (int i = 0; i < 4; ++i) {
+        if (vsel(dest, i)) r.w[i] = max_s(fs.w[i], ft.w[i]);
+    }
+    return r;
+}
+inline u128 vmini(const u128& old, const u128& fs, const u128& ft, u32 dest) {
+    u128 r = old;
+    for (int i = 0; i < 4; ++i) {
+        if (vsel(dest, i)) r.w[i] = min_s(fs.w[i], ft.w[i]);
+    }
+    return r;
+}
+inline u128 vabs(const u128& old, const u128& fs, u32 dest) {
+    u128 r = old;
+    for (int i = 0; i < 4; ++i) {
+        if (vsel(dest, i)) r.w[i] = fs.w[i] & 0x7FFFFFFFu;
+    }
+    return r;
+}
+/// VFTOI0/4/12/15: fs * 2^shift truncated toward zero, saturating.
+inline u128 vftoi(const u128& old, const u128& fs, u32 dest, u32 shift) {
+    u128 r = old;
+    for (int i = 0; i < 4; ++i) {
+        if (vsel(dest, i)) r.w[i] = static_cast<u32>(ps2::ps2f::ftoi(ps2::ps2float{fs.w[i]}, shift));
+    }
+    return r;
+}
+/// VITOF0/4/12/15: signed int / 2^shift, truncated to a ps2float.
+inline u128 vitof(const u128& old, const u128& fs, u32 dest, u32 shift) {
+    u128 r = old;
+    for (int i = 0; i < 4; ++i) {
+        if (vsel(dest, i)) r.w[i] = ps2::ps2f::itof(static_cast<s32>(fs.w[i]), shift).bits;
+    }
+    return r;
+}
+/// VMR32: ft.x = fs.y, ft.y = fs.z, ft.z = fs.w, ft.w = fs.x (masked).
+inline u128 vmr32(const u128& old, const u128& fs, u32 dest) {
+    u128 rot;
+    rot.w[0] = fs.w[1];
+    rot.w[1] = fs.w[2];
+    rot.w[2] = fs.w[3];
+    rot.w[3] = fs.w[0];
+    return vmerge(old, rot, dest);
+}
+/// VCLIPw.xyz fs, ft.w: the new 24-bit clipping register (clip.expected).
+inline u32 vclip(u32 clip, const u128& fs, u32 w) {
+    const ps2::ps2float pos{w & 0x7FFFFFFFu};
+    const ps2::ps2float neg{w | 0x80000000u};
+    u32 bits = 0;
+    for (int i = 0; i < 3; ++i) {
+        const ps2::ps2float v{fs.w[i]};
+        if (ps2::ps2f::lt(pos, v)) bits |= 1u << (2 * i);      // +x / +y / +z
+        if (ps2::ps2f::lt(v, neg)) bits |= 1u << (2 * i + 1);  // -x / -y / -z
+    }
+    return ((clip << 6) | bits) & 0x00FFFFFFu;
+}
+// FDIV unit: returns the new Q; status I/D rewritten.
+inline u32 vdiv(u32 fs, u32 ft, u32& status) {
+    const ps2::ps2f::Result r = ps2::ps2f::div(ps2::ps2float{fs}, ps2::ps2float{ft});
+    status = detail::vu_status_fdiv(status, r.flags);
+    return r.v.bits;
+}
+inline u32 vsqrt(u32 ft, u32& status) {
+    const ps2::ps2f::Result r = ps2::ps2f::sqrt(ps2::ps2float{ft});
+    status = detail::vu_status_fdiv(status, static_cast<u8>(r.flags & ps2::ps2f::Flag::I));
+    return r.v.bits;
+}
+inline u32 vrsqrt(u32 fs, u32 ft, u32& status) {
+    const ps2::ps2f::Result r = ps2::ps2f::rsqrt(ps2::ps2float{fs}, ps2::ps2float{ft});
+    status = detail::vu_status_fdiv(status, r.flags);
+    return r.v.bits;
+}
+// Integer unit: 16-bit results (integer.expected).
+constexpr u32 viadd(u32 is, u32 it) { return (is + it) & 0xFFFFu; }
+constexpr u32 visub(u32 is, u32 it) { return (is - it) & 0xFFFFu; }
+constexpr u32 viaddi(u32 is, s32 imm5) { return (is + static_cast<u32>(imm5)) & 0xFFFFu; }
+constexpr u32 viand(u32 is, u32 it) { return is & it & 0xFFFFu; }
+constexpr u32 vior(u32 is, u32 it) { return (is | it) & 0xFFFFu; }
+/// VLQI/VSQI post-increment and VLQD/VSQD pre-decrement of the address register.
+constexpr u32 vi_inc(u32 v) { return (v + 1u) & 0xFFFFu; }
+constexpr u32 vi_dec(u32 v) { return (v - 1u) & 0xFFFFu; }
+/// VMTIR it, fs.fsf: the low 16 bits of the field.
+constexpr u32 vmtir(u32 field) { return field & 0xFFFFu; }
+/// VMFIR.dest ft, is: every selected field = sign-extended is.
+inline u128 vmfir(const u128& old, u32 is, u32 dest) {
+    return vmerge(old, vsplat(static_cast<u32>(static_cast<s32>(static_cast<s16>(is & 0xFFFFu)))), dest);
+}
+// R register (random.expected).
+constexpr u32 vrinit(u32 field) { return field & kVuRMask; }
+constexpr u32 vrxor(u32 r, u32 field) { return (r ^ field) & kVuRMask; }
+constexpr u32 vrnext(u32 r) { return ((r << 1) | (((r >> 22) ^ (r >> 4)) & 1u)) & kVuRMask; }
+inline u128 vrget(const u128& old, u32 r, u32 dest) { return vmerge(old, vsplat(kVuOne | (r & kVuRMask)), dest); }
+// VU0 data memory (Ctx::vu0_mem), 16-byte units, wrapping at 4 KB.
+constexpr u32 vu0_addr(u32 vi) { return ((vi & 0xFFFFu) << 4) & kVu0MemMask; }
+inline u128 vu0_load(const u8* mem, u32 vi) {
+    u128 v;
+    const u8* p = mem + vu0_addr(vi);
+    for (int i = 0; i < 16; ++i) v.b[i] = p[i];
+    return v;
+}
+/// Stores the fields of v selected by `dest` at vi.
+inline void vu0_store(u8* mem, u32 vi, const u128& v, u32 dest) {
+    u8* p = mem + vu0_addr(vi);
+    for (int i = 0; i < 4; ++i) {
+        if (!vsel(dest, i)) continue;
+        for (int k = 0; k < 4; ++k) p[4 * i + k] = static_cast<u8>(v.w[i] >> (8 * k));
+    }
+}
+/// VILWR.dest it, (is): the low 16 bits of the first selected field.
+inline u32 vilwr(const u8* mem, u32 is, u32 dest) {
+    int f = 0;
+    while (f < 3 && !vsel(dest, f)) ++f;
+    const u128 v = vu0_load(mem, is);
+    return v.w[f] & 0xFFFFu;
+}
+/// VISWR.dest it, (is): zero-extended it into every selected field.
+inline void viswr(u8* mem, u32 is, u32 it, u32 dest) { vu0_store(mem, is, vsplat(it & 0xFFFFu), dest); }
+// Transfers.
+/// CFC2 rt, vi(reg): the 32-bit value (the caller sign-extends it into rt).
+constexpr u32 cfc2(const u32* vi, u32 reg) {
+    reg &= 31u;
+    if (reg == 0) return 0;
+    if (reg < 16) return vi[reg] & 0xFFFFu;
+    switch (reg) {
+    case kViStatus: return vi[reg] & 0xFFFu;
+    case kViMac: return vi[reg] & 0xFFFFu;
+    case kViClip: return vi[reg] & 0xFFFFFFu;
+    case 19: return 0x00002E30u;  // transfer.expected "ctc2 -> vi19: 00002e30"
+    case kViR: return vi[reg] & kVuRMask;
+    case kViI:
+    case kViQ: return vi[reg];
+    case 24: return 0x00000C0Cu;  // transfer.expected "ctc2 -> vi24: 00000c0c"
+    case kViTpc:
+    case kViCmsar0:
+    case kViCmsar1: return vi[reg] & 0xFFFFu;
+    default: return 0;  // 23, 25, FBRST, VPU-STAT (VU0/VU1 idle), 30
+    }
+}
+/// CTC2 rt, vi(reg): updates the register file; writes to read-only registers are dropped.
+/// CMSAR1 (31) is stored; on hardware the write also starts VU1, which is M5 (the interpreter
+/// logs it, the emitter hands that write over).
+inline void ctc2(u32* vi, u32 reg, u32 value) {
+    reg &= 31u;
+    if (reg == 0) return;
+    if (reg < 16) {
+        vi[reg] = value & 0xFFFFu;
+        return;
+    }
+    switch (reg) {
+    case kViStatus: vi[reg] = (vi[reg] & 0x3Fu) | (value & kVuStatusWritable); break;
+    case kViClip: vi[reg] = value & 0xFFFFFFu; break;
+    case kViR: vi[reg] = value & kVuRMask; break;
+    case kViI:
+    case kViQ: vi[reg] = value; break;
+    case kViCmsar0:
+    case kViCmsar1: vi[reg] = value & 0xFFFFu; break;
+    default: break;  // MAC, 19, 23..26, FBRST, VPU-STAT, 30: read-only or constant
+    }
+}
+/// BC2F/BC2T condition: VU0 busy (VPU-STAT bit 0). Never set at M1 (see the section header).
+constexpr bool vu0_busy(u32 vpu_stat) { return (vpu_stat & 1u) != 0; }
 
 }  // namespace ps2::ops

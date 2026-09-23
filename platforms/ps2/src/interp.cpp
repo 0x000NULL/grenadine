@@ -45,6 +45,7 @@
 #include <cstring>
 
 #include "lift/r5900/decode.h"
+#include "ps2/kernel.h"
 #include "ps2/r5900_ops.h"
 #include "recomp/mem.h"
 
@@ -128,6 +129,21 @@ bool g_logged_cop0_write[32];
 bool g_logged_eret;
 bool g_logged_tlb;
 bool g_logged_branch_in_slot;
+bool g_logged_cmsar1;
+bool g_logged_fbrst;
+
+// ------------------------------------------------------------------------------- COP2
+/// VF read: register 0 is the constant (0, 0, 0, 1.0) (ops::kVf0), never the storage.
+inline const u128& vf(const Ctx* ctx, u8 n) { return n == 0 ? ops::kVf0 : ctx->vf[n]; }
+/// VF write: vf0 is read-only.
+inline void set_vf(Ctx* ctx, u8 n, const u128& v) {
+    if (n != 0) ctx->vf[n] = v;
+}
+/// VI (integer register) read / write; the instruction fields are 5 bits, VI numbers 4.
+inline u32 vi(const Ctx* ctx, u8 n) { return ctx->vi[n & 15u]; }
+inline void set_vi(Ctx* ctx, u8 n, u32 v) {
+    if ((n & 15u) != 0) ctx->vi[n & 15u] = v & 0xFFFFu;
+}
 
 // --------------------------------------------------------------------------- mult / div
 // `lane` is 0 for the classic HI/LO pipeline and 1 for HI1/LO1 (MULT1/DIV1 family). The
@@ -220,12 +236,9 @@ void trap_if(Ctx* ctx, const Decoded& d, u32 pc, bool cond) {
 /// Executes one decoded instruction located at `pc`. Never advances ctx->pc itself (the
 /// caller does, using the returned Flow), so delay slots can be sequenced by interp_step.
 Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
-    // Whole groups that are M1 work: visible, never silently skipped. (MMI and COP1 are
-    // implemented: see the "MMI" and "COP1" cases below.)
+    // Groups with no per-op semantics. (MMI, COP1 and COP2 macro mode are implemented: see the
+    // "MMI", "COP1" and "COP2" cases below.)
     switch (d.group) {
-    case Group::Cop2Macro:
-        unimplemented(ctx, d, pc);
-        return next();
     case Group::Invalid:
         invalid(ctx, d, pc);
         return next();
@@ -854,15 +867,18 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
     case Op::BC1T:
     case Op::BC1TL:
         return branch(d, pc, ops::fpu_cond(ctx->fcr31));
-    // BC0x/BC2x need CPCOND0 (DMAC) or VU0's status: neither exists yet, so they stop the guest.
+    // BC2x test "VU0 busy" (VPU-STAT bit 0), never set at M1: BC2F always taken (r5900_ops.h).
+    case Op::BC2F:
+    case Op::BC2FL:
+        return branch(d, pc, !ops::vu0_busy(ctx->vi[ops::kViVpuStat]));
+    case Op::BC2T:
+    case Op::BC2TL:
+        return branch(d, pc, ops::vu0_busy(ctx->vi[ops::kViVpuStat]));
+    // BC0x need CPCOND0 (DMAC), which does not exist yet, so they stop the guest.
     case Op::BC0F:
     case Op::BC0T:
     case Op::BC0FL:
     case Op::BC0TL:
-    case Op::BC2F:
-    case Op::BC2T:
-    case Op::BC2FL:
-    case Op::BC2TL:
         unimplemented(ctx, d, pc);
         return next();
 
@@ -907,6 +923,9 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
     // ------------------------------------------------------------- syscall / break
     case Op::SYSCALL:
         // ps2sdk convention: the syscall number is in $v1 ($3), negative for the i-variants.
+        // Kernel HLE (ps2/kernel.h): when handled it leaves ctx->pc at the next pc to run
+        // (pc + 4, another thread, or an interrupt handler); SYSCALL has no delay slot.
+        if (kernel_syscall(ctx)) return taken(ctx->pc);
         std::fprintf(stderr, "interp: unhandled syscall %d at pc=0x%08x\n", rs32(ctx, 3), pc);
         stop(ctx, kExitSyscall);
         return next();
@@ -1008,6 +1027,262 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
     case Op::C_LE_S:
         ctx->fcr31 = ops::c_le_s(ctx->fcr31, ctx->fpr[d.fs], ctx->fpr[d.ft]);
         return next();
+
+    // ------------------------------------------------------------------------- COP2
+    // VU0 macro mode. Semantics: ps2::ops COP2 section (r5900_ops.h). Field roles per form
+    // (decode.h): fd = sa, fs = rd, ft = rt; the integer forms use the same fields for id/is/it.
+    // MAC = vi[17], status = vi[16], clipping = vi[18], R = vi[20], I = vi[21], Q = vi[22].
+    // The .I interlock bit of the transfers is a no-op (VU0 never runs a micro program at M1).
+    case Op::QMFC2:
+        set128(ctx, rt, vf(ctx, d.fs));
+        return next();
+    case Op::QMTC2:
+        set_vf(ctx, d.fs, r128(ctx, rt));
+        return next();
+    case Op::CFC2:
+        set32(ctx, rt, ops::cfc2(ctx->vi, d.fs));
+        return next();
+    case Op::CTC2:
+        ops::ctc2(ctx->vi, d.fs, r32(ctx, rt));
+        if (d.fs == ops::kViCmsar1 && !g_logged_cmsar1) {
+            g_logged_cmsar1 = true;
+            std::fprintf(stderr, "interp: ctc2 to CMSAR1 at pc=0x%08x stored; VU1 micro program start not modelled (M5)\n", pc);
+        }
+        if (d.fs == ops::kViFbrst && !g_logged_fbrst) {
+            g_logged_fbrst = true;
+            std::fprintf(stderr, "interp: ctc2 to FBRST at pc=0x%08x ignored; VU reset/force-break not modelled\n", pc);
+        }
+        return next();
+    case Op::LQC2:
+        set_vf(ctx, d.ft, recomp::rt::mem_read128(ctx, ea));
+        return next();
+    case Op::SQC2:
+        recomp::rt::mem_write128(ctx, ea, vf(ctx, d.ft));
+        return next();
+
+    // FMAC to fd: ADD/SUB/MUL/MADD/MSUB/MAX/MINI with ft, ft.bc, Q or I; OPMSUB.
+    case Op::VADDbc:
+    case Op::VSUBbc:
+    case Op::VMULbc:
+    case Op::VMADDbc:
+    case Op::VMSUBbc:
+    case Op::VMAXbc:
+    case Op::VMINIbc:
+    case Op::VADDq:
+    case Op::VSUBq:
+    case Op::VMULq:
+    case Op::VMADDq:
+    case Op::VMSUBq:
+    case Op::VADDi:
+    case Op::VSUBi:
+    case Op::VMULi:
+    case Op::VMADDi:
+    case Op::VMSUBi:
+    case Op::VMAXi:
+    case Op::VMINIi:
+    case Op::VADD:
+    case Op::VSUB:
+    case Op::VMUL:
+    case Op::VMADD:
+    case Op::VMSUB:
+    case Op::VMAX:
+    case Op::VMINI:
+    case Op::VOPMSUB:
+    // ... and the ACC forms.
+    case Op::VADDAbc:
+    case Op::VSUBAbc:
+    case Op::VMULAbc:
+    case Op::VMADDAbc:
+    case Op::VMSUBAbc:
+    case Op::VADDAq:
+    case Op::VSUBAq:
+    case Op::VMULAq:
+    case Op::VMADDAq:
+    case Op::VMSUBAq:
+    case Op::VADDAi:
+    case Op::VSUBAi:
+    case Op::VMULAi:
+    case Op::VMADDAi:
+    case Op::VMSUBAi:
+    case Op::VADDA:
+    case Op::VSUBA:
+    case Op::VMULA:
+    case Op::VMADDA:
+    case Op::VMSUBA:
+    case Op::VOPMULA: {
+        using recomp::r5900::Form;
+        // Second operand: ft, ft broadcast, Q or I (the table's form and the op name say which).
+        u128 t;
+        switch (d.op) {
+        case Op::VADDq: case Op::VSUBq: case Op::VMULq: case Op::VMADDq: case Op::VMSUBq:
+        case Op::VADDAq: case Op::VSUBAq: case Op::VMULAq: case Op::VMADDAq: case Op::VMSUBAq:
+            t = ops::vsplat(ctx->vi[ops::kViQ]);
+            break;
+        case Op::VADDi: case Op::VSUBi: case Op::VMULi: case Op::VMADDi: case Op::VMSUBi: case Op::VMAXi:
+        case Op::VMINIi: case Op::VADDAi: case Op::VSUBAi: case Op::VMULAi: case Op::VMADDAi: case Op::VMSUBAi:
+            t = ops::vsplat(ctx->vi[ops::kViI]);
+            break;
+        default:
+            t = (d.form == Form::VFdFsFtBc || d.form == Form::VFsFtBc) ? ops::vbc(vf(ctx, d.ft), d.bc) : vf(ctx, d.ft);
+            break;
+        }
+        const bool to_acc = d.form == Form::VFsFt || d.form == Form::VFsFtBc || d.form == Form::VFs;
+        const u128 old = to_acc ? ctx->vacc : vf(ctx, d.fd);
+        const u128& s = vf(ctx, d.fs);
+        u32& mac = ctx->vi[ops::kViMac];
+        u32& st = ctx->vi[ops::kViStatus];
+        u128 r;
+        switch (d.op) {
+        case Op::VADDbc: case Op::VADDq: case Op::VADDi: case Op::VADD:
+        case Op::VADDAbc: case Op::VADDAq: case Op::VADDAi: case Op::VADDA:
+            r = ops::vadd(old, s, t, d.dest, mac, st);
+            break;
+        case Op::VSUBbc: case Op::VSUBq: case Op::VSUBi: case Op::VSUB:
+        case Op::VSUBAbc: case Op::VSUBAq: case Op::VSUBAi: case Op::VSUBA:
+            r = ops::vsub(old, s, t, d.dest, mac, st);
+            break;
+        case Op::VMULbc: case Op::VMULq: case Op::VMULi: case Op::VMUL:
+        case Op::VMULAbc: case Op::VMULAq: case Op::VMULAi: case Op::VMULA:
+            r = ops::vmul(old, s, t, d.dest, mac, st);
+            break;
+        case Op::VMADDbc: case Op::VMADDq: case Op::VMADDi: case Op::VMADD:
+        case Op::VMADDAbc: case Op::VMADDAq: case Op::VMADDAi: case Op::VMADDA:
+            r = ops::vmadd(old, ctx->vacc, s, t, d.dest, mac, st);
+            break;
+        case Op::VMSUBbc: case Op::VMSUBq: case Op::VMSUBi: case Op::VMSUB:
+        case Op::VMSUBAbc: case Op::VMSUBAq: case Op::VMSUBAi: case Op::VMSUBA:
+            r = ops::vmsub(old, ctx->vacc, s, t, d.dest, mac, st);
+            break;
+        case Op::VMAXbc: case Op::VMAXi: case Op::VMAX:
+            r = ops::vmax(old, s, t, d.dest);
+            break;
+        case Op::VMINIbc: case Op::VMINIi: case Op::VMINI:
+            r = ops::vmini(old, s, t, d.dest);
+            break;
+        case Op::VOPMSUB:
+            r = ops::vopmsub(old, ctx->vacc, s, t, d.dest, mac, st);
+            break;
+        default:  // VOPMULA
+            r = ops::vopmula(old, s, t, d.dest, mac, st);
+            break;
+        }
+        if (to_acc) {
+            ctx->vacc = r;
+        } else {
+            set_vf(ctx, d.fd, r);
+        }
+        return next();
+    }
+    // ft.dest <- f(fs), no flags.
+    case Op::VITOF0:
+    case Op::VITOF4:
+    case Op::VITOF12:
+    case Op::VITOF15: {
+        const u32 sh = d.op == Op::VITOF0 ? 0u : d.op == Op::VITOF4 ? 4u : d.op == Op::VITOF12 ? 12u : 15u;
+        set_vf(ctx, d.ft, ops::vitof(vf(ctx, d.ft), vf(ctx, d.fs), d.dest, sh));
+        return next();
+    }
+    case Op::VFTOI0:
+    case Op::VFTOI4:
+    case Op::VFTOI12:
+    case Op::VFTOI15: {
+        const u32 sh = d.op == Op::VFTOI0 ? 0u : d.op == Op::VFTOI4 ? 4u : d.op == Op::VFTOI12 ? 12u : 15u;
+        set_vf(ctx, d.ft, ops::vftoi(vf(ctx, d.ft), vf(ctx, d.fs), d.dest, sh));
+        return next();
+    }
+    case Op::VABS:
+        set_vf(ctx, d.ft, ops::vabs(vf(ctx, d.ft), vf(ctx, d.fs), d.dest));
+        return next();
+    case Op::VMOVE:
+        set_vf(ctx, d.ft, ops::vmerge(vf(ctx, d.ft), vf(ctx, d.fs), d.dest));
+        return next();
+    case Op::VMR32:
+        set_vf(ctx, d.ft, ops::vmr32(vf(ctx, d.ft), vf(ctx, d.fs), d.dest));
+        return next();
+    case Op::VCLIP:
+        ctx->vi[ops::kViClip] = ops::vclip(ctx->vi[ops::kViClip], vf(ctx, d.fs), vf(ctx, d.ft).w[3]);
+        return next();
+    case Op::VNOP:
+    case Op::VWAITQ:  // Q is complete at once in macro mode (r5900_ops.h)
+        return next();
+    // VU0 data memory with post-increment / pre-decrement (vi0 is never modified).
+    case Op::VLQI:
+        set_vf(ctx, d.ft, ops::vmerge(vf(ctx, d.ft), ops::vu0_load(ctx->vu0_mem, vi(ctx, d.fs)), d.dest));
+        set_vi(ctx, d.fs, ops::vi_inc(vi(ctx, d.fs)));
+        return next();
+    case Op::VLQD:
+        set_vi(ctx, d.fs, ops::vi_dec(vi(ctx, d.fs)));
+        set_vf(ctx, d.ft, ops::vmerge(vf(ctx, d.ft), ops::vu0_load(ctx->vu0_mem, vi(ctx, d.fs)), d.dest));
+        return next();
+    case Op::VSQI:
+        ops::vu0_store(ctx->vu0_mem, vi(ctx, d.ft), vf(ctx, d.fs), d.dest);
+        set_vi(ctx, d.ft, ops::vi_inc(vi(ctx, d.ft)));
+        return next();
+    case Op::VSQD:
+        set_vi(ctx, d.ft, ops::vi_dec(vi(ctx, d.ft)));
+        ops::vu0_store(ctx->vu0_mem, vi(ctx, d.ft), vf(ctx, d.fs), d.dest);
+        return next();
+    case Op::VILWR:
+        set_vi(ctx, d.ft, ops::vilwr(ctx->vu0_mem, vi(ctx, d.fs), d.dest));
+        return next();
+    case Op::VISWR:
+        ops::viswr(ctx->vu0_mem, vi(ctx, d.fs), vi(ctx, d.ft), d.dest);
+        return next();
+    // FDIV: Q written at once.
+    case Op::VDIV:
+        ctx->vi[ops::kViQ] = ops::vdiv(vf(ctx, d.fs).w[d.fsf], vf(ctx, d.ft).w[d.ftf], ctx->vi[ops::kViStatus]);
+        return next();
+    case Op::VSQRT:
+        ctx->vi[ops::kViQ] = ops::vsqrt(vf(ctx, d.ft).w[d.ftf], ctx->vi[ops::kViStatus]);
+        return next();
+    case Op::VRSQRT:
+        ctx->vi[ops::kViQ] = ops::vrsqrt(vf(ctx, d.fs).w[d.fsf], vf(ctx, d.ft).w[d.ftf], ctx->vi[ops::kViStatus]);
+        return next();
+    case Op::VMTIR:
+        set_vi(ctx, d.ft, ops::vmtir(vf(ctx, d.fs).w[d.fsf]));
+        return next();
+    case Op::VMFIR:
+        set_vf(ctx, d.ft, ops::vmfir(vf(ctx, d.ft), vi(ctx, d.fs), d.dest));
+        return next();
+    // R register.
+    case Op::VRNEXT:
+        ctx->vi[ops::kViR] = ops::vrnext(ctx->vi[ops::kViR]);
+        set_vf(ctx, d.ft, ops::vrget(vf(ctx, d.ft), ctx->vi[ops::kViR], d.dest));
+        return next();
+    case Op::VRGET:
+        set_vf(ctx, d.ft, ops::vrget(vf(ctx, d.ft), ctx->vi[ops::kViR], d.dest));
+        return next();
+    case Op::VRINIT:
+        ctx->vi[ops::kViR] = ops::vrinit(vf(ctx, d.fs).w[d.fsf]);
+        return next();
+    case Op::VRXOR:
+        ctx->vi[ops::kViR] = ops::vrxor(ctx->vi[ops::kViR], vf(ctx, d.fs).w[d.fsf]);
+        return next();
+    // Integer unit: id = fd, is = fs, it = ft (VIADDI: it = ft, is = fs, imm5).
+    case Op::VIADD:
+        set_vi(ctx, d.fd, ops::viadd(vi(ctx, d.fs), vi(ctx, d.ft)));
+        return next();
+    case Op::VISUB:
+        set_vi(ctx, d.fd, ops::visub(vi(ctx, d.fs), vi(ctx, d.ft)));
+        return next();
+    case Op::VIAND:
+        set_vi(ctx, d.fd, ops::viand(vi(ctx, d.fs), vi(ctx, d.ft)));
+        return next();
+    case Op::VIOR:
+        set_vi(ctx, d.fd, ops::vior(vi(ctx, d.fs), vi(ctx, d.ft)));
+        return next();
+    case Op::VIADDI:
+        set_vi(ctx, d.ft, ops::viaddi(vi(ctx, d.fs), imm));
+        return next();
+    // Micro-program start: VU0 micro mode is M5. Stop loudly, never skip.
+    case Op::VCALLMS:
+    case Op::VCALLMSR: {
+        const u32 addr = d.op == Op::VCALLMS ? u32(imm) * 8u : ctx->vi[ops::kViCmsar0] * 8u;
+        std::fprintf(stderr, "interp: %s at pc=0x%08x starts a VU0 micro program at 0x%04x: VU0 micro mode not implemented (M5)\n",
+                     recomp::r5900::mnemonic(d.op), pc, addr);
+        stop(ctx, kExitUnimplemented);
+        return next();
+    }
 
     // ------------------------------------------------------------------------- COP0
     case Op::MFC0:

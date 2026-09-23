@@ -9,13 +9,14 @@
 //    the function. So an empty `blocks` list yields a consistent split on its own.
 //  - Terminators by Group/Op: Branch -> Branch, BranchLikely -> BranchLikely, J -> Jump,
 //    JAL -> Call, JR $ra -> Return, JR other -> JumpIndirect, JALR -> CallIndirect,
-//    SYSCALL/BREAK -> Syscall, TGE..TNEI -> Trap, group Cop2Macro and ERET ->
-//    Unimplemented at that pc, Op::Invalid -> Invalid at that pc. Cache/Nop/Cop0 transfers,
-//    the whole integer ISA (incl. the pipeline-1 MULT1/DIV1 family and MMI) and COP1 (M1.5;
-//    BC1x are ordinary Branch/BranchLikely terminators) are ordinary instructions.
+//    SYSCALL/BREAK -> Syscall, TGE..TNEI -> Trap, VCALLMS/VCALLMSR (VU0 micro mode, M5) and
+//    ERET -> Unimplemented at that pc, Op::Invalid -> Invalid at that pc. Cache/Nop/Cop0
+//    transfers, the whole integer ISA (incl. the pipeline-1 MULT1/DIV1 family and MMI), COP1
+//    (M1.5) and COP2 macro mode (M1.7; BC1x/BC2x are ordinary Branch/BranchLikely
+//    terminators) are ordinary instructions.
 //  - A delay slot holding a control-flow instruction makes the function not liftable
 //    (PLAN.md stage 4: branch-in-delay-slot is a hard error). A delay slot holding an
-//    untranslated instruction (COP2/Invalid/syscall/trap) turns the terminator into
+//    untranslated instruction (VCALLMS/Invalid/syscall/trap) turns the terminator into
 //    Unimplemented/Invalid at the *branch* pc so the interpreter executes the pair.
 #pragma once
 #include <string>
