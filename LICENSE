@@ -1,0 +1,8 @@
+Copyright (c) 2026 Ethan Aldrich. All rights reserved.
+
+No license is granted to use, copy, modify, or distribute this software or any part of it,
+except as required by the licenses of the third-party components listed below.
+
+Third-party components in this repository remain under their own licenses, recorded in
+LICENSES.md (for example doctest (MIT), libchdr (BSD-3-Clause), ps2autotests (ISC),
+ps2sdk-built test programs (AFL-2.0)). Nothing here restricts the rights those licenses grant.
