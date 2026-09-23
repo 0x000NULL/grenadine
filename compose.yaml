@@ -23,6 +23,16 @@ services:
     working_dir: /work
     volumes:
       - .:/work
+  # Play! oracle (M3.2, docs/oracle.md): libretro core + retroarch under xvfb/llvmpipe.
+  # Not used by `make check`; `make oracle-image` / `make oracle-smoke`.
+  oracle:
+    build:
+      context: docker
+      dockerfile: oracle.Dockerfile
+    image: recomp-oracle
+    working_dir: /work
+    volumes:
+      - .:/work
 volumes:
   recomp-build:
   recomp-ccache:

@@ -9,8 +9,10 @@
 #   make image    (re)build the recomp-build docker image
 #   make shell    interactive shell in the build container
 #   make legal    run tools/legal-scan.sh
+#   make oracle-image  (re)build the recomp-oracle image (Play! libretro + retroarch; not in check)
+#   make oracle-smoke  run tools/oracle/smoke.sh in it (graph/hello/alu under Play!, docs/oracle.md)
 
-.PHONY: all configure build check test elf image shell legal clean
+.PHONY: all configure build check test elf image shell legal clean oracle-image oracle-smoke
 
 ifeq ($(RECOMP_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
@@ -23,6 +25,11 @@ image:
 	$(COMPOSE) build build
 shell:
 	$(COMPOSE) run --rm build bash
+# Play! oracle (M3.2): heavy, never part of `make check`.
+oracle-image:
+	$(COMPOSE) build oracle
+oracle-smoke:
+	$(COMPOSE) run --rm oracle sh tools/oracle/smoke.sh
 else
 # ----------------------------------------------------------- container side
 # JOBS caps ninja so several agents can build concurrently inside the 6-CPU / 16 GB Docker VM
@@ -56,6 +63,8 @@ check: configure
 	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 	  ctest --test-dir $(CHK) --output-on-failure 2>&1 | tee runs/check.log
 	@grep -q "100% tests passed" runs/check.log
+	python3 tools/oracle/ssim_test.py > runs/ssim_test.log 2>&1 || { cat runs/ssim_test.log; exit 1; }
+	@tail -n 1 runs/ssim_test.log
 	sh tools/legal-scan.sh
 	@echo RECOMP_CHECK_OK
 

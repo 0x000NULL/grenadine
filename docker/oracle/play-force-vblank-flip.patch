@@ -1,0 +1,27 @@
+Oracle patch 1 of 1 (M3.2, docs/oracle.md "Why one patch"). Applied at image build time on top of
+Play! 83700b2c31e593bc94e845b4b31b797be84dda59; nothing else in Play! is changed.
+
+Problem: CGSHandler::SetVBlank() calls Flip() with no flags, and Flip() only presents when a GS
+general register was written since the previous flip (m_regsDirty). The libretro core's
+retro_run() blocks in ProcessSingleFrame() until a presentation happens. A program that draws
+once and then idles (ps2sdk graph: draw, SleepThread) or never draws (hello.elf, ps2autotests)
+therefore stops producing frames, and retroarch blocks forever: --max-frames never fires. It
+also means retroarch frame numbers would count "frames with drawing", not VBLANKs.
+
+Fix: present at every VBLANK start (FLIP_FLAG_FORCE, which Play! already defines for exactly
+"present even if nothing was drawn this frame"). With it, retroarch frame F == the picture Play!
+presents at its F-th VBLANK start, which is what the oracle needs. Emulation is unaffected: the
+flag only changes whether the host-side presentation runs.
+
+diff --git a/Source/gs/GSHandler.cpp b/Source/gs/GSHandler.cpp
+--- a/Source/gs/GSHandler.cpp
++++ b/Source/gs/GSHandler.cpp
+@@ -402,7 +402,7 @@ void CGSHandler::SetVBlank()
+ {
+ 	{
+ 		Finish();
+-		Flip();
++		Flip(FLIP_FLAG_FORCE);
+ 	}
+ 
+ 	std::lock_guard registerMutexLock(m_registerMutex);
