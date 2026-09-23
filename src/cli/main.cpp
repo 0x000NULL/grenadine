@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -308,7 +309,15 @@ int cmd_build(int argc, char** argv) {
     lopts.title = title;
     lopts.jobs = jobs;
     if (!build_dir_arg.empty()) lopts.build_dir = build_dir_arg;
-    else if (!path_within(out_dir, root / "build")) lopts.build_dir = root / "build" / "out" / title / target.triple;
+    else if (!path_within(out_dir, root / "build")) {
+        // Object files stay on the (fast, named-volume) build tree, keyed by the absolute output
+        // directory so two builds of the same title in different --out dirs never share a CMake
+        // cache (the e2e tests build hello twice, translated and --no-translate).
+        char tag[24];
+        std::snprintf(tag, sizeof tag, "%016llx",
+                      static_cast<unsigned long long>(std::hash<std::string>{}(out_dir.generic_string())));
+        lopts.build_dir = root / "build" / "out" / (title + "-" + tag) / target.triple;
+    }
     const recomp::link::LinkResult linked = recomp::link::link(emitted, target, lopts);
     if (!linked.ok) {
         std::fprintf(stderr, "recomp: %s\n", linked.error.c_str());
