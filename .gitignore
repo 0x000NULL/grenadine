@@ -1,0 +1,14 @@
+build/
+dist/
+out/
+runs/
+*.iso
+*.chd
+*.bin
+*.cue
+*.img
+*.mdf
+*.nrg
+!tests/**/*.bin
+.cache/
+compile_commands.json

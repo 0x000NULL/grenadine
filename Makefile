@@ -1,0 +1,65 @@
+# Top-level loop. Outside the build container every target is forwarded to
+# `docker compose run --rm build make <target>`; inside it we drive cmake/ninja/ctest/recomp
+# directly. Works with GNU make and mingw32-make.
+#
+#   make check    build all presets, unit tests under ASan/UBSan, hello.elf end to end (linux run,
+#                 windows cross-build), legal scan. Prints RECOMP_CHECK_OK on success.
+#   make build    release build of the host tool only
+#   make elf      rebuild tests/elf/bin/* in the ps2dev container
+#   make image    (re)build the recomp-build docker image
+#   make shell    interactive shell in the build container
+#   make legal    run tools/legal-scan.sh
+
+.PHONY: all configure build check test elf image shell legal clean
+
+ifeq ($(RECOMP_IN_CONTAINER),)
+# ---------------------------------------------------------------- host side
+COMPOSE := docker compose
+all build configure check test legal clean:
+	$(COMPOSE) run --rm build make $@
+elf:
+	$(COMPOSE) run --rm ps2dev make -C tests/elf
+image:
+	$(COMPOSE) build build
+shell:
+	$(COMPOSE) run --rm build bash
+else
+# ----------------------------------------------------------- container side
+BUILD_DIR ?= build
+REL := $(BUILD_DIR)/linux-release
+CHK := $(BUILD_DIR)/linux-check
+WIN := $(BUILD_DIR)/win-release
+RECOMP := $(REL)/recomp
+
+all: build
+
+configure: $(REL)/build.ninja $(CHK)/build.ninja $(WIN)/build.ninja
+$(REL)/build.ninja: CMakeLists.txt CMakePresets.json
+	cmake --preset linux-release -B $(REL)
+$(CHK)/build.ninja: CMakeLists.txt CMakePresets.json
+	cmake --preset linux-check -B $(CHK)
+$(WIN)/build.ninja: CMakeLists.txt CMakePresets.json cmake/toolchain-x86_64-windows.cmake
+	cmake --preset win-release -B $(WIN)
+
+build: $(REL)/build.ninja
+	ninja -C $(REL)
+
+check: configure
+	ninja -C $(CHK)
+	ninja -C $(REL)
+	ninja -C $(WIN)
+	mkdir -p runs
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+	  ctest --test-dir $(CHK) --output-on-failure 2>&1 | tee runs/check.log
+	@grep -q "100% tests passed" runs/check.log
+	sh tools/legal-scan.sh
+	@echo RECOMP_CHECK_OK
+
+test: check
+
+legal:
+	sh tools/legal-scan.sh
+
+clean:
+	rm -rf $(REL) $(CHK) $(WIN)
+endif

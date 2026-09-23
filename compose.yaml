@@ -1,0 +1,28 @@
+# `docker compose run --rm build make <target>` is what the top-level Makefile does when it is
+# not already inside a container. Build trees live in named volumes so ninja never writes object
+# files across the Windows bind mount; out/ and dist/ stay on the bind mount so the host can run
+# the cross-built .exe files natively.
+services:
+  build:
+    build:
+      context: docker
+      dockerfile: build.Dockerfile
+    image: recomp-build
+    working_dir: /work
+    volumes:
+      - .:/work
+      - recomp-build:/work/build
+      - recomp-ccache:/root/.cache/ccache
+    environment:
+      - RECOMP_IN_CONTAINER=1
+  ps2dev:
+    build:
+      context: docker
+      dockerfile: ps2dev.Dockerfile
+    image: recomp-ps2dev
+    working_dir: /work
+    volumes:
+      - .:/work
+volumes:
+  recomp-build:
+  recomp-ccache:
