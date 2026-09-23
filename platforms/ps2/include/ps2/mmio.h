@@ -10,6 +10,11 @@
 //   0x1000C000..0x1000CBFF  DMAC channels 5/6/7 (SIF0/SIF1/SIF2)
 //   0x1000E000..0x1000E0FF  DMAC control (D_CTRL, D_STAT, D_PCR, ...)
 //   0x1000F200..0x1000F26F  SIF registers (MSCOM, SMCOM, MSFLG, SMFLG, CTRL, BD6)
+// M1.15: VU memory as plain storage in Ctx (ps2tek memory map):
+//   0x11000000..0x11003FFF  VU0 code memory, 4 KB (Ctx::vu0_micro), repeats every 4 KB
+//   0x11004000..0x11007FFF  VU0 data memory, 4 KB (Ctx::vu0_mem), repeats every 4 KB
+//   0x11008000..0x1100BFFF  VU1 code memory, 16 KB (Ctx::vu1_micro)
+//   0x1100C000..0x1100FFFF  VU1 data memory, 16 KB (Ctx::vu1_mem)
 // Anything else: read 0, write ignored, one stderr line per (address, direction).
 #pragma once
 #include <cstddef>

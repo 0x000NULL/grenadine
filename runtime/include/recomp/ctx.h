@@ -30,11 +30,13 @@ struct alignas(16) Ctx {
     u32 pc;
     /// SA register (shift amount for QFSRV).
     u32 sa;
-    /// COP0: only what the interrupt-enable model needs at M0.
+    /// COP0 Status/Cause/EPC (plain storage; the kernel HLE and EI/DI/ERET use them directly).
     u32 cop0_status;
     u32 cop0_cause;
     u32 cop0_epc;
-    u32 cop0_count;
+    /// COP0 Count is not stored: it increments every EE cycle (ps2tek), so its value is
+    /// `cop0_count_bias + u32(cycles)` (ps2::ops::cop0_count). MTC0 Count rewrites the bias.
+    u32 cop0_count_bias;
     /// COP1 (FPU): raw bit patterns, present so the layout is settled; unused at M0.
     u32 fpr[32];
     u32 fcr31;
@@ -73,6 +75,27 @@ struct alignas(16) Ctx {
     /// (a block start of the same function) cannot bounce back into the code that handed it
     /// over. 0 at every other time; only the dispatch loop reads it.
     u32 handover;
+    /// COP0 registers without dedicated fields or special semantics (M1.6; ABI 5), indexed by
+    /// register number: Index..Wired (0-6, no TLB model), BadVAddr (8), EntryHi (10), Compare
+    /// (11), Config (16), BadPAddr (23), Debug (24), TagLo/TagHi (28/29), ErrorEPC (30). Rules
+    /// in ps2::ops (r5900_ops.h, COP0 section); other slots are unused.
+    u32 cop0_regs[32];
+    /// COP0 register 25, the performance counters: PCCR (control) and the two 32-bit counters.
+    /// They count lazily: every access first adds the EE cycles elapsed since cop0_perf_sync
+    /// (ps2::ops::cop0_perf_sync), so no per-instruction work is needed. Deterministic: driven
+    /// only by Ctx::cycles, never by the host clock.
+    u32 cop0_pccr;
+    u32 cop0_pcr0;
+    u32 cop0_pcr1;
+    u64 cop0_perf_sync;
+    /// VU0 micro (code) memory, 4 KB, EE-visible at 0x11000000 (ps2tek memory map; mirrored every
+    /// 4 KB up to 0x11003FFF). VU0 data memory is vu0_mem above (0x11004000). Plain storage until
+    /// VU micro mode exists (M5).
+    u8 vu0_micro[4096];
+    /// VU1 micro and data memory, 16 KB each, EE-visible at 0x11008000 / 0x1100C000. Plain
+    /// storage for M5; nothing executes from them yet.
+    u8 vu1_micro[16384];
+    u8 vu1_mem[16384];
 };
 
 // Offsets generated code may depend on. Changing any of these means bumping kAbiVersion.

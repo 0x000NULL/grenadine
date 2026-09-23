@@ -167,46 +167,25 @@ u32 hi_lo32(const Ctx* ctx, int lane) { return ops::madd_acc_word(ctx->hi, lane)
 u32 lo_lo32(const Ctx* ctx, int lane) { return ops::madd_acc_word(ctx->lo, lane); }
 
 // ------------------------------------------------------------------------------- COP0
-u32 cop0_read(Ctx* ctx, u8 reg) {
-    switch (reg) {
-    case 9:
-        return ctx->cop0_count;
-    case 12:
-        return ctx->cop0_status;
-    case 13:
-        return ctx->cop0_cause;
-    case 14:
-        return ctx->cop0_epc;
-    default:
-        if (!g_logged_cop0_read[reg]) {
-            g_logged_cop0_read[reg] = true;
-            std::fprintf(stderr, "interp: mfc0 $%u not modelled, reads 0\n", reg);
-        }
-        return 0;
+// The register model is ps2::ops::cop0_mfc0 / cop0_mtc0 (r5900_ops.h), shared with emitted code.
+// Here only the once-per-register log for what it does not model. ctx->cycles already includes
+// the accessing instruction (step() adds it before exec), so `pending` is 0.
+u32 cop0_read(Ctx* ctx, u32 word) {
+    const u8 reg = static_cast<u8>((word >> 11) & 31u);
+    if (!ops::cop0_modelled(reg) && !g_logged_cop0_read[reg]) {
+        g_logged_cop0_read[reg] = true;
+        std::fprintf(stderr, "interp: mfc0 $%u not modelled, reads 0\n", reg);
     }
+    return ops::cop0_mfc0(ctx, word, 0);
 }
 
-void cop0_write(Ctx* ctx, u8 reg, u32 v) {
-    switch (reg) {
-    case 9:
-        ctx->cop0_count = v;
-        break;
-    case 12:
-        ctx->cop0_status = v;
-        break;
-    case 13:
-        ctx->cop0_cause = v;
-        break;
-    case 14:
-        ctx->cop0_epc = v;
-        break;
-    default:
-        if (!g_logged_cop0_write[reg]) {
-            g_logged_cop0_write[reg] = true;
-            std::fprintf(stderr, "interp: mtc0 $%u not modelled, write ignored\n", reg);
-        }
-        break;
+void cop0_write(Ctx* ctx, u32 word, u32 v) {
+    const u8 reg = static_cast<u8>((word >> 11) & 31u);
+    if (!ops::cop0_modelled(reg) && !g_logged_cop0_write[reg]) {
+        g_logged_cop0_write[reg] = true;
+        std::fprintf(stderr, "interp: mtc0 $%u not modelled, write ignored\n", reg);
     }
+    ops::cop0_mtc0(ctx, word, v, 0);
 }
 
 // ------------------------------------------------------------------------------ execute
@@ -762,7 +741,7 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
     }
     case Op::LWR: {
         const u32 word = recomp::rt::mem_read32(ctx, ea & ~3u);
-        set32(ctx, rt, ops::lwr_merge(word, ea & 3u, r32(ctx, rt)));
+        set64(ctx, rt, ops::lwr_load(word, ea & 3u, r64(ctx, rt)));  // upper word rule: ops::lwr_load
         return next();
     }
     case Op::LDL: {
@@ -1288,10 +1267,10 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
 
     // ------------------------------------------------------------------------- COP0
     case Op::MFC0:
-        set32(ctx, rt, cop0_read(ctx, rd));
+        set32(ctx, rt, cop0_read(ctx, d.word));
         return next();
     case Op::MTC0:
-        cop0_write(ctx, rd, r32(ctx, rt));
+        cop0_write(ctx, d.word, r32(ctx, rt));
         return next();
     case Op::EI:
         ctx->cop0_status |= kStatusEie;

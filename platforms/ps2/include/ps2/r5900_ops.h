@@ -14,9 +14,13 @@
 // bits. The COP1 section (M1.5) wraps ps2/ps2float.h and owns the FCR0/FCR31 model; its FCR31
 // operand is passed by reference so interpreter and emitted code update Ctx::fcr31 identically.
 // The COP2 section (M1.7) does the same for VU0 macro mode over u128 registers and Ctx::vi.
+// The COP0 section (M1.6) is the one exception to "no Ctx": Count and the performance counters
+// are functions of the cycle clock, so cop0_mfc0/cop0_mtc0 take the Ctx. The interpreter and
+// emitted code both call exactly these two functions for every modelled COP0 register.
 #pragma once
 #include "common/types.h"
 #include "ps2/ps2float.h"
+#include "recomp/ctx.h"
 
 namespace ps2::ops {
 
@@ -183,6 +187,20 @@ constexpr u32 lwl_merge(u32 word, u32 b, u32 old) {
 }
 constexpr u32 lwr_merge(u32 word, u32 b, u32 old) {
     return (word >> kLwrShift[b & 3u]) | (old & kLwrKeep[b & 3u]);
+}
+/// LWR as the full 64-bit register result, `old` = rt's low doubleword. When the load reaches
+/// bit 31 (b = 0, the whole word) the word is sign-extended like LW; otherwise bits 63..32 of rt
+/// are kept unchanged. Real-hardware rows (ps2autotests cpu/ee/lsu.expected, rt printed as
+/// w3 w2 w1 w0 before/after):
+///   L72 `lwr +0`, rt = ffffffff_abcd4321   -> 00000000 23456789  (b = 0: sign-extended)
+///   L77 `lwr +0`, rt = 00001338_00001337   -> 00000000 23456789  (b = 0: sign-extended)
+///   L79 `lwr +1`, rt = 00001338_00001337   -> 00001338 00234567  (b = 1: upper word kept)
+///   L74 `lwr +1`, rt = ffffffff_abcd4321   -> ffffffff ab234567  (b = 1: upper word kept)
+///   L80 `lwl +0/lwr +3` -> ffffffff 89001323 (lwr +3 keeps the upper word lwl produced)
+/// LWL always writes bit 31, so it is always sign-extended (L71, L76, L78): sext32(lwl_merge).
+constexpr u64 lwr_load(u32 word, u32 b, u64 old) {
+    const u32 m = lwr_merge(word, b, static_cast<u32>(old));
+    return (b & 3u) == 0 ? sext32(m) : (old & 0xFFFFFFFF00000000ull) | m;
 }
 /// SWL: `reg` = low 32 bits of rt, `mem` = the aligned word at addr & ~3; returns the word to
 /// store back at that aligned address.
@@ -926,10 +944,159 @@ inline u128 psraw(u128 t, u32 sa) {
 constexpr u64 link_address(u32 pc) { return sext32(pc + 8u); }
 
 // -------------------------------------------------------------------------------------- COP0
-// Status bits (ps2tek "COP0 Status register") the M0 model touches: EI/DI flip EIE, ERET clears
-// EXL.
+// Status bits (ps2tek "COP0 Status register"): EI/DI flip EIE, ERET clears EXL; ERL and KSU
+// (bits 4..3: 0 kernel, 1 supervisor, 2 user) select the mode the performance counters filter on.
 inline constexpr u32 kCop0StatusExl = 1u << 1;
+inline constexpr u32 kCop0StatusErl = 1u << 2;
 inline constexpr u32 kCop0StatusEie = 1u << 16;
+/// Cause bit 15: COP0 timer interrupt pending (ps2tek "COP0 Cause register").
+inline constexpr u32 kCop0CauseTimer = 1u << 15;
+
+// COP0 register numbers (ps2tek "COP0 registers").
+enum Cop0Reg : u32 {
+    kC0Index = 0, kC0Random = 1, kC0EntryLo0 = 2, kC0EntryLo1 = 3, kC0Context = 4, kC0PageMask = 5,
+    kC0Wired = 6, kC0BadVAddr = 8, kC0Count = 9, kC0EntryHi = 10, kC0Compare = 11, kC0Status = 12,
+    kC0Cause = 13, kC0Epc = 14, kC0PRId = 15, kC0Config = 16, kC0BadPAddr = 23, kC0Debug = 24,
+    kC0Perf = 25, kC0TagLo = 28, kC0TagHi = 29, kC0ErrorEpc = 30,
+};
+
+/// True for the COP0 registers the model implements (M1.6). The rest are the reserved numbers
+/// 7, 17-22, 26, 27, 31 and PRId (15), whose value no allowed source states. They read 0 and
+/// ignore writes in the interpreter, which logs them once; the emitter hands them over so that
+/// log stays in one place.
+constexpr bool cop0_modelled(u32 reg) {
+    switch (reg & 31u) {
+    case 7: case 15: case 17: case 18: case 19: case 20: case 21: case 22: case 26: case 27: case 31:
+        return false;
+    default:
+        return true;
+    }
+}
+
+// Performance counters (COP0 register 25). Instruction encoding (MFC0/MTC0 with rd = 25, as in
+// the upstream ee_cop0/performance.elf): bit 0 = 1 selects a counter (MFPC/MTPC), bit 0 = 0 the
+// control register PCCR (MFPS/MTPS); bits 5..1 are the index. PCCR layout (the driver's
+// RegPCCR enum): EXL0/K0/S0/U0 = bits 1-4, EVENT0 = bits 9..5, EXL1/K1/S1/U1 = bits 11-14,
+// EVENT1 = bits 19..15, CTE (count enable) = bit 31. Real-hardware rows,
+// ps2autotests cpu/ee_cop0/performance.expected:
+//   L2/L3  MTPC 0x89ABCDEF / 0x01234567 read back unchanged: both counters hold 32 bits.
+//   L4     MTPS 0x7FFFFFFF reads back 0x000FFBFE: writable = bits 1-9 and 11-19 (plus CTE,
+//          bit 31, which that row does not exercise; the driver's own enable sets it).
+//   L5/L6  any even index reads/writes PCR0, any odd index PCR1.
+//   L7/L8  MFPS of any index reads PCCR; MTPS of an index other than 0 is ignored.
+//   L9-L12 with CTE set and event 1 ("processor cycle") a counter advances only when one of its
+//          four mode bits matches the current mode; event 0 or no mode bits: it stays.
+// Only event 1 (processor cycles) is modelled; the other events never advance a counter (no
+// recording exercises them). Counting is by Ctx::cycles (the model's EE cycle clock). The counter
+// overflow flag / exception is not modelled; counters wrap at 32 bits.
+inline constexpr u32 kPccrWritable = 0x800FFBFEu;
+inline constexpr u32 kPccrCte = 1u << 31;
+inline constexpr u32 kPerfEventCycles = 1u;
+
+/// The PCCR mode bit (as for counter 0: bit 1 EXL, 2 K, 3 S, 4 U) matching Status, or 0 for the
+/// undefined KSU = 3.
+constexpr u32 perf_mode_bit(u32 status) {
+    if (status & (kCop0StatusExl | kCop0StatusErl)) return 1u << 1;
+    switch ((status >> 3) & 3u) {
+    case 0: return 1u << 2;
+    case 1: return 1u << 3;
+    case 2: return 1u << 4;
+    default: return 0;
+    }
+}
+/// True when counter `n` (0 or 1) advances under `pccr` in the mode `status` selects.
+constexpr bool perf_counts(u32 pccr, u32 n, u32 status) {
+    if (!(pccr & kPccrCte)) return false;
+    const u32 shift = n ? 10u : 0u;
+    if (((pccr >> (5u + shift)) & 31u) != kPerfEventCycles) return false;
+    return (pccr & (perf_mode_bit(status) << shift)) != 0;
+}
+
+/// The EE cycle count "now" for a COP0 access. Interpreted code has already added the accessing
+/// instruction's cycles to ctx->cycles; translated code adds its block's cycles only at the
+/// block end, so the emitter passes the cycles of the block executed so far (this instruction
+/// included) as `pending`. Both modes therefore see the same clock value.
+inline u64 cop0_now(const recomp::rt::Ctx* ctx, u32 pending) { return ctx->cycles + pending; }
+
+/// Count (ps2tek: increments every EE cycle). Count == Compare does not raise the timer
+/// interrupt yet (M2, together with INTC/timers; STATUS "M2 note").
+inline u32 cop0_count(const recomp::rt::Ctx* ctx, u64 now) {
+    return ctx->cop0_count_bias + static_cast<u32>(now);
+}
+
+/// Brings the performance counters up to `now` under the current PCCR and Status. Called before
+/// every read or write of register 25 and before every MTC0 Status (the mode filter), so the
+/// only approximation is that a Status change made elsewhere (ERET, the kernel HLE) takes
+/// effect at the next such access.
+inline void cop0_perf_sync(recomp::rt::Ctx* ctx, u64 now) {
+    const u32 delta = static_cast<u32>(now - ctx->cop0_perf_sync);
+    ctx->cop0_perf_sync = now;
+    if (perf_counts(ctx->cop0_pccr, 0, ctx->cop0_status)) ctx->cop0_pcr0 += delta;
+    if (perf_counts(ctx->cop0_pccr, 1, ctx->cop0_status)) ctx->cop0_pcr1 += delta;
+}
+
+/// MFC0 (incl. MFPS/MFPC) of the instruction `word`; the caller sign-extends into rt.
+/// Unmodelled registers (cop0_modelled false) read 0.
+inline u32 cop0_mfc0(recomp::rt::Ctx* ctx, u32 word, u32 pending) {
+    const u32 reg = (word >> 11) & 31u;
+    const u64 now = cop0_now(ctx, pending);
+    switch (reg) {
+    case kC0Count:
+        return cop0_count(ctx, now);
+    case kC0Status:
+        return ctx->cop0_status;
+    case kC0Cause:
+        return ctx->cop0_cause;
+    case kC0Epc:
+        return ctx->cop0_epc;
+    case kC0Perf:
+        cop0_perf_sync(ctx, now);
+        if (!(word & 1u)) return ctx->cop0_pccr;               // MFPS, any index
+        return (word & 2u) ? ctx->cop0_pcr1 : ctx->cop0_pcr0;  // MFPC: index parity
+    default:
+        return cop0_modelled(reg) ? ctx->cop0_regs[reg] : 0u;
+    }
+}
+
+/// MTC0 (incl. MTPS/MTPC) of the instruction `word` with the low 32 bits of rt.
+/// BadVAddr is read-only (MIPS: written by exceptions only; none are modelled). Writing Compare
+/// clears the pending timer interrupt (Cause bit 15). Unmodelled registers ignore writes.
+inline void cop0_mtc0(recomp::rt::Ctx* ctx, u32 word, u32 v, u32 pending) {
+    const u32 reg = (word >> 11) & 31u;
+    const u64 now = cop0_now(ctx, pending);
+    switch (reg) {
+    case kC0Count:
+        ctx->cop0_count_bias = v - static_cast<u32>(now);
+        return;
+    case kC0Status:
+        cop0_perf_sync(ctx, now);  // counting up to here used the old mode
+        ctx->cop0_status = v;
+        return;
+    case kC0Cause:
+        ctx->cop0_cause = v;
+        return;
+    case kC0Epc:
+        ctx->cop0_epc = v;
+        return;
+    case kC0Compare:
+        ctx->cop0_regs[reg] = v;
+        ctx->cop0_cause &= ~kCop0CauseTimer;
+        return;
+    case kC0BadVAddr:
+        return;
+    case kC0Perf:
+        cop0_perf_sync(ctx, now);
+        if (!(word & 1u)) {  // MTPS: only index 0 is PCCR
+            if (((word >> 1) & 31u) == 0) ctx->cop0_pccr = v & kPccrWritable;
+            return;
+        }
+        ((word & 2u) ? ctx->cop0_pcr1 : ctx->cop0_pcr0) = v;  // MTPC: index parity
+        return;
+    default:
+        if (cop0_modelled(reg)) ctx->cop0_regs[reg] = v;
+        return;
+    }
+}
 
 
 // -------------------------------------------------------------------------------------- COP1

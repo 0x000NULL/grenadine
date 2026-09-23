@@ -627,6 +627,35 @@ TEST_CASE("interp: lwl/lwr on all four alignments (little-endian merge)") {
         CHECK(c.r(2) == kLwlExpect[b]);
         CHECK(c.r(3) == kLwrExpect[b]);
     }
+    // LWR that does not load the whole word keeps bits 63..32 of rt instead of sign-extending
+    // (real hardware, ps2autotests cpu/ee/lsu.expected L79: rt 00001338_00001337, `lwr +1` of
+    // the word 0x23456789 -> 00001338 00234567); b = 0 sign-extends (L77 -> 00000000 23456789).
+    const u64 kLwrKeepUpper[4] = {0x0000000044332211ull, 0x0000133800443322ull,
+                                  0x0000133800004433ull, 0x0000133800001344ull};
+    for (u32 b = 0; b < 4; ++b) {
+        CAPTURE(b);
+        Cpu c;
+        mem_write64(c.ctx, kData, 0x8877665544332211ull);
+        c.set(1, kData);
+        c.set(3, 0x0000133800001337ull);
+        c.set_hi(3, 0x0000133A00001339ull);
+        c.load({M(opc::LWR, 3, 1, static_cast<s32>(b)), kBreak});
+        c.run();
+        CHECK(c.r(3) == kLwrKeepUpper[b]);
+        CHECK(c.rhi(3) == 0x0000133A00001339ull);  // bits 127..64 untouched
+    }
+    // The hardware row itself: C_PATTERN[1][0] = 0x23456789 at kData.
+    {
+        Cpu c;
+        mem_write32(c.ctx, kData, 0x23456789u);
+        c.set(1, kData);
+        c.set(3, 0x0000133800001337ull);
+        c.set(4, 0x0000133800001337ull);
+        c.load({M(opc::LWR, 3, 1, 1), M(opc::LWR, 4, 1, 0), kBreak});
+        c.run();
+        CHECK(c.r(3) == 0x0000133800234567ull);  // L79
+        CHECK(c.r(4) == 0x0000000023456789ull);  // L77
+    }
     // The idiom: lwl rt,3+off(base); lwr rt,off(base) loads the unaligned word at off.
     Cpu c;
     mem_write64(c.ctx, kData, 0x8877665544332211ull);
@@ -1160,12 +1189,12 @@ TEST_CASE("interp: mfc0/mtc0 on status/cause/epc/count, ei/di toggle EIE, eret r
         mk_rtype(opc::COP0, c0::MTC0, 2, 13, 0, 0),  // mtc0 $2, $13 (Cause)
         mk_rtype(opc::COP0, c0::MTC0, 3, 9, 0, 0),   // mtc0 $3, $9  (Count)
         mk_rtype(opc::COP0, c0::MTC0, 4, 14, 0, 0),  // mtc0 $4, $14 (EPC)
-        mk_rtype(opc::COP0, c0::MTC0, 3, 16, 0, 0),  // mtc0 $3, $16 (Config: ignored)
+        mk_rtype(opc::COP0, c0::MTC0, 3, 16, 0, 0),  // mtc0 $3, $16 (Config: stored, M1.6)
         mk_rtype(opc::COP0, c0::MFC0, 10, 12, 0, 0), // mfc0 $10, $12 -> sign-extended
         mk_rtype(opc::COP0, c0::MFC0, 11, 13, 0, 0),
         mk_rtype(opc::COP0, c0::MFC0, 12, 9, 0, 0),
         mk_rtype(opc::COP0, c0::MFC0, 13, 14, 0, 0),
-        mk_rtype(opc::COP0, c0::MFC0, 14, 16, 0, 0), // reads 0
+        mk_rtype(opc::COP0, c0::MFC0, 14, 16, 0, 0), // Config reads back
         kEi,
         mk_rtype(opc::COP0, c0::MFC0, 15, 12, 0, 0), // EIE set
         kDi,
@@ -1180,9 +1209,11 @@ TEST_CASE("interp: mfc0/mtc0 on status/cause/epc/count, ei/di toggle EIE, eret r
     c.run();
     CHECK(c.r(10) == 0xFFFFFFFF80000002ull);
     CHECK(c.r(11) == 0xFFFFFFFFCAFE0000ull);
-    CHECK(c.r(12) == 77);
+    // Count increments every EE cycle (ps2tek "Count"): written 77, read five 1-cycle COP0
+    // instructions later (mtc0 EPC, mtc0 Config, mfc0 Status, mfc0 Cause, the mfc0 Count itself).
+    CHECK(c.r(12) == 77 + 5);
     CHECK(c.r(13) == kBase + 0x40);
-    CHECK(c.r(14) == 0);
+    CHECK(c.r(14) == 77);  // Config is plain storage (M1.6)
     CHECK(c.r(15) == 0xFFFFFFFF80010002ull);
     CHECK(c.r(16) == 0xFFFFFFFF80000002ull);
     CHECK(c.r(17) == 0xFFFFFFFF80010000ull);  // EIE still set, EXL cleared by eret

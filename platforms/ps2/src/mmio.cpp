@@ -60,6 +60,37 @@ void debug_exit_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
     sio_flush();
 }
 
+// VU memory ------------------------------------------------------------------------------
+// EE view of the VU memories (ps2tek memory map): 0x11000000 VU0 code 4 KB, 0x11004000 VU0 data
+// 4 KB, 0x11008000 VU1 code 16 KB, 0x1100C000 VU1 data 16 KB. Each VU0 memory repeats every 4 KB
+// through its 16 KB window (0x11000000-0x11003FFF, 0x11004000-0x11007FFF). Plain little-endian
+// storage in Ctx; VU0 data is the same Ctx::vu0_mem the COP2 macro ops (VLQI/VSQI/VILWR/...) use.
+// Accesses are 1/2/4/8 bytes (lq/sq arrive as two 8-byte halves, mem.h).
+constexpr u32 kVuMemBase = 0x11000000u;
+constexpr u32 kVuMemSize = 0x10000u;
+
+u8* vu_mem_ptr(Ctx* ctx, u32 phys) {
+    const u32 off = phys - kVuMemBase;
+    switch (off >> 14) {
+    case 0: return ctx->vu0_micro + (off & 0xFFFu);
+    case 1: return ctx->vu0_mem + (off & 0xFFFu);
+    case 2: return ctx->vu1_micro + (off & 0x3FFFu);
+    default: return ctx->vu1_mem + (off & 0x3FFFu);
+    }
+}
+
+// Byte by byte so an unaligned access that crosses a mirror or window edge wraps like the
+// address decode instead of running past the buffer.
+u64 vu_mem_read(Ctx* ctx, u32 phys, u32 width) {
+    u64 v = 0;
+    for (u32 i = 0; i < width; ++i) v |= static_cast<u64>(*vu_mem_ptr(ctx, phys + i)) << (8 * i);
+    return v;
+}
+
+void vu_mem_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
+    for (u32 i = 0; i < width; ++i) *vu_mem_ptr(ctx, phys + i) = static_cast<u8>(value >> (8 * i));
+}
+
 // Table ----------------------------------------------------------------------------------
 // Later tasks add TIMER (0x10000000), DMAC (0x10008000), GIF (0x10003000), INTC (0x1000F000)
 // rows here. Ranges must not overlap; first match wins.
@@ -70,6 +101,7 @@ constexpr Device kDevices[] = {
     {0x1000C000u, 0x0C00u, "DMAC_SIF", sif::mmio_read, sif::mmio_write},
     {0x1000E000u, 0x0100u, "DMAC_CTRL", sif::mmio_read, sif::mmio_write},
     {0x1000F200u, 0x0070u, "SIF", sif::mmio_read, sif::mmio_write},
+    {kVuMemBase, kVuMemSize, "VU_MEM", vu_mem_read, vu_mem_write},
 };
 
 const Device* find_device(u32 phys) {

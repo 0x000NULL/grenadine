@@ -8,7 +8,9 @@
 //      0x8..., 0xA...) onto one physical map.
 //   3. phys < 32 MB -> ram fast path. Unaligned accesses are allowed (memcpy); the R5900 traps
 //      on misaligned lw/ld etc. but that is not modelled at M0.
-//   4. 0x10000000 <= phys < 0x1FC00000 -> ps2::mmio_* dispatcher (platforms/ps2).
+//   4. 0x10000000 <= phys < 0x1FC00000 -> ps2::mmio_* dispatcher (platforms/ps2). That includes
+//      the VU memories at 0x11000000..0x1100FFFF (plain storage in Ctx, ps2/mmio.h), which stay
+//      off the RAM fast path: they are rare EE targets and the fast path keeps one compare.
 //   5. Everything else — [32 MB, 0x10000000) and the BIOS window 0x1FC00000..0x1FFFFFFF — is
 //      unmapped: reads return 0, writes are ignored, one stderr line per (address, direction).
 // 128-bit accesses (lq/sq) mask the low 4 bits of the address first, as the hardware does. A

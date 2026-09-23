@@ -16,9 +16,11 @@
 //   * Every store is followed by `if (ctx->exited)` -> account cycles, set pc to what the
 //     interpreter would have left there and return. (The debug exit port is a store; hello's
 //     crt0 spins forever after it, so the check is what ends the process.)
-//   * COP0: MFC0/MTC0 of Count/Status/Cause/EPC (9/12/13/14) are direct field accesses,
-//     EI/DI flip Status.EIE. Any other COP0 register and the TLB ops hand over to the
-//     interpreter (which logs them once), as do BC0x branches (no CPCOND0 yet).
+//   * COP0: MFC0/MTC0 (incl. the performance-counter forms MFPS/MFPC/MTPS/MTPC) call
+//     ops::cop0_mfc0 / ops::cop0_mtc0 with the instruction word and the block's cycles so far
+//     (the interpreter calls the same two functions), EI/DI flip Status.EIE. Unmodelled COP0
+//     registers (ops::cop0_modelled: PRId and the reserved numbers) and the TLB ops hand over to
+//     the interpreter (which logs them once), as do BC0x branches (no CPCOND0 yet).
 //   * COP1 (M1.5) and COP2 macro mode (M1.7): the ps2::ops COP1/COP2 helpers, flags passed by
 //     reference (ctx->fcr31; ctx->vi[17]/[16] for VU0 MAC/status). VF0 renders as ops::kVf0,
 //     writes to vf0/vi0 are dropped. VCALLMS/VCALLMSR and CTC2 to CMSAR1/FBRST hand over.
@@ -299,22 +301,6 @@ private:
 
     // ------------------------------------------------------------------ COP0 model
 
-    /// Ctx field behind a COP0 register number, nullptr when the register is not modelled.
-    static const char* cop0_field(u8 reg) {
-        switch (reg) {
-        case 9:
-            return "cop0_count";
-        case 12:
-            return "cop0_status";
-        case 13:
-            return "cop0_cause";
-        case 14:
-            return "cop0_epc";
-        default:
-            return nullptr;
-        }
-    }
-
     /// True when emit_plain would hand `d` over to the interpreter instead of translating it.
     /// A delay slot holding such an instruction makes the whole branch/slot pair hand over at
     /// the branch pc (the interpreter cannot resume inside a delay slot).
@@ -333,7 +319,7 @@ private:
             return ctc2_hands_over(d);
         case Op::MFC0:
         case Op::MTC0:
-            return cop0_field(d.rd) == nullptr;
+            return !ps2::ops::cop0_modelled(d.rd);
         case Op::TLBR:
         case Op::TLBWI:
         case Op::TLBWR:
@@ -1028,14 +1014,16 @@ private:
             return true;
         case Op::LWL:
         case Op::LWR: {
-            const char* merge = d.op == Op::LWL ? "ops::lwl_merge" : "ops::lwr_merge";
             open();
             line(ea());
             line("const u32 word = rt::mem_read32(ctx, ea & ~3u);");
             if (rt == 0) {
                 line("(void)word;  // load into $zero: the read still happens");
+            } else if (d.op == Op::LWL) {
+                set_gpr(rt, "ops::sext32(ops::lwl_merge(word, ea & 3u, " + r32(rt) + "))");
             } else {
-                set_gpr(rt, std::string("ops::sext32(") + merge + "(word, ea & 3u, " + r32(rt) + "))");
+                // LWR keeps rt's bits 63..32 unless it loaded the whole word (ops::lwr_load).
+                set_gpr(rt, "ops::lwr_load(word, ea & 3u, " + r64(rt) + ")");
             }
             close();
             return true;
@@ -1208,21 +1196,27 @@ private:
 
         // ------------------------------------------------------------------------- COP0
         case Op::MFC0: {
-            const char* field = cop0_field(rd);
-            if (!field) {
+            if (!ps2::ops::cop0_modelled(rd)) {
                 handover(i.pc, cyc_before, "COP0 register not modelled");
                 return false;
             }
-            set_gpr(rt, std::string("ops::sext32(ctx->") + field + ")");
+            // Same helper as the interpreter; `cyc_after` = this block's cycles so far, which
+            // ctx->cycles does not hold yet (ops::cop0_now). Reads have side effects only on the
+            // lazily synced performance counters, so a read into $zero still happens.
+            const std::string call = fmt("ops::cop0_mfc0(ctx, 0x%08xu, %uu)", i.word, cyc_after);
+            if (rt == 0) {
+                line("(void)" + call + ";");
+            } else {
+                set_gpr(rt, "ops::sext32(" + call + ")");
+            }
             return true;
         }
         case Op::MTC0: {
-            const char* field = cop0_field(rd);
-            if (!field) {
+            if (!ps2::ops::cop0_modelled(rd)) {
                 handover(i.pc, cyc_before, "COP0 register not modelled");
                 return false;
             }
-            line(std::string("ctx->") + field + " = " + r32(rt) + ";");
+            line(fmt("ops::cop0_mtc0(ctx, 0x%08xu, ", i.word) + r32(rt) + fmt(", %uu);", cyc_after));
             return true;
         }
         case Op::EI:

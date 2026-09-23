@@ -159,6 +159,20 @@ TEST_CASE("ops: lwr on all four offsets") {
     CHECK(ops::lwr_merge(kWord, 3, kOld) == 0xAABBCC44u);
 }
 
+TEST_CASE("ops: lwr_load keeps bits 63..32 unless the whole word is loaded (ee/lsu.expected)") {
+    // Real-hardware rows, ps2autotests cpu/ee/lsu.expected; memory word 0x23456789.
+    CHECK(ops::lwr_load(0x23456789u, 0, 0xFFFFFFFFABCD4321ull) == 0x0000000023456789ull);  // L72
+    CHECK(ops::lwr_load(0x23456789u, 1, 0xFFFFFFFFABCD4321ull) == 0xFFFFFFFFAB234567ull);  // L74
+    CHECK(ops::lwr_load(0x23456789u, 0, 0x0000133800001337ull) == 0x0000000023456789ull);  // L77
+    CHECK(ops::lwr_load(0x23456789u, 1, 0x0000133800001337ull) == 0x0000133800234567ull);  // L79
+    // L80: lwl +0 then lwr +3 -> ffffffff 89001323 (lwr +3 keeps what lwl sign-extended).
+    const u64 after_lwl = ops::sext32(ops::lwl_merge(0x23456789u, 0, 0x00001337u));
+    CHECK(after_lwl == 0xFFFFFFFF89001337ull);  // L76
+    CHECK(ops::lwr_load(0x23456789u, 3, after_lwl) == 0xFFFFFFFF89001323ull);
+    // A negative merged word with b != 0 does not sign-extend either.
+    CHECK(ops::lwr_load(0x80000000u, 3, 0x0000000100000000ull) == 0x0000000100000080ull);
+}
+
 TEST_CASE("ops: swl / swr on all four offsets") {
     // SWL addr+b stores the top bytes of rt into [addr+0 .. addr+b].
     CHECK(ops::swl_merge(kOld, 0, kWord) == 0x443322AAu);

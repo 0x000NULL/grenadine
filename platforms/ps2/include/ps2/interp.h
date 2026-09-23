@@ -3,8 +3,9 @@
 //
 // Scope at M0: the full integer ISA (SPECIAL/REGIMM/primary loads and stores incl. LQ/SQ and
 // the unaligned LWL/LWR/LDL/LDR/SWL/SWR/SDL/SDR family), the pipeline-1 MULT1/DIV1/MADD1 and
-// MFHI1/MFLO1 lanes, SA transfers, COP0 Status/Cause/EPC/Count + EI/DI/ERET, conditional traps,
-// and (M1.4) every MMI instruction via the ps2::ops lane helpers.
+// MFHI1/MFLO1 lanes, SA transfers, COP0 + EI/DI/ERET, conditional traps, and (M1.4) every MMI
+// instruction via the ps2::ops lane helpers. COP0 (M1.6) is ps2::ops::cop0_mfc0/cop0_mtc0:
+// Count ticks with the cycle clock, performance counters PCCR/PCR0/PCR1 (DECISIONS #16).
 // The integer ISA, MMI, COP1 (M1.5; BC1x test FCR31.C) and COP2 macro mode (M1.7; BC2x test
 // VU0 busy) execute. TLB ops are ignored (no TLB model, logged once). VCALLMS/VCALLMSR (VU0
 // micro programs, M5) and BC0x (no CPCOND0 yet) stop the guest with exit 253 and one stderr

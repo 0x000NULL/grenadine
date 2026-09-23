@@ -15,6 +15,7 @@
 
 #include "ps2/kernel/syscall_table.h"
 #include "ps2/mmio.h"
+#include "ps2/r5900_ops.h"
 #include "ps2/sif.h"
 #include "recomp/mem.h"
 
@@ -777,7 +778,7 @@ bool dispatch(Ctx* ctx, s32 num) {
     case -0x67:  // iGetCop0
         switch (arg(ctx, 0)) {
         case 9:
-            ret_u(ctx, ctx->cop0_count);
+            ret_u(ctx, ps2::ops::cop0_count(ctx, ctx->cycles));  // Count ticks (M1.6)
             break;
         case 12:
             ret_u(ctx, ctx->cop0_status);

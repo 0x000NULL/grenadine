@@ -243,7 +243,7 @@ EveryOp every_op(u32 base) {
     add(R(sp::TEQ, 0, 4, 4));
     // Each hand-over case in a block of its own (BREAK ends a block) so every one is emitted.
     e.pc_mfc0_bad = at();
-    add(MFC0(2, 16));
+    add(MFC0(2, 7));  // $7 is reserved: not modelled (ops::cop0_modelled)
     add(addiu(kV0, kV0, 1));  // unreachable natively: the interpreter runs it
     add(mk_rtype(opc::SPECIAL, 0, 0, 0, 0, sp::BREAK));
     e.pc_tlbwi = at();
@@ -255,7 +255,7 @@ EveryOp every_op(u32 base) {
     add(kNop);
     e.pc_jr_bad_slot = at();
     add(jr(kRa));
-    add(MTC0(2, 16));  // slot hands over -> the pair runs in the interpreter from the jr
+    add(MTC0(2, 7));  // slot hands over -> the pair runs in the interpreter from the jr
     add(addiu(kV0, kZero, 1));
     add(jr(kRa));
     add(kNop);
@@ -426,8 +426,12 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB/BCz
     CHECK(text.find(buf) != std::string::npos);
     CHECK(hands_over_at(text, e.pc_jr_bad_slot));
     CHECK(text.find("delay slot holds an untranslated instruction") != std::string::npos);
-    CHECK(text.find("ctx->cop0_status = u32(ctx->gpr[2].d[0]);") != std::string::npos);
-    CHECK(text.find("ctx->cop0_epc = u32(ctx->gpr[2].d[0]);") != std::string::npos);
+    // COP0 goes through the interpreter's helpers, with the block's cycles so far (M1.6).
+    CHECK(text.find("ops::cop0_mtc0(ctx, 0x40826000u, u32(ctx->gpr[2].d[0]), ") != std::string::npos);  // Status
+    CHECK(text.find("ops::cop0_mtc0(ctx, 0x40827000u, u32(ctx->gpr[2].d[0]), ") != std::string::npos);  // EPC
+    CHECK(text.find("ctx->gpr[2].d[0] = ops::sext32(ops::cop0_mfc0(ctx, 0x40024800u, ") != std::string::npos);  // Count
+    CHECK(text.find("(void)ops::cop0_mfc0(ctx, 0x40006800u, ") != std::string::npos);  // mfc0 $zero, Cause
+    CHECK(text.find("ops::lwr_load(word, ea & 3u, ctx->gpr[2].d[0])") != std::string::npos);
     CHECK(text.find("ctx->cop0_status |= ops::kCop0StatusEie;") != std::string::npos);
     // Folded conditions never compare a register with itself (that would warn under -Werror).
     CHECK(text.find("const bool cond = true;") != std::string::npos);
@@ -447,6 +451,39 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB/BCz
     CHECK(text.find("ctx->gpr[0].d[0] =") == std::string::npos);
     CHECK(text.find("ctx->gpr[0] =") == std::string::npos);
     CHECK(count_of(text, "case 0x") == fn.blocks.size());
+}
+
+TEST_CASE("emit: COP0 incl. MFPS/MTPS/MFPC/MTPC calls the interpreter's helpers with the block cycles so far (M1.6)") {
+    // mtps $4,0 ; nop ; mfpc $2,1 ; mfc0 $3,$9 ; mtc0 $3,$11 ; jr $ra ; mfc0 $0,$25 (slot)
+    const std::vector<u32> words = {
+        mk_rtype(opc::COP0, opc::cop0::MTC0, 4, 25, 0, 0),  // mtps $4, 0
+        kNop,
+        mk_rtype(opc::COP0, opc::cop0::MFC0, 2, 25, 0, 3),  // mfpc $2, 1
+        MFC0(3, 9),                                         // Count
+        MTC0(3, 11),                                        // Compare
+        jr(kRa),
+        mk_rtype(opc::COP0, opc::cop0::MFC0, 5, 25, 0, 1),  // slot: mfpc $5, 0
+    };
+    const IrFunction fn = lift_words(kSynthBase, words, "cop0_perf");
+    REQUIRE_MESSAGE(fn.liftable, fn.reason);
+    const std::string text = recomp::emit::emit_function_text(fn);
+    REQUIRE(!text.empty());
+    // `pending` = this block's cycles up to and including the instruction (1 cycle each), which
+    // is what ctx->cycles already holds when the interpreter executes the same instruction.
+    CHECK(text.find("ops::cop0_mtc0(ctx, 0x4084c800u, u32(ctx->gpr[4].d[0]), 1u);") != std::string::npos);
+    CHECK(text.find("ctx->gpr[2].d[0] = ops::sext32(ops::cop0_mfc0(ctx, 0x4002c803u, 3u));") != std::string::npos);
+    CHECK(text.find("ctx->gpr[3].d[0] = ops::sext32(ops::cop0_mfc0(ctx, 0x40034800u, 4u));") != std::string::npos);
+    CHECK(text.find("ops::cop0_mtc0(ctx, 0x40835800u, u32(ctx->gpr[3].d[0]), 5u);") != std::string::npos);
+    // The delay slot runs after the jr: branch + slot cycles.
+    CHECK(text.find("ctx->gpr[5].d[0] = ops::sext32(ops::cop0_mfc0(ctx, 0x4005c801u, 7u));") != std::string::npos);
+    CHECK(text.find("COP0 register not modelled") == std::string::npos);  // all translated
+
+    // PRId (15) has no model: hand over at that pc.
+    const IrFunction prid = lift_words(kSynthBase, {kNop, MFC0(2, 15), jr(kRa), kNop}, "cop0_prid");
+    REQUIRE_MESSAGE(prid.liftable, prid.reason);
+    const std::string ptext = recomp::emit::emit_function_text(prid);
+    CHECK(hands_over_at(ptext, kSynthBase + 4));
+    CHECK(ptext.find("COP0 register not modelled") != std::string::npos);
 }
 
 TEST_CASE("emit: a function that is not liftable is skipped, not an error") {
@@ -473,7 +510,7 @@ TEST_CASE("emit: a function that is not liftable is skipped, not an error") {
     CHECK(table.find("g_recomp_entries = {nullptr, 0u};") != std::string::npos);
     const std::string manifest = read_file(dir / "gen" / "manifest.json");
     CHECK(manifest.find("\"skipped\": [\n    {\"name\": \"bad\"") != std::string::npos);
-    CHECK(manifest.find("\"abi_version\": 4") != std::string::npos);  // ABI 4: Ctx::handover (M1.13)
+    CHECK(manifest.find("\"abi_version\": 5") != std::string::npos);  // ABI 5: COP0 model + VU memory (M1.6, M1.15)
     fs::remove_all(dir);
 }
 

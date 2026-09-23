@@ -6,11 +6,10 @@ amended for M1.12). A test passes when the guest exits 0 and its stdout is byte 
 real-hardware `.expected` (LF, nothing normalised). docs/autotests-baseline.md stays the
 historical M1.1 baseline.
 
-Measured tree: HEAD `6beb670` plus the M1.12/M1.3 changes only (runner, CLI, conformance-set
-switch). The other agent's uncommitted M1.13/M1.14 edits (interp.cpp, dispatch.cpp, emit.cpp, ...)
-were deliberately excluded: the run used a `git archive HEAD` snapshot with only the M1.12/M1.3
-files copied in (`build/t26/snap`, `RECOMP_ROOT` pointed there). Tool: linux-release, ninja -j3,
-timeout 60 s per run, `recomp-build` container.
+Measured trees: the interpreter section below is `87ddbc0` plus the M1.6 / M1.15 / ee/lsu
+changes (COP0 model incl. performance counters, EE-visible VU memory, the LWR upper-word rule;
+DECISIONS.md #16), linux-release in `build/t28`, ninja -j3, `recomp-build` container. The
+translated section is still the historical M1.12 run on `6beb670` (see there).
 
 Regenerate:
 
@@ -18,57 +17,52 @@ Regenerate:
 
 It writes `<dir>/autotests.json` and `<dir>/autotests.md` and prints the summary line. `make check`
 runs interp mode only, as ctest `autotests_interp_gate`, which fails when the interp pass count
-drops below `tests/elf/bin/autotests/INTERP_FLOOR` (currently **18**). Raise the floor to lock
+drops below `tests/elf/bin/autotests/INTERP_FLOOR` (currently **23**). Raise the floor to lock
 progress in. Lowering it needs a DECISIONS.md entry (CONTRIBUTING.md rule 3).
 
 ## Summary
 
-    autotests: interp 18/24 translated 0/2 (22 not run, pending M1.13)
+    autotests: interp 23/24
 
 ## Interpreter (`--mode interp`)
 
 | group | test | mode | exit | pass | first diff (line: expected / got) | coverage | build s | run s |
 |---|---|---|---|---|---|---|---|---|
-| ee | alu | interp | 0 | yes |  | - | 2.6 | 0.1 |
-| ee | branch | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee | branchdelay | interp | 0 | **no** | L2: `beq: delay branch: 00000002` / `beq: delay branch: 00000001` | - | 0.5 | 0.0 |
-| ee | lsu | interp | 0 | **no** | L79: `  lwr +1: 0000133a 00001339 00001338 00234567` / `  lwr +1: 0000133a 00001339 00000000 00234567` | - | 0.6 | 0.0 |
-| ee | lsudelay | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee | muldiv | interp | 0 | yes |  | - | 0.5 | 0.1 |
-| ee_cop0 | performance | interp | 0 | **no** | L2: `setting pcr0: 89abcdef` / `setting pcr0: 00000000` | - | 0.6 | 0.0 |
-| ee_fpu | arithmetic | interp | 0 | yes |  | - | 0.6 | 0.1 |
-| ee_fpu | branch | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee_fpu | branchdelay | interp | 0 | **no** | L2: `bc1t: delay branch: 00000004` / `bc1t: delay branch: 00000001` | - | 0.5 | 0.0 |
-| ee_fpu | compare | interp | 0 | yes |  | - | 0.5 | 0.1 |
-| ee_fpu | convert | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee_fpu | fcr | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee_fpu | muldiv | interp | 0 | yes |  | - | 0.6 | 0.2 |
-| ee_fpu | sqrt | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee_fpu | transfer | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee_simd | arithmetic | interp | 0 | yes |  | - | 0.6 | 0.1 |
-| ee_simd | compare | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee_simd | funnel | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee_simd | logic | interp | 0 | yes |  | - | 0.5 | 0.0 |
-| ee_simd | muldiv | interp | 0 | yes |  | - | 0.6 | 0.2 |
-| ee_simd | shuffle | interp | 0 | yes |  | - | 0.5 | 0.1 |
-| vu0_macro | integer | interp | 0 | **no** | L13: `  viadd CVI_ZERO, CVI_ONE: 0001 (no flag changes)` / `  viadd CVI_ZERO, CVI_ONE: 0000 (no flag changes)` | - | 0.5 | 0.0 |
-| vu0_macro | transfer | interp | 253 | **no** | L15: `TPC's value after executing VU subroutine: 0000001f` / `<end of output>` | - | 0.6 | 0.0 |
+| ee | alu | interp | 0 | yes |  | - | 2.8 | 0.1 |
+| ee | branch | interp | 0 | yes |  | - | 2.9 | 0.0 |
+| ee | branchdelay | interp | 0 | yes |  | - | 2.9 | 0.0 |
+| ee | lsu | interp | 0 | yes |  | - | 2.8 | 0.0 |
+| ee | lsudelay | interp | 0 | yes |  | - | 2.9 | 0.0 |
+| ee | muldiv | interp | 0 | yes |  | - | 2.8 | 0.2 |
+| ee_cop0 | performance | interp | 0 | yes |  | - | 2.9 | 0.0 |
+| ee_fpu | arithmetic | interp | 0 | yes |  | - | 3.0 | 0.1 |
+| ee_fpu | branch | interp | 0 | yes |  | - | 2.8 | 0.0 |
+| ee_fpu | branchdelay | interp | 0 | yes |  | - | 2.8 | 0.0 |
+| ee_fpu | compare | interp | 0 | yes |  | - | 2.8 | 0.1 |
+| ee_fpu | convert | interp | 0 | yes |  | - | 2.6 | 0.0 |
+| ee_fpu | fcr | interp | 0 | yes |  | - | 3.9 | 0.0 |
+| ee_fpu | muldiv | interp | 0 | yes |  | - | 4.4 | 0.3 |
+| ee_fpu | sqrt | interp | 0 | yes |  | - | 3.5 | 0.0 |
+| ee_fpu | transfer | interp | 0 | yes |  | - | 3.1 | 0.0 |
+| ee_simd | arithmetic | interp | 0 | yes |  | - | 3.1 | 0.1 |
+| ee_simd | compare | interp | 0 | yes |  | - | 3.1 | 0.0 |
+| ee_simd | funnel | interp | 0 | yes |  | - | 3.2 | 0.0 |
+| ee_simd | logic | interp | 0 | yes |  | - | 3.5 | 0.1 |
+| ee_simd | muldiv | interp | 0 | yes |  | - | 4.7 | 0.4 |
+| ee_simd | shuffle | interp | 0 | yes |  | - | 3.8 | 0.1 |
+| vu0_macro | integer | interp | 0 | yes |  | - | 3.5 | 0.0 |
+| vu0_macro | transfer | interp | 253 | **no** | L15: `TPC's value after executing VU subroutine: 0000001f` / `<end of output>` | - | 3.7 | 0.0 |
 
-autotests: interp 18/24
+autotests: interp 23/24
 
 Failures, triage:
-- ee/branchdelay and ee_fpu/branchdelay: a branch in a delay slot. Hardware executes it; the
-  interpreter does not yet (M1.14).
-- ee/lsu: an `lwr` byte lane (`+1` offset, third word) reads 0 where hardware keeps
-  0x00001338.
-- ee_cop0/performance: the performance counters (PCR0/PCCR) are not modelled (M1.6).
-- vu0_macro/integer: VU0 memory 0x11000000-0x11004FFF is not mapped for EE loads/stores
-  (M1.15), so `viadd CVI_ZERO, CVI_ONE` reads 0.
-- vu0_macro/transfer: exits 253 at VCALLMS, which is deferred to M5 (DECISIONS.md #13).
+- vu0_macro/transfer: exits 253 at VCALLMS, which is deferred to M5 (DECISIONS.md #13). The
+  EE-side setup before it (the dummy microprogram written through 0x11000000) now works; only the
+  VU0 micro-mode run is missing. This is the only remaining interpreter failure.
 
-Cross-check on the working tree, which included the other agent's uncommitted M1.13/M1.14 edits
-at the time: `interp 20/24`. The two branchdelay tests pass there, and the other four failures are
-unchanged. That count is not committed state and is not the floor.
+Fixed since the M1.12 run: ee/branchdelay and ee_fpu/branchdelay (M1.14, DECISIONS #15);
+ee/lsu (`lwr` keeps rt's bits 63..32 unless it loads the whole word), ee_cop0/performance
+(PCCR/PCR0/PCR1) and vu0_macro/integer (VU0 data memory at 0x11004000), all DECISIONS #16.
 
 ## Translated (`--mode translated`)
 

@@ -17,9 +17,13 @@
 // 4 = Ctx::handover appended and the generated-code macros RECOMP_REQUEST_INTERP /
 // RECOMP_BAD_ENTRY (recomp/gen_support.h, rt::gen_bad_entry) added (M1.13, DECISIONS #15);
 // existing offsets unchanged.
+// 5 = COP0 model (M1.6): Ctx::cop0_count renamed cop0_count_bias (Count ticks with cycles),
+// cop0_regs/pccr/pcr0/pcr1/perf_sync appended, plus EE-visible VU memory vu0_micro, vu1_micro,
+// vu1_mem (M1.15); generated code calls ps2::ops::cop0_mfc0/cop0_mtc0. Offsets before `handover`
+// unchanged.
 #pragma once
 
 namespace recomp::rt {
-inline constexpr unsigned kAbiVersion = 4;
+inline constexpr unsigned kAbiVersion = 5;
 unsigned abi_version();
 }  // namespace recomp::rt
