@@ -21,6 +21,7 @@
 #include "package/package.h"
 #include "profile/profile.h"
 #include "recomp/trace.h"
+#include "verify/autotests.h"
 #include "verify/verify.h"
 
 namespace {
@@ -527,12 +528,79 @@ int cmd_build(int argc, char** argv) {
     return 0;
 }
 
+// `recomp verify --autotests <dir> [--mode interp|translated|both] [--out <dir>] [--jobs N]
+// [--timeout S]`: the ps2autotests conformance runner (src/verify/autotests.h). Every
+// <dir>/<group>/<name>.elf with a sibling .expected is built in each mode (stages 1-5, in this
+// process; --jobs caps ninja, default 3), run headless under a --timeout (default 60 s) and its
+// stdout compared with the .expected byte for byte. Writes <out>/autotests.json and
+// <out>/autotests.md (--out defaults to out/autotests), prints the markdown table and the
+// summary line `autotests: interp P/N translated P/N` on stdout, progress on stderr. Exit 0 when
+// every test was attempted (whatever passed; gating on the counts is the caller's job), 1 when
+// nothing was found or a report could not be written, 2 on usage errors.
+int cmd_verify_autotests(int argc, char** argv) {
+    using namespace build_detail;
+    namespace at = recomp::verify::autotests;
+    std::string dir_arg;
+    std::string mode_arg = "interp";
+    std::string out_arg = "out/autotests";
+    int jobs = 3;
+    int timeout = 60;
+    bool bad = false;
+    for (int i = 2; i < argc; ++i) {
+        const char* a = argv[i];
+        const bool has_value = i + 1 < argc;
+        if (std::strcmp(a, "--autotests") == 0 && has_value) dir_arg = argv[++i];
+        else if (std::strcmp(a, "--mode") == 0 && has_value) mode_arg = argv[++i];
+        else if (std::strcmp(a, "--out") == 0 && has_value) out_arg = argv[++i];
+        else if (std::strcmp(a, "--jobs") == 0 && has_value) jobs = std::atoi(argv[++i]);
+        else if (std::strcmp(a, "--timeout") == 0 && has_value) timeout = std::atoi(argv[++i]);
+        else bad = true;
+    }
+    at::Options opts;
+    if (mode_arg == "interp") opts.modes = {at::Mode::Interp};
+    else if (mode_arg == "translated") opts.modes = {at::Mode::Translated};
+    else if (mode_arg == "both") opts.modes = {at::Mode::Interp, at::Mode::Translated};
+    else bad = true;
+    if (bad || dir_arg.empty() || jobs < 1 || timeout < 1) {
+        std::fprintf(stderr,
+                     "usage: recomp verify --autotests <dir> [--mode interp|translated|both] [--out <dir>] [--jobs N]\n"
+                     "                     [--timeout seconds]\n");
+        return 2;
+    }
+    const fs::path root = recomp::link::find_recomp_root();
+    if (root.empty()) {
+        std::fprintf(stderr, "recomp: cannot locate the recomp checkout (no cmake/game.cmake above the executable; set RECOMP_ROOT)\n");
+        return 1;
+    }
+    opts.dir = dir_arg;
+    opts.out = out_arg;
+    opts.timeout_seconds = timeout;
+    if (at::find_tests(opts.dir).empty()) {
+        std::fprintf(stderr, "recomp: no <group>/<name>.elf with a sibling .expected under %s\n", dir_arg.c_str());
+        return 1;
+    }
+    const std::vector<at::Result> results = at::run_all(opts, at::pipeline_builder(root, jobs), stderr);
+    const std::string md = at::report_markdown(results);
+    const fs::path json_path = opts.out / "autotests.json";
+    const fs::path md_path = opts.out / "autotests.md";
+    if (!write_text(json_path, at::report_json(results)) || !write_text(md_path, md)) {
+        std::fprintf(stderr, "recomp: cannot write %s / %s\n", slashes(json_path).c_str(), slashes(md_path).c_str());
+        return 1;
+    }
+    std::fputs(md.c_str(), stdout);
+    std::fprintf(stderr, "autotests: reports in %s and %s\n", slashes(json_path).c_str(), slashes(md_path).c_str());
+    return 0;
+}
+
 // `recomp verify <binary> [--expect <file>] [--work <dir>]`: stage 7 on an already built binary.
 // Runs it once headless and compares stdout with --expect (when given), then checks determinism
 // (two runs, identical stdout and trace.json). Exit 0 iff every check passes. --work defaults to
 // <binary>.verify/ next to the binary.
 int cmd_verify(int argc, char** argv) {
     using namespace build_detail;
+    for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--autotests") == 0) return cmd_verify_autotests(argc, argv);
+    }
     const char* binary = nullptr;
     std::string expect_arg;
     std::string work_arg;
@@ -638,6 +706,7 @@ int usage(std::FILE* to) {
                  "                    [--rounds 5] [--no-translate] [--strict] [--expect <file>]\n"
                  "                    [--dist <dir>] [--no-package]\n"
                  "       recomp verify <binary> [--expect <file>] [--work <dir>]\n"
+                 "       recomp verify --autotests <dir> [--mode interp|translated|both] [--out <dir>] [--jobs N]\n"
                  "       recomp ingest|discover|lift|emit|link|profile|package ...\n"
                  "targets: x86_64-linux, x86_64-windows\n",
                  recomp::version_string());

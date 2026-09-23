@@ -10,12 +10,14 @@ f=$(git ls-files | grep -Ei '\.(iso|chd|cue|img|mdf|nrg|rom)$' || true)
 [ -z "$f" ] || fail "image files tracked: $f"
 
 # 2. BIOS signatures in tracked files (heuristic). Tracking .md files and the HLE module table
-#    legitimately mention rom0: names, and so do the ps2autotests ELFs under
-#    tests/elf/bin/autotests/: they statically link ps2sdk's libcglue, whose rom-info probe
+#    legitimately mention rom0: names, and so do the own-built ps2autotests ELFs under
+#    tests/elf/bin/autotests-own/: they statically link ps2sdk's libcglue, whose rom-info probe
 #    (SetupRomInfo/IsT10K, timezone glue) carries the path string "rom:ROMVER" (DECISIONS.md #11).
-#    Those ELFs are built from source in recomp-ps2dev and listed in the SHA256SUMS manifest.
+#    Those ELFs are built from source in recomp-ps2dev and listed in its SHA256SUMS manifest; the
+#    exclusion also covers the upstream prebuilts under tests/elf/bin/autotests/ (none of which
+#    contains a signature today).
 sig=$(git ls-files -z | xargs -0 grep -laE 'SCPH-?[0-9]{5}|ROMVER|rom0:OSDSYS|PlayStation 2 BIOS' 2>/dev/null \
-   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tools/legal-scan\.sh$|^tests/elf/bin/autotests/.*\.elf$' || true)
+   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tools/legal-scan\.sh$|^tests/elf/bin/autotests(-own)?/.*\.elf$' || true)
 [ -z "$sig" ] || fail "BIOS signature in: $sig"
 
 # 3. size cap on tracked files (8 MB); a submodule shows up in ls-files as a directory (gitlink)
@@ -26,19 +28,21 @@ big=$(git ls-files -z | xargs -0 -I{} sh -c 'test -d "{}" || test $(wc -c < "{}"
 ref=$(git grep -nE 'ps2emu[/\\]+roms' -- . ':!tools/legal-scan.sh' ':!CONTRIBUTING.md' ':!DECISIONS.md' ':!PLAN.md' ':!QUESTIONS.md' || true)
 [ -z "$ref" ] || fail "reference to ../ps2emu/roms: $ref"
 
-# 5. every tracked ELF has a ledger line. ELFs built from the ps2autotests submodule are listed
-#    by name in tests/elf/bin/autotests/SHA256SUMS, and upstream's prebuilt ELFs for the tests
-#    that no longer build in SHA256SUMS.upstream (committed manifests whose own sha256s are the
-#    TARGETS.md #1 row), so those manifests count as their ledger line (DECISIONS.md #11).
-manifest=tests/elf/bin/autotests/SHA256SUMS
+# 5. every tracked ELF has a ledger line. The ps2autotests conformance ELFs (upstream's prebuilt
+#    binaries, all 24 tests) are listed by name in tests/elf/bin/autotests/SHA256SUMS.upstream, and
+#    the own builds kept for build reproducibility in tests/elf/bin/autotests-own/SHA256SUMS
+#    (committed manifests whose own sha256s are the TARGETS.md #1 row), so those manifests count
+#    as their ledger line (DECISIONS.md #11).
 for e in $(git ls-files '*.elf'); do
   b=$(basename "$e")
   if grep -q "$b" TARGETS.md LICENSES.md; then continue; fi
   case "$e" in
     tests/elf/bin/autotests/*)
-      grep -qs " ${e#tests/elf/bin/autotests/}\$" "$manifest" "$manifest.upstream" && continue ;;
+      grep -qs " ${e#tests/elf/bin/autotests/}\$" tests/elf/bin/autotests/SHA256SUMS.upstream && continue ;;
+    tests/elf/bin/autotests-own/*)
+      grep -qs " ${e#tests/elf/bin/autotests-own/}\$" tests/elf/bin/autotests-own/SHA256SUMS && continue ;;
   esac
-  fail "$e not in TARGETS.md/LICENSES.md (or $manifest{,.upstream})"
+  fail "$e not in TARGETS.md/LICENSES.md (or its ps2autotests manifest)"
 done
 
 echo LEGAL_OK

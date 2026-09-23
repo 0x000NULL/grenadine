@@ -37,8 +37,8 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(${_e2e_name} PROPERTIES LABELS e2e TIMEOUT 600)
   endforeach()
   # ps2autotests through the kernel + SIF + IOP HLE (STATUS.md M1.2): printf must reach stdout
-  # byte-exact. Interpreter only here (a translated autotest build takes ~6 min at -j3). One
-  # upstream-prebuilt ELF (2015-2018 ps2sdk) and one own-built ELF (today's ps2sdk).
+  # byte-exact. Interpreter only here (a translated autotest build takes ~6 min at -j3). Both are
+  # upstream-prebuilt ELFs, the conformance set (DECISIONS.md #11, M1.12).
   foreach(_at ee/muldiv ee/branch)
     get_filename_component(_at_name "${_at}" NAME)
     add_test(NAME e2e_autotests_${_at_name}
@@ -49,4 +49,13 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
               -P ${CMAKE_SOURCE_DIR}/tests/e2e/autotest.cmake)
     set_tests_properties(e2e_autotests_${_at_name} PROPERTIES LABELS e2e TIMEOUT 600)
   endforeach()
+  # Conformance floor (STATUS.md M1.3): `recomp verify --autotests` in interp mode over all 24
+  # conformance ELFs; fails when the pass count drops below tests/elf/bin/autotests/INTERP_FLOOR.
+  add_test(NAME autotests_interp_gate
+    COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp>
+            -DDIR=${CMAKE_SOURCE_DIR}/tests/elf/bin/autotests
+            -DFLOOR=${CMAKE_SOURCE_DIR}/tests/elf/bin/autotests/INTERP_FLOOR
+            -DOUT=${CMAKE_BINARY_DIR}/e2e/autotests-gate
+            -P ${CMAKE_SOURCE_DIR}/tests/e2e/autotests_gate.cmake)
+  set_tests_properties(autotests_interp_gate PROPERTIES LABELS e2e TIMEOUT 3000)
 endif()
