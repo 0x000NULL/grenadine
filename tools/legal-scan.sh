@@ -15,9 +15,10 @@ f=$(git ls-files | grep -Ei '\.(iso|chd|cue|img|mdf|nrg|rom)$' || true)
 #    (SetupRomInfo/IsT10K, timezone glue) carries the path string "rom:ROMVER" (DECISIONS.md #11).
 #    Those ELFs are built from source in recomp-ps2dev and listed in its SHA256SUMS manifest; the
 #    exclusion also covers the upstream prebuilts under tests/elf/bin/autotests/ (none of which
-#    contains a signature today).
+#    contains a signature today). The ps2sdk samples and own ps2sdk programs under
+#    tests/elf/bin/samples/ link the same libcglue and carry the same string (DECISIONS.md #19).
 sig=$(git ls-files -z | xargs -0 grep -laE 'SCPH-?[0-9]{5}|ROMVER|rom0:OSDSYS|PlayStation 2 BIOS' 2>/dev/null \
-   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tools/legal-scan\.sh$|^tests/elf/bin/autotests(-own)?/.*\.elf$' || true)
+   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^docs/[^/]*\.md$|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tools/legal-scan\.sh$|^tests/elf/bin/autotests(-own)?/.*\.elf$|^tests/elf/bin/samples/.*\.elf$' || true)
 [ -z "$sig" ] || fail "BIOS signature in: $sig"
 
 # 3. size cap on tracked files (8 MB); a submodule shows up in ls-files as a directory (gitlink)
@@ -32,7 +33,9 @@ ref=$(git grep -nE 'ps2emu[/\\]+roms' -- . ':!tools/legal-scan.sh' ':!CONTRIBUTI
 #    binaries, all 24 tests) are listed by name in tests/elf/bin/autotests/SHA256SUMS.upstream, and
 #    the own builds kept for build reproducibility in tests/elf/bin/autotests-own/SHA256SUMS
 #    (committed manifests whose own sha256s are the TARGETS.md #1 row), so those manifests count
-#    as their ledger line (DECISIONS.md #11).
+#    as their ledger line (DECISIONS.md #11). Likewise the ps2sdk samples and own ps2sdk programs
+#    under tests/elf/bin/samples/ are listed in tests/elf/bin/samples/SHA256SUMS, the TARGETS.md #2
+#    row (DECISIONS.md #19).
 for e in $(git ls-files '*.elf'); do
   b=$(basename "$e")
   if grep -q "$b" TARGETS.md LICENSES.md; then continue; fi
@@ -41,8 +44,10 @@ for e in $(git ls-files '*.elf'); do
       grep -qs " ${e#tests/elf/bin/autotests/}\$" tests/elf/bin/autotests/SHA256SUMS.upstream && continue ;;
     tests/elf/bin/autotests-own/*)
       grep -qs " ${e#tests/elf/bin/autotests-own/}\$" tests/elf/bin/autotests-own/SHA256SUMS && continue ;;
+    tests/elf/bin/samples/*)
+      grep -qs " ${e#tests/elf/bin/samples/}\$" tests/elf/bin/samples/SHA256SUMS && continue ;;
   esac
-  fail "$e not in TARGETS.md/LICENSES.md (or its ps2autotests manifest)"
+  fail "$e not in TARGETS.md/LICENSES.md (or its ps2autotests / samples manifest)"
 done
 
 echo LEGAL_OK
