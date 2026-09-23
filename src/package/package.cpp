@@ -74,7 +74,7 @@ std::string readme_text(const std::string& title, const link::Target& target, co
     s += exe + " [--headless] [--frames N] [--trace <file>] [--no-translate]\n";
     s += "```\n\n";
     s += "- `--headless`   no window (always the case at M0)\n";
-    s += "- `--frames N`   stop after N frames (accepted, ignored at M0)\n";
+    s += "- `--frames N`   stop cleanly (exit 0) at the N-th virtual VBLANK (59.94 Hz)\n";
     s += "- `--trace f`    write the profile trace (cycles, interpreter entries, indirect misses) to f\n";
     s += "- `--no-translate` run everything in the fallback interpreter\n\n";
     s += "Game data (extracted files or the disc image) lives in `data/`.\n\n";

@@ -46,6 +46,7 @@
 #include <cstring>
 
 #include "lift/r5900/decode.h"
+#include "ps2/events.h"
 #include "ps2/kernel.h"
 #include "ps2/r5900_ops.h"
 #include "recomp/mem.h"
@@ -1273,7 +1274,7 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
         cop0_write(ctx, d.word, r32(ctx, rt));
         return next();
     case Op::EI:
-        ctx->cop0_status |= kStatusEie;
+        ops::cop0_ei(ctx);  // EIE, and a pending interrupt is re-examined at the next safe point
         return next();
     case Op::DI:
         ctx->cop0_status &= ~kStatusEie;
@@ -1285,6 +1286,7 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
                          ctx->cop0_epc);
         }
         ctx->cop0_status &= ~kStatusExl;
+        ctx->next_event = 0;  // Status changed: re-examine pending interrupts
         return taken(ctx->cop0_epc);
     case Op::TLBR:
     case Op::TLBWI:
@@ -1435,6 +1437,10 @@ void interp_step(Ctx* ctx) {
 u64 interp_run(Ctx* ctx, u64 max_steps) {
     u64 n = 0;
     while (!ctx->exited && n < max_steps) {
+        if (ctx->cycles >= ctx->next_event) {  // safe point between units (ps2/events.h)
+            events_service(ctx);
+            if (ctx->exited) break;
+        }
         step(ctx);
         ++n;
     }
@@ -1443,6 +1449,10 @@ u64 interp_run(Ctx* ctx, u64 max_steps) {
 
 void interp_run_until_known(Ctx* ctx, const EntryTable& table, bool translate) {
     while (!ctx->exited) {
+        if (ctx->cycles >= ctx->next_event) {  // safe point between units (ps2/events.h)
+            events_service(ctx);
+            if (ctx->exited) return;
+        }
         if (translate && lookup(table, ctx->pc) != nullptr) return;
         step(ctx);
     }

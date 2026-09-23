@@ -1035,6 +1035,14 @@ inline void cop0_perf_sync(recomp::rt::Ctx* ctx, u64 now) {
     if (perf_counts(ctx->cop0_pccr, 1, ctx->cop0_status)) ctx->cop0_pcr1 += delta;
 }
 
+/// EI: sets Status.EIE. A pending interrupt may now be deliverable, so the next safe point
+/// re-examines it (next_event = 0; M2.2, ps2/events.h). DI only clears EIE (inline in both
+/// modes): nothing becomes deliverable by it.
+inline void cop0_ei(recomp::rt::Ctx* ctx) {
+    ctx->cop0_status |= kCop0StatusEie;
+    ctx->next_event = 0;
+}
+
 /// MFC0 (incl. MFPS/MFPC) of the instruction `word`; the caller sign-extends into rt.
 /// Unmodelled registers (cop0_modelled false) read 0.
 inline u32 cop0_mfc0(recomp::rt::Ctx* ctx, u32 word, u32 pending) {
@@ -1071,6 +1079,7 @@ inline void cop0_mtc0(recomp::rt::Ctx* ctx, u32 word, u32 v, u32 pending) {
     case kC0Status:
         cop0_perf_sync(ctx, now);  // counting up to here used the old mode
         ctx->cop0_status = v;
+        ctx->next_event = 0;  // interrupts may have become deliverable (M2.2, ps2/events.h)
         return;
     case kC0Cause:
         ctx->cop0_cause = v;

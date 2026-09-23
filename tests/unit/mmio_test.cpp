@@ -94,12 +94,13 @@ TEST_CASE("mmio: only a 32-bit write triggers debug exit") {
 
 TEST_CASE("mmio: unhandled registers read 0 and ignore writes") {
     SinkScope s;
-    CHECK(ps2::mmio_read32(s.ctx, 0x10000000) == 0);  // TIMER0 count (not modelled yet)
+    // TIMER, INTC and GS CSR are modelled since M2.2 (timer_test.cpp); these still are not.
+    CHECK(ps2::mmio_read32(s.ctx, 0x10003000) == 0);  // GIF CTRL
     CHECK(ps2::mmio_read64(s.ctx, 0x10008000) == 0);  // DMAC
-    CHECK(mem_read32(s.ctx, 0x12001000) == 0);  // GS CSR
-    ps2::mmio_write32(s.ctx, 0x10000010, 0x83);
-    mem_write32(s.ctx, 0x1000F010, 0xFFFF);  // INTC mask
-    CHECK(ps2::mmio_read32(s.ctx, 0x10000010) == 0);
+    CHECK(mem_read32(s.ctx, 0x10002010) == 0);  // IPU CTRL
+    ps2::mmio_write32(s.ctx, 0x1000A000, 0x83);  // DMAC ch2 CHCR
+    mem_write32(s.ctx, 0x10003C00, 0xFFFF);  // VIF1 STAT
+    CHECK(ps2::mmio_read32(s.ctx, 0x1000A000) == 0);
     CHECK_FALSE(s.ctx->exited);
     CHECK(g_captured.empty());
 }

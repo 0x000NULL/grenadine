@@ -433,7 +433,7 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB/BCz
     CHECK(text.find("ctx->gpr[2].d[0] = ops::sext32(ops::cop0_mfc0(ctx, 0x40024800u, ") != std::string::npos);  // Count
     CHECK(text.find("(void)ops::cop0_mfc0(ctx, 0x40006800u, ") != std::string::npos);  // mfc0 $zero, Cause
     CHECK(text.find("ops::lwr_load(word, ea & 3u, ctx->gpr[2].d[0])") != std::string::npos);
-    CHECK(text.find("ctx->cop0_status |= ops::kCop0StatusEie;") != std::string::npos);
+    CHECK(text.find("ops::cop0_ei(ctx);") != std::string::npos);  // EI also re-arms the event poll (M2.2)
     // Folded conditions never compare a register with itself (that would warn under -Werror).
     CHECK(text.find("const bool cond = true;") != std::string::npos);
     CHECK(text.find("const bool cond = false;") != std::string::npos);
@@ -511,7 +511,7 @@ TEST_CASE("emit: a function that is not liftable is skipped, not an error") {
     CHECK(table.find("g_recomp_entries = {nullptr, 0u};") != std::string::npos);
     const std::string manifest = read_file(dir / "gen" / "manifest.json");
     CHECK(manifest.find("\"skipped\": [\n    {\"name\": \"bad\"") != std::string::npos);
-    CHECK(manifest.find("\"abi_version\": 5") != std::string::npos);  // ABI 5: COP0 model + VU memory (M1.6, M1.15)
+    CHECK(manifest.find("\"abi_version\": 6") != std::string::npos);  // ABI 6: Ctx::next_event, RECOMP_POLL (M2.2)
     fs::remove_all(dir);
 }
 
@@ -670,4 +670,31 @@ TEST_CASE("emit: a branch-likely with an untranslated slot stays native when not
     const std::string tp = recomp::emit::emit_function_text(fp);
     CHECK(hands_over_at(tp, 0x00300000u));
     CHECK(tp.find("not taken: the delay slot is annulled") == std::string::npos);
+}
+
+TEST_CASE("emit: back-edges poll the virtual clock before their goto, forward gotos do not (M2.2)") {
+    const std::vector<u32> words = {
+        addiu(kA0, kA0, -1),   // 0x300000  loop head
+        beq(kA0, kZero, 3),    // 0x300004 -> 0x300014 (forward: no poll)
+        kNop,                  // 0x300008
+        beq(kZero, kZero, -4), // 0x30000c -> 0x300000 (back-edge)
+        kNop,                  // 0x300010 (slot)
+        jr(kRa),               // 0x300014
+        kNop,                  // 0x300018
+    };
+    const IrFunction fn = lift_words(kSynthBase, words, "loop");
+    REQUIRE_MESSAGE(fn.liftable, fn.reason);
+    const std::string text = recomp::emit::emit_function_text(fn);
+    REQUIRE(!text.empty());
+    // The poll sits right before the backward goto and names the loop head.
+    const size_t at = text.find("RECOMP_POLL(ctx, 0x00300000u);\n");
+    REQUIRE(at != std::string::npos);
+    const size_t next = text.find_first_not_of(' ', text.find('\n', at) + 1);
+    CHECK(text.compare(next, 17, "goto B_00300000;\n") == 0);
+    CHECK(count_of(text, "RECOMP_POLL(") == 1);
+    // ...after the block's cycles were accounted.
+    const size_t poll = text.find("RECOMP_POLL(");
+    const size_t cyc = text.rfind("RECOMP_BLOCK_CYCLES(", poll);
+    CHECK(cyc != std::string::npos);
+    CHECK(text.find("goto B_00300000;", cyc) > poll);
 }

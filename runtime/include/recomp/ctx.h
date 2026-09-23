@@ -47,7 +47,8 @@ struct alignas(16) Ctx {
     /// Main RAM (kRamSize bytes) and scratchpad (kSprSize bytes). Owned by the runtime.
     u8* ram;
     u8* spr;
-    /// Pending interrupt word, polled at safe points (back-edges / calls). 0 = nothing pending.
+    /// Reserved (always 0). The pending word that safe points poll is `next_event` below (M2.2);
+    /// this field is kept so the layout up to `handover` stays as it was.
     u32 pending_irq;
     /// Set by the debug exit port (or the kernel HLE's Exit): the dispatch loop stops when
     /// `exited` becomes true and `run` returns `exit_code`.
@@ -75,6 +76,13 @@ struct alignas(16) Ctx {
     /// (a block start of the same function) cannot bounce back into the code that handed it
     /// over. 0 at every other time; only the dispatch loop reads it.
     u32 handover;
+    /// The pending word of the virtual clock (M2.2; ABI 6; ps2/events.h): the EE cycle at which
+    /// the platform must look at its devices again (next VBLANK, timer edge, alarm, --frames
+    /// stop), or 0 to force a look at the next safe point (after EI, a Status/I_MASK/timer
+    /// write, a handler return). Safe points test `cycles >= next_event`: the interpreter between
+    /// units, translated code at back-edges (RECOMP_POLL) and the dispatch loop. Not
+    /// architectural state: how often it is recomputed differs between the two modes.
+    u64 next_event;
     /// COP0 registers without dedicated fields or special semantics (M1.6; ABI 5), indexed by
     /// register number: Index..Wired (0-6, no TLB model), BadVAddr (8), EntryHi (10), Compare
     /// (11), Config (16), BadPAddr (23), Debug (24), TagLo/TagHi (28/29), ErrorEPC (30). Rules

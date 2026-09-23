@@ -357,3 +357,69 @@ ee/draw and ee/libgs:
 10. **Already deterministic**: thread/semaphore scheduling without interrupts (kthread passes),
     COP0 Count/perf counters (cycle-derived, DECISIONS #16), heap/stack placement (fixed by
     SetupThread/SetupHeap), and the libkernel alarm-patch decision (T3_MODE reads 0).
+
+## Status after M2.2 (2026-09-23)
+
+M2.2 added the virtual clock, TIMER0-3, INTC, VBLANK, GS CSR vsync bits, interrupt delivery at
+safe points, the idle clock advance, kernel alarms and `--frames N` (DECISIONS #20). Runs:
+`recomp build <elf> ... --rounds 1 --no-translate` (interp) and `--rounds 2` (translated), then
+`<bin> --headless --frames N [--no-translate]` from an empty directory. `--frames 600` is
+600 NTSC fields = cycle 2952069120 = 10.01 s of guest time.
+
+| name | interp | translated | ends how | stdout |
+|---|---|---|---|---|
+| timer_alarm | exit 0 | exit 0, same bytes | `--frames 600` (never ends on hardware) | 12 lines, see below |
+| timer_alarm_stop | exit 0 | exit 0, same bytes | `--frames 600` | 4 lines |
+| timer_alarm_sleep | exit 0 | exit 0, same bytes | `--frames 600` | 28 lines |
+| systemTime | exit 0 | exit 0, different numbers | `--frames 600` / `--frames 30` | `Diff: N clocks` lines |
+| nanosleep | exit 0 | exit 0, same bytes | `--frames 3600` (it ends in SleepThread, which idles forever) | 16 lines incl. "nanosecond looks to works properly" |
+| kthread | exit 0 | exit 0, same bytes | Exit | equal to kthread.expected |
+| kintr | exit 0 at `--frames 10`, no stdout | same | blocked in phase 3 | nothing yet: DMAC ch9 (toSPR) is M2.3 |
+
+**Why each output is right** (derivable from the sample source; proposed expected files, not
+frozen: M2.6 freezes them after review):
+
+- **timer_alarm** re-arms a 2 s and a 1.414 s libkernel TIMER2 alarm from its main loop and
+  prints when a callback set the flag. Within 10.01 s the 1.414 s alarm fires at 1.41, 2.83,
+  4.24, 5.66, 7.07, 8.49, 9.90 s (7 lines) and the 2 s one at 2, 4, 6, 8, 10 s (5 lines); the
+  printed order is the time order: `s 2 s 2 s s 2 s 2 s s 2` (s = "Hello there, sqrt(2) second
+  tick!", 2 = "Hello there, 2 second tick!"). Proposed expected: exactly those 12 lines at
+  `--frames 600`.
+- **timer_alarm_stop**: the 2 s alarm fires at 2 and 4 s; the 5 s alarm fires at 5 s and its
+  callback releases the pending 2 s alarm (due at 6 s), so `flag` is never set again and the
+  2 s alarm is never re-armed; the 5 s alarm fires again at 10 s. Output: `2s alarm triggered!`
+  x2, then `5s alarm triggered!` x2.
+- **timer_alarm_sleep**: `DelayThread(350 ms)` + printf in a loop: floor(10.01 / 0.35) = 28 lines
+  of `Hello there, 350ms tick!` (the 29th would be at 10.15 s).
+- **systemTime** prints the TIMER2 (BUSCLK/256) time between two `GetTimerSystemTime` calls
+  around a printf. The first diff is 0 (two reads inside one 256-BUSCLK tick), then 1024-1792
+  BUSCLK per iteration, always a multiple of 256: the cost of one printf in virtual cycles. The
+  numbers depend on the per-block cycle estimates, so the two modes differ (as timing may); both
+  are run-to-run stable. At `--frames 30` both modes print 46321 lines.
+- **nanosleep** (with SCREEN_DEBUG's init_scr and sleep(3)): `Waiting 1..10 second...`, then
+  `Checking if we have waited 55 seconds...`, `We have waited: 55002 milliseconds` (1+...+10 s of
+  nanosleep plus 2 ms of printf/scr_printf work measured with `clock()`), and
+  `nanosecond looks to works properly` (error 2 ms < the sample's 5 ms tolerance). 58.0 s of guest
+  time; `--frames 3600` (60.06 s) covers it, after which the program sleeps forever.
+- **kintr**: tests/unit/timer_test.cpp runs kintr.elf in the interpreter and reads its
+  in-memory log: `v0 w v3 rc B A D ` (phases 1 and 2 exactly as kintr.expected). Phase 3 writes
+  D9_SADR/MADR/QWC/CHCR (logged as unhandled MMIO) and waits for the channel 9 completion
+  interrupt, which M2.3 provides; the program prints only at the end, so both `.expected` lines
+  are still missing. The missing token is the final `d`.
+
+**What changed for the baseline's blockers:** the TIMER2 alarm/overflow interrupt path works
+(libkernel's own INTC_TIM2 handler), DelayThread/nanosleep/sleep/clock work, kernel alarms
+(SetAlarm/iSetAlarm/ReleaseAlarm) and INTC VBLANK handlers work, GsPutIMR/GsGetIMR/SetGsCrt are
+stored (nanosleep's init_scr now completes; its GIF DMA writes are still ignored, M2.3), and
+`--frames N` stops cleanly. Because every ps2sdk program keeps libkernel's TIMER2 overflow
+interrupt enabled, a program whose threads all wait no longer stops with 249: it idles forever,
+as on hardware, and needs `--frames N` (deadlock 249 remains when nothing at all is scheduled).
+graph, rewinddir and regress are untouched here (M2.3, M2.4).
+
+**Coverage (translated, 2 rounds):** kthread 99.13% (fixed point in 2 rounds); upstream ee/muldiv
+(hand-run, 2 rounds) 99.84% with stdout matching its .expected. The never-ending samples have no
+coverage figure yet:
+`recomp build`'s profile run has no frame limit (it must not cut a finite program short), so it
+hits its 120 s cap, writes no trace, and the build keeps the round-1 static translation, which is
+what the translated column above ran. Giving the profile run a `--frames` budget for such
+programs is left to M2.5/M2.6.

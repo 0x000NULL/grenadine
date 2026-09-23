@@ -139,7 +139,9 @@ ProfileResult profile(const ProfileOptions& opts) {
         cmd += "/usr/bin/timeout " + std::to_string(opts.timeout_seconds) + " ";
     }
 #endif
-    cmd += quoted(slashes(binary)) + " --headless --frames " + std::to_string(std::max(opts.frames, 1)) + " --trace " +
+    cmd += quoted(slashes(binary)) + " --headless";
+    if (opts.frames > 0) cmd += " --frames " + std::to_string(opts.frames);
+    cmd += " --trace " +
            quoted(slashes(trace_path));
     cmd += " > " + quoted(slashes(stdout_capture)) + " 2> " + quoted(slashes(stderr_capture));
 

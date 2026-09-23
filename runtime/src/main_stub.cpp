@@ -2,12 +2,14 @@
 // and compiled into each game by cmake/game.cmake next to the emitted code, which provides
 // g_recomp_image and g_recomp_entries.
 //
-// Options: --headless (accepted), --frames N (accepted, ignored at M0), --trace <path>,
+// Options: --headless (accepted), --frames N (stop cleanly, exit 0 with stdout flushed, at the
+// N-th virtual VBLANK start: cycle ceil(N * 24600576 / 5), ps2/clock.h; M2.2), --trace <path>,
 // --dump-dir <dir> (accepted, ignored at M0), --no-translate (run everything in the interpreter).
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
+#include "ps2/events.h"
 #include "ps2/mmio.h"
 #include "recomp/abi.h"
 #include "recomp/ctx.h"
@@ -70,7 +72,17 @@ int main(int argc, char** argv) {
             }
             const char* value = argv[++i];
             if (std::strcmp(a, "--trace") == 0) trace_path = value;
-            // --frames / --dump-dir: accepted and ignored at M0.
+            if (std::strcmp(a, "--frames") == 0) {
+                char* end = nullptr;
+                const unsigned long long n = std::strtoull(value, &end, 10);
+                if (!end || *end != '\0' || value[0] < '0' || value[0] > '9' || n == 0) {
+                    std::fprintf(stderr, "recomp: --frames needs a positive integer, got '%s'\n", value);
+                    usage(argv[0]);
+                    return 2;
+                }
+                ps2::events_set_frame_limit(n);
+            }
+            // --dump-dir: accepted and ignored until there is something to dump (M3).
         } else {
             std::fprintf(stderr, "recomp: unknown option %s\n", a);
             usage(argv[0]);

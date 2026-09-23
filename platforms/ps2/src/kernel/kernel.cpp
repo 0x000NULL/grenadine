@@ -13,10 +13,14 @@
 #include <set>
 #include <vector>
 
+#include "ps2/clock.h"
+#include "ps2/events.h"
+#include "ps2/gs.h"
 #include "ps2/kernel/syscall_table.h"
 #include "ps2/mmio.h"
 #include "ps2/r5900_ops.h"
 #include "ps2/sif.h"
+#include "ps2/timer.h"
 #include "recomp/mem.h"
 
 namespace ps2 {
@@ -39,7 +43,13 @@ constexpr u32 kThsRun = 0x01, kThsReady = 0x02, kThsWait = 0x04, kThsSuspend = 0
 constexpr u32 kWaitNone = 0, kWaitSleep = 1, kWaitSema = 2;
 
 constexpr u32 kStatusIe = 1u << 0;
+constexpr u32 kStatusExl = 1u << 1;
+constexpr u32 kStatusErl = 1u << 2;
 constexpr u32 kStatusEie = 1u << 16;
+
+/// Kernel alarms (SetAlarm & co.): at most 64, ids 0..63 (ps2sdk kernel.h MAX_ALARMS and the
+/// alarm patch's AlarmStatus bitmap).
+constexpr int kMaxAlarms = 64;
 
 /// Bytes the kernel reserves below a thread's stack top for its saved context (Play!'s
 /// STACKRES; the returned/initial $sp sits this far below the top).
@@ -112,16 +122,30 @@ struct Handler {
     u32 func = 0, arg = 0, gp = 0;
 };
 
-enum class IrqKind { Dmac, Intc };
+/// One guest function an interrupt runs: an INTC/DMAC handler (a0 = cause/channel, a1 = its
+/// AddIntcHandler2/AddDmacHandler2 arg, a2 = 0) or an alarm callback (a0 = alarm id, a1 = the
+/// 16-bit H-sync target, a2 = common).
+struct Call {
+    u32 func = 0, a0 = 0, a1 = 0, a2 = 0, gp = 0;
+};
 
 struct IrqFrame {
     bool active = false;
-    bool from_idle = false;  // no thread was running; nothing to restore
+    bool from_idle = false;         // no thread was running; nothing to restore
+    bool stop_on_negative = false;  // INTC/DMAC chains end at a handler returning < 0 (Play!)
     GuestRegs saved{};
     u32 saved_status = 0;
-    int line = 0;
-    std::vector<Handler> chain;
+    std::vector<Call> chain;
     std::size_t next = 0;
+};
+
+/// A kernel alarm: fires when the H-sync line count (ps2/clock.h) reaches `target`.
+struct Alarm {
+    int id = 0;
+    u64 target = 0;
+    u64 set_line = 0;
+    u64 seq = 0;  // equal targets fire in the order they were set
+    u32 func = 0, common = 0, gp = 0;
 };
 
 struct Kernel {
@@ -134,9 +158,11 @@ struct Kernel {
     u32 osd_config = kDefaultOsdConfig;
     u8 osd_config2[64] = {};
     std::vector<Handler> dmac[kLines];
-    std::vector<Handler> intc[kLines];
-    u32 intc_mask = 0;
+    std::vector<Handler> intc[kLines];  // I_MASK itself lives in the INTC model (ps2/timer.h)
     int next_handler_id = 1;
+    std::vector<Alarm> alarms;  // sorted by (target, seq)
+    u64 alarm_seq = 0;
+    u32 gs_crt[3] = {};  // SetGsCrt(interlace, mode, ffmd): recorded; no display model yet
     std::vector<std::pair<u32, u32>> syscall_vectors;  // SetSyscall(num, addr) record
     IrqFrame irq;
     u64 handlers_run = 0;
@@ -251,27 +277,26 @@ void write_trampoline(Ctx* ctx) {
 
 void run_next_handler(Ctx* ctx) {
     Kernel& k = K();
-    const Handler h = k.irq.chain[k.irq.next++];
+    const Call c = k.irq.chain[k.irq.next++];
     write_trampoline(ctx);
-    ctx->gpr[4].d[0] = static_cast<u64>(k.irq.line);  // channel / cause
-    ctx->gpr[5].d[0] = h.arg;                          // AddDmacHandler2 / AddIntcHandler2 arg
-    ctx->gpr[6].d[0] = 0;                              // addr: the interrupted pc is not exposed
-    ctx->gpr[28].d[0] = static_cast<u64>(static_cast<s64>(static_cast<s32>(h.gp)));
+    ctx->gpr[4].d[0] = c.a0;  // cause / channel, or the alarm id
+    ctx->gpr[5].d[0] = c.a1;  // AddDmacHandler2 / AddIntcHandler2 arg, or the alarm's target
+    ctx->gpr[6].d[0] = c.a2;  // 0 (the interrupted pc is not exposed), or the alarm's common
+    ctx->gpr[28].d[0] = static_cast<u64>(static_cast<s64>(static_cast<s32>(c.gp)));
     ctx->gpr[29].d[0] = kKernelIrqStackTop;
     ctx->gpr[31].d[0] = kKernelTrampolineAddr;
-    ctx->pc = h.func;
+    ctx->pc = c.func;
     ctx->cop0_status &= ~kStatusEie;  // handlers start with interrupts disabled (they EI())
     ++k.handlers_run;
 }
 
-void enter_irq(Ctx* ctx, int line, bool from_idle) {
+void enter_irq(Ctx* ctx, std::vector<Call> chain, bool stop_on_negative, bool from_idle) {
     Kernel& k = K();
-    sif::dmac_ack(line);  // acknowledged before the handlers run, so a re-raise is kept
     k.irq = IrqFrame{};
     k.irq.active = true;
     k.irq.from_idle = from_idle;
-    k.irq.line = line;
-    k.irq.chain = k.dmac[line];
+    k.irq.stop_on_negative = stop_on_negative;
+    k.irq.chain = std::move(chain);
     if (!from_idle) {
         save_regs(ctx, k.irq.saved);
         k.irq.saved_status = ctx->cop0_status;
@@ -279,6 +304,64 @@ void enter_irq(Ctx* ctx, int line, bool from_idle) {
         k.irq.saved_status = ctx->cop0_status | kStatusEie;
     }
     run_next_handler(ctx);
+}
+
+/// Status allows an interrupt: IE and EIE set, EXL and ERL clear (ps2tek "COP0 Status").
+bool interrupts_enabled(const Ctx* ctx) {
+    const u32 s = ctx->cop0_status;
+    return (s & kStatusIe) && (s & kStatusEie) && !(s & (kStatusExl | kStatusErl));
+}
+
+std::vector<Call> handler_calls(const std::vector<Handler>& handlers, int line) {
+    std::vector<Call> calls;
+    for (const Handler& h : handlers) calls.push_back(Call{h.func, static_cast<u32>(line), h.arg, 0, h.gp});
+    return calls;
+}
+
+/// The alarms due at `now` that share the earliest target, removed from the list (ps2sdk's
+/// alarm patch fires alarms[0] and every following alarm with the same target per TIMER3
+/// interrupt). The callback gets (id, target & 0xFFFF, common) with the $gp of its SetAlarm.
+bool take_due_alarms(u64 now, std::vector<Call>& out) {
+    Kernel& k = K();
+    if (k.alarms.empty() || clock::hlines(now) < k.alarms.front().target) return false;
+    const u64 target = k.alarms.front().target;
+    while (!k.alarms.empty() && k.alarms.front().target == target) {
+        const Alarm& a = k.alarms.front();
+        out.push_back(Call{a.func, static_cast<u32>(a.id), static_cast<u32>(a.target & 0xFFFFu), a.common, a.gp});
+        k.alarms.erase(k.alarms.begin());
+    }
+    return true;
+}
+
+/// Enters the next pending interrupt source, if any. DMAC channels first (Play!'s dispatcher
+/// tests the DMAC cause bit before INTC), then the INTC lines in ascending order, with the kernel
+/// alarms at line 12 (TIMER3, which the EE kernel reserves for them). An INTC line that is
+/// pending and unmasked but has no handler is acknowledged and dropped (the dispatcher clears
+/// I_STAT before it walks the handler list). Returns true if a handler chain was entered.
+bool enter_pending(Ctx* ctx, bool from_idle) {
+    Kernel& k = K();
+    const int ch = deliverable_line();
+    if (ch >= 0) {
+        sif::dmac_ack(ch);  // acknowledged before the handlers run, so a re-raise is kept
+        enter_irq(ctx, handler_calls(k.dmac[ch], ch), true, from_idle);
+        return true;
+    }
+    const u32 pending = hw::intc_stat() & hw::intc_mask();
+    for (int line = 0; line < 15; ++line) {
+        if (line == hw::kIntcTimer3) {
+            std::vector<Call> calls;
+            if (take_due_alarms(ctx->cycles, calls)) {
+                enter_irq(ctx, std::move(calls), false, from_idle);
+                return true;
+            }
+        }
+        if (!(pending & (1u << line))) continue;
+        hw::intc_ack(line);
+        if (k.intc[line].empty()) continue;
+        enter_irq(ctx, handler_calls(k.intc[line], line), true, from_idle);
+        return true;
+    }
+    return false;
 }
 
 /// Nothing can run and no interrupt is pending. If every thread has ended (dormant or
@@ -316,19 +399,34 @@ void deadlock(Ctx* ctx) {
     ctx->exited = true;
 }
 
+/// No thread can run. Interrupts are taken regardless of the last thread's Status (the kernel
+/// idles with them enabled). Instead of spinning, the virtual clock jumps to the next event that
+/// can wake something (ps2/events.h: a kernel alarm, a VBLANK/timer edge on an unmasked INTC line
+/// with a handler, the --frames stop). Only when nothing is scheduled is it a deadlock (249), or
+/// the normal end when every thread has exited.
+void idle(Ctx* ctx) {
+    for (;;) {
+        if (enter_pending(ctx, true)) return;
+        const u64 t = events_next_wake(ctx);
+        if (t == clock::kNever) {
+            deadlock(ctx);
+            return;
+        }
+        events_idle_advance(ctx, t);
+        if (ctx->exited) return;
+    }
+}
+
 /// Decides what runs next after a syscall (never inside an interrupt handler): a pending
-/// interrupt if the running thread has them enabled (or nothing runs), else the best ready
-/// thread if it outranks the running one, else the running thread continues.
+/// interrupt if the running thread has them enabled, else the best ready thread if it outranks
+/// the running one, else the running thread continues; with no running thread, the best ready
+/// thread, else idle().
 void schedule(Ctx* ctx) {
     Kernel& k = K();
     if (k.irq.active || ctx->exited) return;
     if (k.current == 0) return;  // before SetupThread there is no thread table to schedule
     const bool run = running(k);
-    const int line = deliverable_line();
-    if (line >= 0 && (!run || (ctx->cop0_status & kStatusEie))) {
-        enter_irq(ctx, line, !run);
-        return;
-    }
+    if (run ? interrupts_enabled(ctx) && enter_pending(ctx, false) : enter_pending(ctx, true)) return;
     const int best = pick_ready();
     if (run) {
         Thread& cur = k.threads[k.current];
@@ -343,7 +441,7 @@ void schedule(Ctx* ctx) {
         switch_to(ctx, best);
         return;
     }
-    deadlock(ctx);
+    idle(ctx);
 }
 
 void handler_return(Ctx* ctx) {
@@ -352,7 +450,10 @@ void handler_return(Ctx* ctx) {
         fault(ctx, "interrupt-handler return trampoline reached outside a handler");
         return;
     }
-    if (k.irq.next < k.irq.chain.size()) {
+    // A handler returning a negative value ends its INTC/DMAC chain (Play!'s dispatcher walks
+    // the list while $v0 >= 0); alarm callbacks return nothing, so every one of a group runs.
+    const bool stop = k.irq.stop_on_negative && static_cast<s32>(ctx->gpr[2].w[0]) < 0;
+    if (k.irq.next < k.irq.chain.size() && !stop) {
         run_next_handler(ctx);
         return;
     }
@@ -362,6 +463,7 @@ void handler_return(Ctx* ctx) {
     k.irq = IrqFrame{};
     if (!from_idle) load_regs(ctx, saved);
     ctx->cop0_status = status;
+    ctx->next_event = 0;  // another source may have become pending while the handler ran
     // schedule() runs next (kernel_syscall): wakeups done by the handler take effect now.
 }
 
@@ -526,7 +628,9 @@ void sys_sleep(Ctx* ctx) {
 void sys_wakeup(Ctx* ctx) {
     const int id = static_cast<int>(static_cast<s32>(arg(ctx, 0)));
     Thread* t = thread_at(id);
-    if (!t || id == K().current) return ret(ctx, -1);
+    // The running thread cannot be woken (libkernel routes that case through its top thread).
+    // K().current also names the last thread that ran while the kernel idles; that one can be.
+    if (!t || (id == K().current && t->status == kThsRun)) return ret(ctx, -1);
     if ((t->status & kThsWait) && t->wait_type == kWaitSleep) {
         if (t->status & kThsSuspend) {
             t->status = kThsSuspend;
@@ -720,6 +824,48 @@ void sys_remove_handler(Ctx* ctx, std::vector<Handler>* table) {
             v.erase(it);
             return ret(ctx, 0);
         }
+    }
+    ret(ctx, -1);
+}
+
+// ------------------------------------------------------------------------ alarms
+/// SetAlarm / iSetAlarm (and _SetAlarm / _iSetAlarm): `time` H-sync ticks from now, callback
+/// (id, target, common) in interrupt context. Semantics of ps2sdk's kernel alarm patch
+/// (ee/kernel/src/srcfile/src/alarm.c): ids 0..63 (lowest free), -1 when 64 are set, the target
+/// is the 16-bit TIMER3 count plus `time`, equal targets fire in the order they were set.
+/// TIMER3 itself is not touched: the lines are counted by the virtual clock (ps2/clock.h).
+void sys_set_alarm(Ctx* ctx) {
+    Kernel& k = K();
+    if (static_cast<int>(k.alarms.size()) >= kMaxAlarms) return ret(ctx, -1);
+    u64 used = 0;
+    for (const Alarm& a : k.alarms) used |= 1ull << a.id;
+    int id = 0;
+    while (id < kMaxAlarms && ((used >> id) & 1u)) ++id;
+    Alarm a;
+    a.id = id;
+    a.set_line = clock::hlines(ctx->cycles);
+    a.target = a.set_line + (arg(ctx, 0) & 0xFFFFu);
+    a.seq = ++k.alarm_seq;
+    a.func = arg(ctx, 1);
+    a.common = arg(ctx, 2);
+    a.gp = ctx->gpr[28].w[0];
+    auto pos = k.alarms.begin();
+    while (pos != k.alarms.end() && pos->target <= a.target) ++pos;
+    k.alarms.insert(pos, a);
+    ctx->next_event = 0;  // reschedule
+    ret(ctx, id);
+}
+
+/// ReleaseAlarm / iReleaseAlarm: -1 if the id is not set (or has already fired), else the
+/// H-sync ticks elapsed since it was set (>= 0).
+void sys_release_alarm(Ctx* ctx) {
+    Kernel& k = K();
+    const s32 id = static_cast<s32>(arg(ctx, 0));
+    for (auto it = k.alarms.begin(); it != k.alarms.end(); ++it) {
+        if (it->id != id) continue;
+        const u64 elapsed = clock::hlines(ctx->cycles) - it->set_line;
+        k.alarms.erase(it);
+        return ret(ctx, static_cast<s32>(elapsed & 0x7FFFFFFFu));
     }
     ret(ctx, -1);
 }
@@ -923,7 +1069,6 @@ bool dispatch(Ctx* ctx, s32 num) {
 
     // ------------------------------------------------------------ interrupt handlers
     case 0x10:  // AddIntcHandler(cause, func, next, arg)
-        note_stub(num, "recorded; no INTC interrupt is raised at M1");
         sys_add_handler(ctx, k.intc, false);
         return true;
     case 0x11:  // RemoveIntcHandler(cause, id)
@@ -945,14 +1090,42 @@ bool dispatch(Ctx* ctx, s32 num) {
             return true;
         }
         const bool enable = num == 0x14 || num == -0x1A;
-        const bool was = (k.intc_mask >> line) & 1u;
-        if (enable)
-            k.intc_mask |= 1u << line;
-        else
-            k.intc_mask &= ~(1u << line);
+        const bool was = hw::intc_set_mask(static_cast<int>(line), enable);  // I_MASK itself
         ret(ctx, was != enable ? 1 : 0);
         return true;
     }
+
+    // ------------------------------------------------------------------ kernel alarms
+    case 0x18:   // _SetAlarm
+    case 0xFC:   // SetAlarm (the slot ps2sdk's InitAlarm patches)
+    case -0x1E:  // _iSetAlarm
+    case -0xFD:  // iSetAlarm
+        sys_set_alarm(ctx);
+        return true;
+    case 0x19:   // _ReleaseAlarm
+    case 0xFE:   // ReleaseAlarm
+    case -0x1F:  // _iReleaseAlarm
+    case -0xFF:  // iReleaseAlarm
+        sys_release_alarm(ctx);
+        return true;
+
+    // ---------------------------------------------------------------- GS kernel calls
+    case 0x70:   // GsGetIMR
+    case -0x70:  // iGsGetIMR
+        ctx->gpr[2].d[0] = gs::imr();
+        return true;
+    case 0x71:   // GsPutIMR(imr)
+    case -0x71:  // iGsPutIMR
+        gs::set_imr(ctx->gpr[4].d[0]);
+        ret(ctx, 0);
+        return true;
+    case 0x02:  // SetGsCrt(interlace, mode, ffmd): recorded; no display model before M3
+        note_stub(num, "records interlace/mode/ffmd; no display output before M3");
+        k.gs_crt[0] = arg(ctx, 0);
+        k.gs_crt[1] = arg(ctx, 1);
+        k.gs_crt[2] = arg(ctx, 2);
+        ret(ctx, 0);
+        return true;
     case 0x16:    // _EnableDmac
     case -0x1C:   // _iEnableDmac
     case 0x17:    // _DisableDmac
@@ -1015,9 +1188,28 @@ bool kernel_syscall(Ctx* ctx) {
     return true;
 }
 
+bool kernel_deliver_interrupt(Ctx* ctx) {
+    Kernel& k = K();
+    if (k.current == 0 || k.irq.active || ctx->exited) return false;
+    if (!running(k) || !interrupts_enabled(ctx)) return false;
+    return enter_pending(ctx, false);
+}
+
+u64 kernel_next_alarm_cycle() {
+    const Kernel& k = K();
+    return k.alarms.empty() ? clock::kNever : clock::hline_cycle(k.alarms.front().target);
+}
+
+bool kernel_intc_has_handler(int line) {
+    return line >= 0 && line < kLines && !K().intc[line].empty();
+}
+
 void kernel_reset() {
     K() = Kernel{};
     sif::reset();
+    hw::reset();
+    gs::reset();
+    events_reset();
 }
 
 int kernel_current_thread() { return K().current; }
@@ -1038,5 +1230,7 @@ int kernel_sema_count(int id) {
 }
 
 u64 kernel_handlers_run() { return K().handlers_run; }
+
+int kernel_alarm_count() { return static_cast<int>(K().alarms.size()); }
 
 }  // namespace ps2

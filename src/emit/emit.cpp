@@ -18,12 +18,15 @@
 //     crt0 spins forever after it, so the check is what ends the process.)
 //   * COP0: MFC0/MTC0 (incl. the performance-counter forms MFPS/MFPC/MTPS/MTPC) call
 //     ops::cop0_mfc0 / ops::cop0_mtc0 with the instruction word and the block's cycles so far
-//     (the interpreter calls the same two functions), EI/DI flip Status.EIE. Unmodelled COP0
-//     registers (ops::cop0_modelled: PRId and the reserved numbers) and the TLB ops hand over to
-//     the interpreter (which logs them once), as do BC0x branches (no CPCOND0 yet).
+//     (the interpreter calls the same two functions); EI is ops::cop0_ei, DI clears Status.EIE.
+//     Unmodelled COP0 registers (ops::cop0_modelled: PRId and the reserved numbers) and the TLB
+//     ops hand over to the interpreter (which logs them once), as do BC0x branches (no CPCOND0).
 //   * COP1 (M1.5) and COP2 macro mode (M1.7): the ps2::ops COP1/COP2 helpers, flags passed by
 //     reference (ctx->fcr31; ctx->vi[17]/[16] for VU0 MAC/status). VF0 renders as ops::kVf0,
 //     writes to vf0/vi0 are dropped. VCALLMS/VCALLMSR and CTC2 to CMSAR1/FBRST hand over.
+//   * Back-edges (a goto to a block at or before the current one) poll the virtual clock first:
+//     RECOMP_POLL returns to the dispatcher at the loop head once ctx->cycles >= ctx->next_event
+//     (M2.2, ps2/events.h). Every other exit already returns to the dispatcher.
 //   * Hand-over = RECOMP_BLOCK_CYCLES for what this block executed natively, then
 //     RECOMP_REQUEST_INTERP (sets Ctx::handover) and RECOMP_RETURN_TO that pc, so the
 //     dispatcher interprets at least that instruction before it looks up translated code again
@@ -272,9 +275,12 @@ private:
         if (n != 0) line(fmt("RECOMP_BLOCK_CYCLES(ctx, %uu);", n));
     }
 
-    /// goto when `addr` starts a block of this function, else back to the dispatcher.
+    /// goto when `addr` starts a block of this function, else back to the dispatcher. A goto to
+    /// a block at or before the current one (a back-edge: the only way translated code can loop
+    /// without returning to the dispatcher) first polls the virtual clock (RECOMP_POLL; M2.2).
     void transfer(u32 addr) {
         if (is_block_start(addr)) {
+            if (addr <= cur_block_) line(fmt("RECOMP_POLL(ctx, 0x%08xu);", addr));
             line(fmt("goto B_%08x;", addr));
         } else {
             line(fmt("RECOMP_RETURN_TO(ctx, 0x%08xu);", addr));
@@ -1253,7 +1259,7 @@ private:
             return true;
         }
         case Op::EI:
-            line("ctx->cop0_status |= ops::kCop0StatusEie;");
+            line("ops::cop0_ei(ctx);");
             return true;
         case Op::DI:
             line("ctx->cop0_status &= ~ops::kCop0StatusEie;");
@@ -1275,7 +1281,10 @@ private:
 
     // ------------------------------------------------------------------ one block
 
+    u32 cur_block_ = 0;  // start of the block being emitted (back-edge test in transfer())
+
     void emit_block(const IrBlock& b) {
+        cur_block_ = b.start;
         out_ += fmt("B_%08x:", b.start);
         out_ += "\n";
         indent_ = 1;

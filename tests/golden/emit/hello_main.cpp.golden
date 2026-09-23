@@ -150,6 +150,7 @@ B_001000a0:
             // 0x001000b0: 00000000  nop  ; delay slot
             RECOMP_BLOCK_CYCLES(ctx, 5u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x001000a0u);
                 goto B_001000a0;
             }
             goto B_001000b4;
@@ -229,6 +230,7 @@ B_001000e0:
             // 0x001000ec: 00000000  nop  ; delay slot
             RECOMP_BLOCK_CYCLES(ctx, 4u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x001000e0u);
                 goto B_001000e0;
             }
             goto B_001000f0;
@@ -289,6 +291,7 @@ B_00100118:
             // 0x00100128: 00000000  nop  ; delay slot
             RECOMP_BLOCK_CYCLES(ctx, 5u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100118u);
                 goto B_00100118;
             }
             goto B_0010012c;
@@ -356,6 +359,7 @@ B_00100158:
             }
             RECOMP_BLOCK_CYCLES(ctx, 7u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100158u);
                 goto B_00100158;
             }
             goto B_00100174;
@@ -419,6 +423,7 @@ B_00100198:
             }
             RECOMP_BLOCK_CYCLES(ctx, 7u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100198u);
                 goto B_00100198;
             }
             goto B_001001b4;
@@ -593,6 +598,7 @@ B_00100210:
             // 0x00100230: 00000000  nop  ; delay slot
             RECOMP_BLOCK_CYCLES(ctx, 9u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100210u);
                 goto B_00100210;
             }
             goto B_00100234;
@@ -658,6 +664,7 @@ B_00100258:
             // 0x0010026c: 00000000  nop  ; delay slot
             RECOMP_BLOCK_CYCLES(ctx, 6u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100258u);
                 goto B_00100258;
             }
             goto B_00100270;
@@ -749,6 +756,7 @@ B_001002a0:
             }
             RECOMP_BLOCK_CYCLES(ctx, 7u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x001002a0u);
                 goto B_001002a0;
             }
             goto B_001002bc;
@@ -884,6 +892,7 @@ B_00100328:
             // 0x00100338: 00000000  nop  ; delay slot
             RECOMP_BLOCK_CYCLES(ctx, 5u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100328u);
                 goto B_00100328;
             }
             goto B_0010033c;
@@ -1012,6 +1021,7 @@ B_001003a8:
             // 0x001003b4: 00000000  nop  ; delay slot
             RECOMP_BLOCK_CYCLES(ctx, 4u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x001003a8u);
                 goto B_001003a8;
             }
             goto B_001003b8;
@@ -1070,6 +1080,7 @@ B_001003d0:
             }
             RECOMP_BLOCK_CYCLES(ctx, 7u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x001003d0u);
                 goto B_001003d0;
             }
             goto B_001003ec;
@@ -1093,6 +1104,7 @@ B_001003ec:
             }
             RECOMP_BLOCK_CYCLES(ctx, 3u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100378u);
                 goto B_00100378;
             }
             goto B_001003f8;
@@ -1151,6 +1163,7 @@ B_00100410:
             // 0x00100414: 00000000  nop  ; delay slot
             RECOMP_BLOCK_CYCLES(ctx, 2u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100410u);
                 goto B_00100410;
             }
             goto B_00100418;
@@ -1205,6 +1218,7 @@ B_00100430:
             }
             RECOMP_BLOCK_CYCLES(ctx, 3u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100378u);
                 goto B_00100378;
             }
             goto B_0010043c;
@@ -1257,6 +1271,7 @@ B_0010043c:
             }
             RECOMP_BLOCK_CYCLES(ctx, 7u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100410u);
                 goto B_00100410;
             }
             goto B_00100458;
@@ -1295,6 +1310,7 @@ B_00100458:
             }
             RECOMP_BLOCK_CYCLES(ctx, 7u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100430u);
                 goto B_00100430;
             }
             goto B_00100474;
@@ -1322,6 +1338,7 @@ B_00100474:
             }
             RECOMP_BLOCK_CYCLES(ctx, 5u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100430u);
                 goto B_00100430;
             }
             goto B_00100488;
@@ -1371,6 +1388,7 @@ B_00100488:
             }
             RECOMP_BLOCK_CYCLES(ctx, 9u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100430u);
                 goto B_00100430;
             }
             goto B_001004ac;
@@ -1398,6 +1416,7 @@ B_001004ac:
             }
             RECOMP_BLOCK_CYCLES(ctx, 5u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100430u);
                 goto B_00100430;
             }
             goto B_001004c0;
@@ -1436,6 +1455,7 @@ B_001004c0:
             }
             RECOMP_BLOCK_CYCLES(ctx, 7u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100430u);
                 goto B_00100430;
             }
             goto B_001004dc;
@@ -1463,6 +1483,7 @@ B_001004dc:
             }
             RECOMP_BLOCK_CYCLES(ctx, 5u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100430u);
                 goto B_00100430;
             }
             goto B_001004f0;
@@ -1479,6 +1500,7 @@ B_001004f0:
             ctx->gpr[3].d[0] = ops::add32(u32(ctx->gpr[3].d[0]), 1312u);
             RECOMP_BLOCK_CYCLES(ctx, 3u);
             if (cond) {
+                RECOMP_POLL(ctx, 0x00100318u);
                 goto B_00100318;
             }
             RECOMP_RETURN_TO(ctx, 0x001004fcu);

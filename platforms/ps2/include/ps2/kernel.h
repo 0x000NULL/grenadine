@@ -17,11 +17,13 @@
 //   * semaphores (Create/Delete/Signal/Wait/Poll/Refer + i-variants), heap end, OSD config
 //     params (fixed defaults), GetMemorySize = 32 MB, FlushCache, the kernel-patch calls ps2sdk
 //     crt0 makes (SetSyscall / Copy / GetEntryAddress / _InitTLB / _SetTLBEntry), Exit.
-//   * INTC / DMAC handler tables and enable masks. Only the SIF0 (DMAC channel 5) completion
-//     interrupt is ever raised at M1 (D_STAT, set by the HLE IOP in platforms/ps2/src/iop/,
-//     polled by the kernel after every syscall); it is delivered
-//     at the end of a syscall when interrupts are enabled, or from the idle loop when every
-//     thread waits. A handler runs on a kernel stack in low RAM and returns through a two
+//   * INTC / DMAC handler tables and enable masks, kernel alarms (M2.2). Sources: DMAC channel
+//     completion (D_STAT CIS & CIM; SIF0 from the HLE IOP), INTC lines (I_STAT & I_MASK; VBLANK
+//     start/end and TIMER0-3 from ps2/timer.h) and due alarms (H-sync ticks, ps2/clock.h). A
+//     source is delivered at the end of a syscall, at a safe point (kernel_deliver_interrupt,
+//     ps2/events.h) when the running thread has interrupts enabled, or from the idle loop,
+//     which advances the virtual clock to the next wake-up event when every thread waits.
+//     A handler runs on a kernel stack in low RAM and returns through a two
 //     instruction trampoline that issues a private syscall number (kHleHandlerReturn).
 //   * SIF: SifSetDma / SifSetDChain / SifGetReg / SifSetReg / SifDmaStat (+ i-variants) are
 //     forwarded to the SIF + IOP HLE (ps2/sif.h).
@@ -35,8 +37,10 @@
 namespace ps2 {
 
 /// Exit codes the kernel HLE produces itself (the interpreter's own are 250..255, interp.h).
-///   249  guest deadlock: the running thread blocked and no thread is runnable and no interrupt
-///        is pending (e.g. WaitSema on a zero semaphore nothing can signal).
+///   249  guest deadlock: the running thread blocked, no thread is runnable, no interrupt is
+///        pending and nothing that could wake one is scheduled (no alarm, no unmasked
+///        VBLANK/timer line with a handler, no --frames stop; e.g. WaitSema on a zero semaphore
+///        nothing can signal). Scheduled events make the idle loop advance the clock instead.
 ///   248  guest livelock the HLE can prove: the same unknown SIF RPC server id was bound
 ///        kBindRetryLimit times (ps2sdk clients retry a failed bind forever).
 ///   247  kernel HLE fault: a syscall used in a way the model cannot continue from (e.g. a
@@ -62,8 +66,20 @@ inline constexpr u32 kKernelIrqStackTop = 0x0007E000u;     // interrupt handler 
 /// handler), and ctx->exited may be set (Exit, deadlock, fault).
 bool kernel_syscall(recomp::rt::Ctx* ctx);
 
-/// Forgets every thread, semaphore, handler, OSD/heap setting and the SIF/IOP state.
+/// Forgets every thread, semaphore, handler, alarm, OSD/heap setting, the SIF/IOP state, the
+/// TIMER/INTC/GS device state (ps2/timer.h, ps2/gs.h) and the --frames limit (ps2/events.h).
 void kernel_reset();
+
+// --------------------------------------------------------- interrupts (M2.2, ps2/events.h)
+/// At a safe point (ps2/events.h): if a thread runs with interrupts enabled (Status IE and EIE
+/// set, EXL and ERL clear) and no handler is active, enters the next pending source (DMAC
+/// channel, INTC line, due kernel alarm): saves the thread's registers and redirects ctx->pc to
+/// the handler. Returns true if it did.
+bool kernel_deliver_interrupt(recomp::rt::Ctx* ctx);
+/// Cycle at which the earliest kernel alarm is due (clock::kNever if none is set).
+u64 kernel_next_alarm_cycle();
+/// True when INTC `line` has at least one handler (AddIntcHandler).
+bool kernel_intc_has_handler(int line);
 
 // ------------------------------------------------------------------ introspection (tests)
 /// Thread id of the running thread (0 before SetupThread).
@@ -74,7 +90,9 @@ u32 kernel_thread_status(int id);
 int kernel_thread_priority(int id);
 /// Count of semaphore `id`, -1 if unused.
 int kernel_sema_count(int id);
-/// Number of guest interrupt handlers that have run (DMAC + INTC).
+/// Number of guest interrupt handlers that have run (DMAC + INTC + alarm callbacks).
 u64 kernel_handlers_run();
+/// Number of kernel alarms currently set.
+int kernel_alarm_count();
 
 }  // namespace ps2

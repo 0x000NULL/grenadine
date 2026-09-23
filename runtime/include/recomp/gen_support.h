@@ -35,6 +35,19 @@ inline void gen_block_cycles(Ctx* ctx, u64 n) {
         return;                     \
     } while (0)
 
+/// Back-edge poll (M2.2, ps2/events.h): before a `goto` to a block at or before the current one,
+/// return to the dispatcher at `next` (the loop head, a block start) once the virtual clock has
+/// reached ctx->next_event, so a hot loop cannot keep an interrupt, a VBLANK or the --frames stop
+/// waiting. The dispatcher services the event and re-enters at `next`. Placed after the block's
+/// RECOMP_BLOCK_CYCLES, so the clock it tests includes the loop body.
+#define RECOMP_POLL(ctx, next)                           \
+    do {                                                 \
+        if ((ctx)->cycles >= (ctx)->next_event) {        \
+            (ctx)->pc = (next);                          \
+            return;                                      \
+        }                                                \
+    } while (0)
+
 /// A hand-over is `RECOMP_REQUEST_INTERP(ctx);` immediately followed by
 /// `RECOMP_RETURN_TO(ctx, pc);`: the instruction at pc goes to the interpreter, and the
 /// dispatcher interprets at least that instruction (unit) before it looks up translated code

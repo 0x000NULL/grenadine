@@ -1,0 +1,81 @@
+// Virtual-clock events and safe-point delivery (ps2/events.h).
+#include "ps2/events.h"
+
+#include <cstdio>
+
+#include "ps2/clock.h"
+#include "ps2/kernel.h"
+#include "ps2/mmio.h"
+#include "ps2/timer.h"
+#include "recomp/trace.h"
+
+namespace ps2 {
+
+namespace {
+
+using recomp::rt::Ctx;
+
+u64 g_frame_limit = 0;
+
+u64 frame_stop_cycle() {
+    return g_frame_limit ? clock::vblank_start_cycle(g_frame_limit) : clock::kNever;
+}
+
+/// Stops the guest once the N-th VBLANK start has happened. True if it stopped.
+bool check_frames(Ctx* ctx) {
+    if (!g_frame_limit || ctx->exited) return ctx->exited;
+    if (clock::vblank_starts(ctx->cycles) < g_frame_limit) return false;
+    std::fprintf(stderr, "recomp: --frames %llu reached (VBLANK start at cycle %llu); stopping with exit code 0\n",
+                 static_cast<unsigned long long>(g_frame_limit),
+                 static_cast<unsigned long long>(frame_stop_cycle()));
+    ctx->exit_code = 0;
+    ctx->exited = true;
+    mmio_flush(ctx);
+    return true;
+}
+
+u64 min_u64(u64 a, u64 b) { return a < b ? a : b; }
+
+}  // namespace
+
+void events_service(Ctx* ctx) {
+    hw::sync(ctx->cycles);
+    if (check_frames(ctx)) return;
+    kernel_deliver_interrupt(ctx);
+    // A due alarm (or a pending INTC/DMAC line) that could not be delivered now waits for the
+    // guest to make it deliverable: EI, MTC0 Status, I_MASK writes, the handler return and every
+    // syscall re-examine it (next_event = 0 or the kernel's own post-syscall check). Scheduling
+    // it again here would make every safe point call back while interrupts stay disabled.
+    u64 alarm = kernel_next_alarm_cycle();
+    if (alarm <= ctx->cycles) alarm = clock::kNever;
+    u64 next = min_u64(hw::next_event(), alarm);
+    next = min_u64(next, frame_stop_cycle());
+    ctx->next_event = next;
+}
+
+u64 events_next_wake(const Ctx* ctx) {
+    (void)ctx;
+    u64 t = min_u64(frame_stop_cycle(), kernel_next_alarm_cycle());
+    const u32 mask = hw::intc_mask();
+    for (int line = 0; line < 15; ++line) {
+        if (!(mask & (1u << line)) || !kernel_intc_has_handler(line)) continue;
+        t = min_u64(t, hw::next_line_event(line));
+    }
+    return t;
+}
+
+void events_idle_advance(Ctx* ctx, u64 cycle) {
+    if (cycle > ctx->cycles) {
+        if (ctx->trace) ctx->trace->cycles_idle += cycle - ctx->cycles;
+        ctx->cycles = cycle;
+    }
+    hw::sync(ctx->cycles);
+    check_frames(ctx);
+    ctx->next_event = 0;
+}
+
+void events_set_frame_limit(u64 frames) { g_frame_limit = frames; }
+u64 events_frame_limit() { return g_frame_limit; }
+void events_reset() { g_frame_limit = 0; }
+
+}  // namespace ps2

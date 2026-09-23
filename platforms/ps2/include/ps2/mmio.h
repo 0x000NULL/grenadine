@@ -15,6 +15,10 @@
 //   0x11004000..0x11007FFF  VU0 data memory, 4 KB (Ctx::vu0_mem), repeats every 4 KB
 //   0x11008000..0x1100BFFF  VU1 code memory, 16 KB (Ctx::vu1_micro)
 //   0x1100C000..0x1100FFFF  VU1 data memory, 16 KB (Ctx::vu1_mem)
+// M2.2 (ps2/timer.h, ps2/gs.h):
+//   0x10000000..0x10001FFF  TIMER0-3 (COUNT/MODE/COMP/HOLD), lazily driven by the virtual clock
+//   0x1000F000..0x1000F01F  INTC I_STAT / I_MASK
+//   0x12000000..0x12001FFF  GS privileged registers (CSR vsync/hsync/field bits; the rest storage)
 // Anything else: read 0, write ignored, one stderr line per (address, direction).
 #pragma once
 #include <cstddef>

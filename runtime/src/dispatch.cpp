@@ -2,6 +2,7 @@
 
 #include <cstdio>
 
+#include "ps2/events.h"
 #include "ps2/interp.h"
 #include "ps2/mmio.h"
 #include "recomp/trace.h"
@@ -40,7 +41,14 @@ void run_until_known(Ctx* ctx, const EntryTable& table, bool translate) {
         ps2::interp_run_until_known(ctx, table, translate);
         return;
     }
-    while (!ctx->exited && lookup(table, ctx->pc) == nullptr) step_traced(ctx);
+    while (!ctx->exited) {
+        if (ctx->cycles >= ctx->next_event) {
+            ps2::events_service(ctx);  // safe point between units (ps2/events.h)
+            if (ctx->exited) break;
+        }
+        if (lookup(table, ctx->pc) != nullptr) break;
+        step_traced(ctx);
+    }
 }
 
 }  // namespace
@@ -61,6 +69,12 @@ int run(Ctx* ctx, const EntryTable& table, bool translate) {
             run_until_known(ctx, table, translate);
             continue;
         }
+        if (ctx->cycles >= ctx->next_event) {
+            // Safe point: translated code returned here (call, return, indirect jump, back-edge
+            // poll, function end). May stop the guest (--frames) or redirect pc to a handler.
+            ps2::events_service(ctx);
+            if (ctx->exited) break;
+        }
         if (translate) {
             if (EntryFn fn = lookup(table, ctx->pc)) {
                 fn(ctx);
@@ -72,7 +86,7 @@ int run(Ctx* ctx, const EntryTable& table, bool translate) {
         run_until_known(ctx, table, translate);
     }
     ps2::mmio_flush(ctx);
-    if (ctx->trace) ctx->trace->cycles_total = ctx->cycles;
+    if (ctx->trace) ctx->trace->cycles_total = ctx->cycles - ctx->trace->cycles_idle;
     return ctx->exit_code;
 }
 

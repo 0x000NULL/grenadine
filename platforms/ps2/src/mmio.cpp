@@ -1,6 +1,8 @@
 #include "ps2/mmio.h"
 
+#include "ps2/gs.h"
 #include "ps2/sif.h"
+#include "ps2/timer.h"
 
 #include <cstdio>
 #include <string>
@@ -92,9 +94,13 @@ void vu_mem_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
 }
 
 // Table ----------------------------------------------------------------------------------
-// Later tasks add TIMER (0x10000000), DMAC (0x10008000), GIF (0x10003000), INTC (0x1000F000)
-// rows here. Ranges must not overlap; first match wins.
+// Later tasks add DMAC (0x10008000), GIF (0x10003000), ... rows here. Ranges must not overlap;
+// first match wins.
 constexpr Device kDevices[] = {
+    // TIMER0-3 and INTC (ps2/timer.h), GS privileged registers (ps2/gs.h); M2.2.
+    {0x10000000u, 0x2000u, "TIMER", hw::timer_read, hw::timer_write},
+    {0x1000F000u, 0x0020u, "INTC", hw::intc_read, hw::intc_write},
+    {0x12000000u, 0x2000u, "GS_PRIV", gs::mmio_read, gs::mmio_write},
     {kSioBase, kSioSize, "SIO", sio_read, sio_write},
     {kDebugExit, 0x10u, "DEBUG_EXIT", debug_exit_read, debug_exit_write},
     // SIF + DMAC channels 5/6/7 and the DMAC control block (ps2/sif.h owns the state).

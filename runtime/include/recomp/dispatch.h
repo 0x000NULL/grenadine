@@ -33,7 +33,10 @@ EntryFn lookup(const EntryTable& table, u32 pc);
 /// until the next table entry, even when the hand-over pc is itself a table entry. Otherwise
 /// the table is tried; a miss is recorded (indirect miss + interpreter entry) and the
 /// interpreter runs until it reaches a table entry. With `translate` off, the interpreter runs
-/// until exit. Flushes SIO output on exit and copies ctx->cycles into ctx->trace->cycles_total.
+/// until exit. Every iteration that is not a hand-over is a safe point: when ctx->cycles >=
+/// ctx->next_event it calls ps2::events_service (devices, --frames stop, interrupt delivery;
+/// ps2/events.h) before looking pc up; the interpreter does the same between units. Flushes SIO
+/// output on exit and sets ctx->trace->cycles_total = ctx->cycles - trace->cycles_idle.
 /// Returns ctx->exit_code.
 int run(Ctx* ctx, const EntryTable& table, bool translate);
 

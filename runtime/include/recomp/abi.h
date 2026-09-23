@@ -21,9 +21,13 @@
 // cop0_regs/pccr/pcr0/pcr1/perf_sync appended, plus EE-visible VU memory vu0_micro, vu1_micro,
 // vu1_mem (M1.15); generated code calls ps2::ops::cop0_mfc0/cop0_mtc0. Offsets before `handover`
 // unchanged.
+// 6 = virtual clock and interrupts (M2.2, DECISIONS #20): Ctx::next_event inserted after
+// `handover` (offsets from cop0_regs on shift by 8), the generated-code poll RECOMP_POLL
+// (recomp/gen_support.h) at back-edges, ps2::ops::cop0_ei for EI, Trace::cycles_idle appended.
+// Offsets up to `handover` unchanged.
 #pragma once
 
 namespace recomp::rt {
-inline constexpr unsigned kAbiVersion = 5;
+inline constexpr unsigned kAbiVersion = 6;
 unsigned abi_version();
 }  // namespace recomp::rt

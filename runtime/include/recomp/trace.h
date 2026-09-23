@@ -29,6 +29,10 @@ struct Trace {
     /// sum is cycles_total - cycles_translated. Stage 2 ignores it: it explains what keeps
     /// cycles out of translated code.
     std::map<u32, u64> interp_cycles;
+    /// Cycles the virtual clock skipped while every guest thread waited (M2.2: the kernel's idle
+    /// loop jumps to the next event). No instruction ran in them, so `run` leaves them out of
+    /// cycles_total (DECISIONS #18: only executed instructions count). Not written to JSON.
+    u64 cycles_idle = 0;
 };
 
 /// Record an interpreter entry / indirect miss at `pc`. Each pc is stored once.
