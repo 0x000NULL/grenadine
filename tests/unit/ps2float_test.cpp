@@ -135,13 +135,16 @@ TEST_CASE("0/0 sets I and returns MAX") {
     CHECK((r.flags & Flag::D) == 0);
 }
 
-TEST_CASE("sqrt of a negative uses |x| and sets I; sqrt(-0) stays -0") {
+TEST_CASE("sqrt of a negative uses |x| and sets I; sqrt(-0) is +0") {
     const Result r = sqrt(from_host(-4.0f));
     CHECK(r.v.bits == from_host(2.0f).bits);
     CHECK((r.flags & Flag::I) != 0);
 
+    // Was "sqrt(-0) stays -0" (the IEEE convention). Real hardware disagrees:
+    // third_party/ps2autotests/tests/cpu/ee_fpu/sqrt.expected line 45,
+    // "  sqrt 80000000/-0.00: 00000000/+0.00".
     const Result z = sqrt(kNegZero);
-    CHECK(z.v.bits == kSignBit);
+    CHECK(z.v.bits == 0u);
     CHECK((z.flags & Flag::I) == 0);
 }
 

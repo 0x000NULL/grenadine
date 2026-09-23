@@ -11,9 +11,11 @@
 // Sources: public MIPS III / R5900 knowledge and ps2tek ("EE Registers": 128-bit GPRs whose upper
 // half only the 128-bit instructions touch). Memory is *not* accessed here: callers read the
 // aligned word/doubleword with the runtime helpers and pass it in together with the low address
-// bits.
+// bits. The COP1 section (M1.5) wraps ps2/ps2float.h and owns the FCR0/FCR31 model; its FCR31
+// operand is passed by reference so interpreter and emitted code update Ctx::fcr31 identically.
 #pragma once
 #include "common/types.h"
+#include "ps2/ps2float.h"
 
 namespace ps2::ops {
 
@@ -923,5 +925,153 @@ constexpr u64 link_address(u32 pc) { return sext32(pc + 8u); }
 // EXL.
 inline constexpr u32 kCop0StatusExl = 1u << 1;
 inline constexpr u32 kCop0StatusEie = 1u << 16;
+
+
+// -------------------------------------------------------------------------------------- COP1
+// EE FPU semantics over raw register bits (Ctx::fpr[32], fcr31, acc), shared by the interpreter
+// and the emitted code. The arithmetic is ps2/ps2float.h; this section adds the register-file
+// rules and the FCR31 flag model. Everything below was derived from the real-hardware
+// recordings in ps2autotests cpu/ee_fpu/*.expected (ISC; rows embedded in
+// tests/unit/cop1_test.cpp) and ps2tek "FPU"; nothing is taken from an emulator.
+//
+// FCR0 (implementation/revision) reads 0x00002E30 and ignores writes (fcr.expected "Update
+// fcr0"). CFC1 of control registers 0..15 returns FCR0, 16..31 return FCR31 (fcr.expected
+// "Initial": fcr1..fcr15 = 00002e30, fcr16..fcr30 = FCR31's value).
+//
+// FCR31 (fcr.expected, transfer.expected "ctc1: ... 0183c079"):
+//   bit 0 and bit 24 read as 1 and cannot be cleared;
+//   bit 23 = C, the condition bit written by C.cond.S and read by BC1F/BC1T;
+//   bits 17..14 = cause I, D, O, U; bits 6..3 = sticky SI, SD, SO, SU;
+//   every other bit reads as 0 and ignores writes (RM, enables, FS/FO/FN, FCC1-7).
+// Ctx::fcr31 is zeroed by ctx_reset; the fixed ones are applied on read, so no init is needed.
+//
+// Flag situations recorded on hardware (fcr.expected "Flag situations", each from FCR31 = 0):
+//   sqrt(-1)        -> I cause + SI          0/0 -> I cause + SI      1/0 -> D cause + SD
+//   0x7F800001*2 (add)  and FLT_MAX^2 (mul)  -> O cause + SO
+//   FLT_MIN / 3 (div, result +0)             -> no flag at all: DIV does not raise U.
+// UNVERIFIED (no recording distinguishes them):
+//   - whether an operation CLEARS a cause bit it did not raise. Modelled: ADD/SUB/MUL/MADD/
+//     MSUB and their ACC forms rewrite the O and U cause bits; DIV/SQRT/RSQRT rewrite D and I;
+//     sticky bits are only ever set (or written by CTC1).
+//   - U from ADD/SUB/MUL and the madd family (never observed; modelled from ps2float's U).
+//   - O from DIV/RSQRT (never observed; modelled as not raised, like U).
+//   - RSQRT's flags (not recorded): I for a negative ft or 0/0, D for a zero ft.
+//   - ABS/NEG/MOV/MAX/MIN/CVT/C.cond leave the flags alone.
+//   - CTC1 to control registers 1..30 (only 0 and 31 were recorded): ignored.
+inline constexpr u32 kFcr0Value = 0x00002E30u;
+inline constexpr u32 kFcr31Fixed = 0x01000001u;
+inline constexpr u32 kFcr31Writable = 0x0083C078u;
+inline constexpr u32 kFcr31C = 1u << 23;
+inline constexpr u32 kFcr31CauseI = 1u << 17;
+inline constexpr u32 kFcr31CauseD = 1u << 16;
+inline constexpr u32 kFcr31CauseO = 1u << 15;
+inline constexpr u32 kFcr31CauseU = 1u << 14;
+inline constexpr u32 kFcr31StickyI = 1u << 6;
+inline constexpr u32 kFcr31StickyD = 1u << 5;
+inline constexpr u32 kFcr31StickyO = 1u << 4;
+inline constexpr u32 kFcr31StickyU = 1u << 3;
+
+/// CFC1 rt, $reg: the 32-bit value (the caller sign-extends it into rt like any 32-bit result).
+constexpr u32 cfc1(u32 fcr31, u32 reg) {
+    return (reg & 31u) < 16u ? kFcr0Value : ((fcr31 & kFcr31Writable) | kFcr31Fixed);
+}
+/// CTC1 rt, $reg: the new FCR31 (unchanged unless reg == 31).
+constexpr u32 ctc1(u32 fcr31, u32 reg, u32 value) {
+    return (reg & 31u) == 31u ? ((value & kFcr31Writable) | kFcr31Fixed) : fcr31;
+}
+/// The C bit, as BC1T tests it (BC1F tests its negation).
+constexpr bool fpu_cond(u32 fcr31) { return (fcr31 & kFcr31C) != 0; }
+
+namespace detail {
+/// Rewrites the O/U cause bits from a ps2float result and ORs the sticky ones.
+constexpr u32 fpu_flags_ou(u32 fcr31, u8 f) {
+    fcr31 &= ~(kFcr31CauseO | kFcr31CauseU);
+    if (f & ps2::ps2f::Flag::O) fcr31 |= kFcr31CauseO | kFcr31StickyO;
+    if (f & ps2::ps2f::Flag::U) fcr31 |= kFcr31CauseU | kFcr31StickyU;
+    return fcr31;
+}
+/// Rewrites the D/I cause bits from a ps2float result and ORs the sticky ones.
+constexpr u32 fpu_flags_di(u32 fcr31, u8 f) {
+    fcr31 &= ~(kFcr31CauseD | kFcr31CauseI);
+    if (f & ps2::ps2f::Flag::D) fcr31 |= kFcr31CauseD | kFcr31StickyD;
+    if (f & ps2::ps2f::Flag::I) fcr31 |= kFcr31CauseI | kFcr31StickyI;
+    return fcr31;
+}
+}  // namespace detail
+
+// Arithmetic: raw operand bits in, raw result bits out, FCR31 updated in place. The ACC forms
+// (ADDA/SUBA/MULA/MADDA/MSUBA) are the same helpers with the result stored to Ctx::acc;
+// MADD/MSUB read Ctx::acc and write fd only (muldiv.expected: ACC unchanged after MADD.S).
+inline u32 add_s(u32 fs, u32 ft, u32& fcr31) {
+    const ps2::ps2f::Result r = ps2::ps2f::add(ps2::ps2float{fs}, ps2::ps2float{ft});
+    fcr31 = detail::fpu_flags_ou(fcr31, r.flags);
+    return r.v.bits;
+}
+inline u32 sub_s(u32 fs, u32 ft, u32& fcr31) {
+    const ps2::ps2f::Result r = ps2::ps2f::sub(ps2::ps2float{fs}, ps2::ps2float{ft});
+    fcr31 = detail::fpu_flags_ou(fcr31, r.flags);
+    return r.v.bits;
+}
+/// fs * ft; ft is the Booth-encoded multiplier (ps2float.h).
+inline u32 mul_s(u32 fs, u32 ft, u32& fcr31) {
+    const ps2::ps2f::Result r = ps2::ps2f::mul(ps2::ps2float{fs}, ps2::ps2float{ft});
+    fcr31 = detail::fpu_flags_ou(fcr31, r.flags);
+    return r.v.bits;
+}
+/// acc + fs * ft (not fused).
+inline u32 madd_s(u32 acc, u32 fs, u32 ft, u32& fcr31) {
+    const ps2::ps2f::Result r = ps2::ps2f::madd(ps2::ps2float{acc}, ps2::ps2float{fs}, ps2::ps2float{ft});
+    fcr31 = detail::fpu_flags_ou(fcr31, r.flags);
+    return r.v.bits;
+}
+/// acc - fs * ft (not fused).
+inline u32 msub_s(u32 acc, u32 fs, u32 ft, u32& fcr31) {
+    const ps2::ps2f::Result r = ps2::ps2f::msub(ps2::ps2float{acc}, ps2::ps2float{fs}, ps2::ps2float{ft});
+    fcr31 = detail::fpu_flags_ou(fcr31, r.flags);
+    return r.v.bits;
+}
+/// fs / ft. D for x/0, I for 0/0 (fcr.expected); U never reaches FCR31 from a divide.
+inline u32 div_s(u32 fs, u32 ft, u32& fcr31) {
+    const ps2::ps2f::Result r = ps2::ps2f::div(ps2::ps2float{fs}, ps2::ps2float{ft});
+    fcr31 = detail::fpu_flags_di(fcr31, r.flags);
+    return r.v.bits;
+}
+/// SQRT.S fd, ft (the R5900 reads ft). I for a negative operand (fcr.expected "sqrt(-1)").
+inline u32 sqrt_s(u32 ft, u32& fcr31) {
+    const ps2::ps2f::Result r = ps2::ps2f::sqrt(ps2::ps2float{ft});
+    fcr31 = detail::fpu_flags_di(fcr31, r.flags);
+    return r.v.bits;
+}
+/// RSQRT.S fd, fs, ft = fs / sqrt(|ft|).
+inline u32 rsqrt_s(u32 fs, u32 ft, u32& fcr31) {
+    const ps2::ps2f::Result r = ps2::ps2f::rsqrt(ps2::ps2float{fs}, ps2::ps2float{ft});
+    fcr31 = detail::fpu_flags_di(fcr31, r.flags);
+    return r.v.bits;
+}
+// Pure bit operations: no flags, no flushing (arithmetic.expected: "abs 7f800000: 7f800000",
+// "neg CF_MIN_EXP: 80000001", "mov CF_GARBAGE1: 00001337").
+constexpr u32 abs_s(u32 fs) { return fs & 0x7FFFFFFFu; }
+constexpr u32 neg_s(u32 fs) { return fs ^ 0x80000000u; }
+/// MAX.S / MIN.S: raw sign-magnitude compare, -0 < +0, the chosen operand's bits unchanged.
+constexpr u32 max_s(u32 fs, u32 ft) { return ps2::ps2f::max(ps2::ps2float{fs}, ps2::ps2float{ft}).bits; }
+constexpr u32 min_s(u32 fs, u32 ft) { return ps2::ps2f::min(ps2::ps2float{fs}, ps2::ps2float{ft}).bits; }
+/// CVT.W.S: truncate toward zero, |x| >= 2^31 saturates to 0x7FFFFFFF / 0x80000000
+/// (convert.expected: "cvt.w.s 4f000000: 7fffffff", "ceffffff: 80000080", "bfc00000: ffffffff").
+constexpr u32 cvt_w_s(u32 fs) { return static_cast<u32>(ps2::ps2f::ftoi(ps2::ps2float{fs}, 0)); }
+/// CVT.S.W: signed int -> float, truncated ("cvt.s.w 7fffffff: 4effffff").
+inline u32 cvt_s_w(u32 fs) { return ps2::ps2f::itof(static_cast<s32>(fs), 0).bits; }
+// C.cond.S: set or clear C (bit 23). Exponent-0 values compare as zero, +0 == -0, exponent 0xFF
+// orders by raw magnitude (compare.expected).
+constexpr u32 set_fpu_cond(u32 fcr31, bool c) { return c ? (fcr31 | kFcr31C) : (fcr31 & ~kFcr31C); }
+constexpr u32 c_f_s(u32 fcr31) { return set_fpu_cond(fcr31, false); }
+constexpr u32 c_eq_s(u32 fcr31, u32 fs, u32 ft) {
+    return set_fpu_cond(fcr31, ps2::ps2f::eq(ps2::ps2float{fs}, ps2::ps2float{ft}));
+}
+constexpr u32 c_lt_s(u32 fcr31, u32 fs, u32 ft) {
+    return set_fpu_cond(fcr31, ps2::ps2f::lt(ps2::ps2float{fs}, ps2::ps2float{ft}));
+}
+constexpr u32 c_le_s(u32 fcr31, u32 fs, u32 ft) {
+    return set_fpu_cond(fcr31, ps2::ps2f::le(ps2::ps2float{fs}, ps2::ps2float{ft}));
+}
 
 }  // namespace ps2::ops

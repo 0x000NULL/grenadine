@@ -929,7 +929,6 @@ TEST_CASE("interp: a store to the debug exit port in a delay slot stops the gues
 
 TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") {
     namespace c0 = ps2::ee::opc::cop0;
-    namespace c1 = ps2::ee::opc::cop1;
     namespace c2 = ps2::ee::opc::cop2;
     namespace mm = ps2::ee::opc::mmi;
     // `code` is the exit code after running {word, BREAK}: 251 means `word` did NOT stop the
@@ -956,8 +955,8 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
         {"tgeiu $3,0 (0xFF..FF >=u 0)", RI(ri::TGEIU, 3, 0), 252, true},
         {"tlti $3,0 (-1 < 0)", RI(ri::TLTI, 3, 0), 252, true},
         {"tltiu $1,-1 (1 <u 0xFF..FF)", RI(ri::TLTIU, 1, -1), 252, true},
-        {"add.s (COP1)", mk_rtype(opc::COP1, c1::S, 2, 1, 3, c1::s::ADD), 253, true},
-        {"lwc1 (COP1)", M(opc::LWC1, 1, 1, 0), 253, true},
+        {"vsub (COP2 macro)", mk_rtype(opc::COP2, c2::SPECIAL_MIN | 0xF, 2, 1, 3, c2::s1::VSUB), 253, true},
+        {"lqc2 (COP2)", M(opc::LQC2, 1, 1, 0), 253, true},
         {"qmfc2 (COP2)", mk_rtype(opc::COP2, c2::QMFC2, 1, 2, 0, 0), 253, true},
         {"vadd (COP2 macro)", mk_rtype(opc::COP2, c2::SPECIAL_MIN | 0xF, 2, 1, 3, c2::s1::VADD), 253, true},
         // MMI is implemented (M1.4): these execute and the terminating BREAK stops the guest.
@@ -966,7 +965,7 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
         {"pmfhl.lw (MMI) executes", MMI(mm::PMFHL, 3, 0, 0, mm::pmfhl::LW), 251, false},
         {"psllh (MMI) executes", MMI(mm::PSLLH, 3, 0, 1, 4), 251, false},
         {"bc0f (COP0 branch)", mk_itype(opc::COP0, c0::BC0, c0::BC0F, 1), 253, true},
-        {"bc1t (COP1 branch)", mk_itype(opc::COP1, c1::BC1, 1, 1), 253, true},
+        {"bc2t (COP2 branch)", mk_itype(opc::COP2, c2::BC2, c2::BC2T, 1), 253, true},
         {"invalid (COP3 opcode 0x13)", 0x4C000000u, 255, true},
         {"invalid (dmult, SPECIAL 0x1C)", R(0x1C, 0, 1, 2), 255, true},
         {"invalid (ll, opcode 0x30)", 0xC0000000u, 255, true},

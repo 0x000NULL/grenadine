@@ -220,10 +220,9 @@ void trap_if(Ctx* ctx, const Decoded& d, u32 pc, bool cond) {
 /// Executes one decoded instruction located at `pc`. Never advances ctx->pc itself (the
 /// caller does, using the returned Flow), so delay slots can be sequenced by interp_step.
 Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
-    // Whole groups that are M1 work: visible, never silently skipped. (MMI is implemented:
-    // see the "MMI" cases below.)
+    // Whole groups that are M1 work: visible, never silently skipped. (MMI and COP1 are
+    // implemented: see the "MMI" and "COP1" cases below.)
     switch (d.group) {
-    case Group::Cop1:
     case Group::Cop2Macro:
         unimplemented(ctx, d, pc);
         return next();
@@ -848,16 +847,18 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
         set64(ctx, 31, ops::link_address(pc));
         return branch(d, pc, cond);
     }
-    // Coprocessor condition branches need CPCOND0 (DMAC), the FPU condition bit or VU0's
-    // status: none exist at M0, so they are M1 work like the coprocessors themselves.
+    // BC1x test FCR31.C (ps2/r5900_ops.h); the likely forms annul the slot when not taken.
+    case Op::BC1F:
+    case Op::BC1FL:
+        return branch(d, pc, !ops::fpu_cond(ctx->fcr31));
+    case Op::BC1T:
+    case Op::BC1TL:
+        return branch(d, pc, ops::fpu_cond(ctx->fcr31));
+    // BC0x/BC2x need CPCOND0 (DMAC) or VU0's status: neither exists yet, so they stop the guest.
     case Op::BC0F:
     case Op::BC0T:
     case Op::BC0FL:
     case Op::BC0TL:
-    case Op::BC1F:
-    case Op::BC1T:
-    case Op::BC1FL:
-    case Op::BC1TL:
     case Op::BC2F:
     case Op::BC2T:
     case Op::BC2FL:
@@ -912,6 +913,100 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
     case Op::BREAK:
         std::fprintf(stderr, "interp: break (code 0x%x) at pc=0x%08x\n", d.code, pc);
         stop(ctx, kExitBreak);
+        return next();
+
+    // ------------------------------------------------------------------------- COP1
+    // Register-file and FCR31 rules: ps2::ops COP1 section (r5900_ops.h). fs/ft/fd are the
+    // decoder's COP1 aliases; LWC1/SWC1 use rs as the base and ft as the FPR.
+    case Op::LWC1:
+        ctx->fpr[d.ft] = recomp::rt::mem_read32(ctx, ea);
+        return next();
+    case Op::SWC1:
+        recomp::rt::mem_write32(ctx, ea, ctx->fpr[d.ft]);
+        return next();
+    case Op::MFC1:  // 32-bit result: sign-extended into the low 64 bits (transfer.expected)
+        set32(ctx, rt, ctx->fpr[d.fs]);
+        return next();
+    case Op::MTC1:
+        ctx->fpr[d.fs] = r32(ctx, rt);
+        return next();
+    case Op::CFC1:
+        set32(ctx, rt, ops::cfc1(ctx->fcr31, d.fs));
+        return next();
+    case Op::CTC1:
+        ctx->fcr31 = ops::ctc1(ctx->fcr31, d.fs, r32(ctx, rt));
+        return next();
+    case Op::ADD_S:
+        ctx->fpr[d.fd] = ops::add_s(ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::SUB_S:
+        ctx->fpr[d.fd] = ops::sub_s(ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::MUL_S:
+        ctx->fpr[d.fd] = ops::mul_s(ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::DIV_S:
+        ctx->fpr[d.fd] = ops::div_s(ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::SQRT_S:  // the R5900 reads ft
+        ctx->fpr[d.fd] = ops::sqrt_s(ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::RSQRT_S:
+        ctx->fpr[d.fd] = ops::rsqrt_s(ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::ABS_S:
+        ctx->fpr[d.fd] = ops::abs_s(ctx->fpr[d.fs]);
+        return next();
+    case Op::MOV_S:
+        ctx->fpr[d.fd] = ctx->fpr[d.fs];
+        return next();
+    case Op::NEG_S:
+        ctx->fpr[d.fd] = ops::neg_s(ctx->fpr[d.fs]);
+        return next();
+    case Op::ADDA_S:
+        ctx->acc = ops::add_s(ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::SUBA_S:
+        ctx->acc = ops::sub_s(ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::MULA_S:
+        ctx->acc = ops::mul_s(ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::MADD_S:
+        ctx->fpr[d.fd] = ops::madd_s(ctx->acc, ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::MSUB_S:
+        ctx->fpr[d.fd] = ops::msub_s(ctx->acc, ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::MADDA_S:
+        ctx->acc = ops::madd_s(ctx->acc, ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::MSUBA_S:
+        ctx->acc = ops::msub_s(ctx->acc, ctx->fpr[d.fs], ctx->fpr[d.ft], ctx->fcr31);
+        return next();
+    case Op::CVT_W_S:
+        ctx->fpr[d.fd] = ops::cvt_w_s(ctx->fpr[d.fs]);
+        return next();
+    case Op::CVT_S_W:
+        ctx->fpr[d.fd] = ops::cvt_s_w(ctx->fpr[d.fs]);
+        return next();
+    case Op::MAX_S:
+        ctx->fpr[d.fd] = ops::max_s(ctx->fpr[d.fs], ctx->fpr[d.ft]);
+        return next();
+    case Op::MIN_S:
+        ctx->fpr[d.fd] = ops::min_s(ctx->fpr[d.fs], ctx->fpr[d.ft]);
+        return next();
+    case Op::C_F_S:
+        ctx->fcr31 = ops::c_f_s(ctx->fcr31);
+        return next();
+    case Op::C_EQ_S:
+        ctx->fcr31 = ops::c_eq_s(ctx->fcr31, ctx->fpr[d.fs], ctx->fpr[d.ft]);
+        return next();
+    case Op::C_LT_S:
+        ctx->fcr31 = ops::c_lt_s(ctx->fcr31, ctx->fpr[d.fs], ctx->fpr[d.ft]);
+        return next();
+    case Op::C_LE_S:
+        ctx->fcr31 = ops::c_le_s(ctx->fcr31, ctx->fpr[d.fs], ctx->fpr[d.ft]);
         return next();
 
     // ------------------------------------------------------------------------- COP0

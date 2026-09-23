@@ -46,7 +46,9 @@ constexpr u32 jalr(u32 rd, u32 rs) { return mk_rtype(0, rs, 0, rd, 0, 9); }
 constexpr u32 syscall_word() { return mk_rtype(0, 0, 0, 0, 0, 12); }
 constexpr u32 teq(u32 rs, u32 rt) { return mk_rtype(0, rs, rt, 0, 0, 0x34); }
 constexpr u32 sw(u32 rt, u32 base, s32 off) { return mk_itype(43, base, rt, off); }
-constexpr u32 kAddS = 0x46041000u;   // add.s $f0,$f2,$f4: COP1, untranslated until M1.5
+// vadd.xyzw $vf3,$vf1,$vf2: COP2 macro, untranslated until M1.7 (was add.s until COP1 landed
+// in M1.5). op 0x12 | rs 0x1F (dest xyzw) | ft 2 | fs 1 | fd 3 | funct 0x28.
+constexpr u32 kVadd = 0x4BE208E8u;
 constexpr u32 kDmult = 0x0000001Cu;  // SPECIAL funct 0x1C: absent on the R5900 -> Op::Invalid
 
 std::string read_file(const fs::path& path) {
@@ -127,7 +129,7 @@ const std::vector<u32> kEveryTerm = {
     kNop,                           // 0x30002c
     jalr(kRa, kT9),                 // 0x300030 (CallIndirect)
     kNop,                           // 0x300034
-    kAddS,                          // 0x300038 (Unimplemented: COP1)
+    kVadd,                          // 0x300038 (Unimplemented: COP2 macro)
     kDmult,                         // 0x30003c (Invalid)
     jr(kT9),                        // 0x300040 (JumpIndirect)
     addiu(kZero, kZero, 5),         // 0x300044 (slot; write to $zero)
@@ -316,7 +318,7 @@ TEST_CASE("emit: a synthetic function with every Term kind renders each transfer
     CHECK(text.find("const u32 target = u32(ctx->gpr[25].d[0]);  // read before the link write") != std::string::npos);
     CHECK(text.find("ctx->gpr[31].d[0] = 0x00300038ull;") != std::string::npos);
     CHECK(text.find("RECOMP_RETURN_TO(ctx, target);") != std::string::npos);
-    // Unimplemented (COP1) and Invalid: hand over at those pcs.
+    // Unimplemented (COP2 macro) and Invalid: hand over at those pcs.
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300038u);") != std::string::npos);
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x0030003cu);") != std::string::npos);
     // JumpIndirect / Return read rs into a local.

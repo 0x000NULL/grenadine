@@ -73,6 +73,9 @@ std::string rs64(u8 n) { return "s64(" + r64(n) + ")"; }
 /// zero quadword and needs no special case.
 std::string r128(u8 n) { return fmt("ctx->gpr[%u]", unsigned(n)); }
 
+/// A COP1 register (raw bits, u32). $f0 is an ordinary register.
+std::string fpr(u8 n) { return fmt("ctx->fpr[%u]", unsigned(n)); }
+
 /// Sign-extended 16-bit immediate as a u32 / u64 literal.
 std::string imm_u32(s32 imm) { return imm < 0 ? fmt("u32(%d)", int(imm)) : fmt("%du", int(imm)); }
 std::string imm_u64(s32 imm) { return imm < 0 ? fmt("u64(%d)", int(imm)) : fmt("%dull", int(imm)); }
@@ -134,6 +137,18 @@ std::string operands(u32 pc, const Decoded& d) {
         return fmt("0x%x", unsigned(d.code));
     case Form::RtCop:
         return gpr(d.rt) + fmt(", $%u", unsigned(d.rd));
+    case Form::FtBaseOff:
+        return fmt(d.group == Group::Cop1 ? "$f%u, %d(" : "$vf%u, %d(", unsigned(d.ft), int(d.imm)) + gpr(d.rs) + ")";
+    case Form::RtFs:
+        return gpr(d.rt) + fmt(", $%s%u", d.op == Op::CFC1 || d.op == Op::CTC1 ? "" : "f", unsigned(d.fs));
+    case Form::FdFsFt:
+        return fmt("$f%u, $f%u, $f%u", unsigned(d.fd), unsigned(d.fs), unsigned(d.ft));
+    case Form::FdFs:
+        return fmt("$f%u, $f%u", unsigned(d.fd), unsigned(d.fs));
+    case Form::FdFt:
+        return fmt("$f%u, $f%u", unsigned(d.fd), unsigned(d.ft));
+    case Form::FsFt:
+        return fmt("$f%u, $f%u", unsigned(d.fs), unsigned(d.ft));
     default:
         return fmt("rs=%u rt=%u rd=%u sa=%u", unsigned(d.rs), unsigned(d.rt), unsigned(d.rd), unsigned(d.sa));
     }
@@ -293,7 +308,6 @@ private:
     /// the branch pc (the interpreter cannot resume inside a delay slot).
     static bool hands_over(const Decoded& d) {
         switch (d.group) {
-        case Group::Cop1:
         case Group::Cop2Macro:
         case Group::Invalid:
             return true;
@@ -341,6 +355,12 @@ private:
         case Op::BGEZAL:
         case Op::BGEZALL:
             return d.rs == 0 ? "true" : rs64(d.rs) + " >= 0";
+        case Op::BC1F:
+        case Op::BC1FL:
+            return "!ops::fpu_cond(ctx->fcr31)";
+        case Op::BC1T:
+        case Op::BC1TL:
+            return "ops::fpu_cond(ctx->fcr31)";
         default:
             return "false";
         }
@@ -394,7 +414,6 @@ private:
         const u32 cyc_before = cyc_after - d.cycles;
 
         switch (d.group) {
-        case Group::Cop1:
         case Group::Cop2Macro:
             handover(i.pc, cyc_before, "coprocessor instruction (M1)");
             return false;
@@ -843,6 +862,96 @@ private:
             return true;
         }
 
+        // ------------------------------------------------------------------------- COP1
+        // The same ps2::ops COP1 helpers the interpreter calls, same operands, same order;
+        // FCR31 is passed by reference (ctx->fcr31) exactly as interp.cpp does.
+        case Op::LWC1:
+            open();
+            line(ea());
+            line(fpr(d.ft) + " = rt::mem_read32(ctx, ea);");
+            close();
+            return true;
+        case Op::SWC1:
+            open();
+            line(ea());
+            line("rt::mem_write32(ctx, ea, " + fpr(d.ft) + ");");
+            store_tail();
+            close();
+            return true;
+        case Op::MFC1:
+            set_gpr(rt, "ops::sext32(" + fpr(d.fs) + ")");
+            return true;
+        case Op::MTC1:
+            line(fpr(d.fs) + " = " + r32(rt) + ";");
+            return true;
+        case Op::CFC1:
+            set_gpr(rt, fmt("ops::sext32(ops::cfc1(ctx->fcr31, %uu))", unsigned(d.fs)));
+            return true;
+        case Op::CTC1:
+            line(fmt("ctx->fcr31 = ops::ctc1(ctx->fcr31, %uu, ", unsigned(d.fs)) + r32(rt) + ");");
+            return true;
+        case Op::ADD_S:
+        case Op::SUB_S:
+        case Op::MUL_S:
+        case Op::DIV_S:
+        case Op::RSQRT_S: {
+            const char* h = d.op == Op::ADD_S ? "add_s" : d.op == Op::SUB_S ? "sub_s" : d.op == Op::MUL_S ? "mul_s"
+                          : d.op == Op::DIV_S ? "div_s" : "rsqrt_s";
+            line(fpr(d.fd) + " = ops::" + h + "(" + fpr(d.fs) + ", " + fpr(d.ft) + ", ctx->fcr31);");
+            return true;
+        }
+        case Op::SQRT_S:  // the R5900 reads ft
+            line(fpr(d.fd) + " = ops::sqrt_s(" + fpr(d.ft) + ", ctx->fcr31);");
+            return true;
+        case Op::ABS_S:
+            line(fpr(d.fd) + " = ops::abs_s(" + fpr(d.fs) + ");");
+            return true;
+        case Op::MOV_S:
+            line(fpr(d.fd) + " = " + fpr(d.fs) + ";");
+            return true;
+        case Op::NEG_S:
+            line(fpr(d.fd) + " = ops::neg_s(" + fpr(d.fs) + ");");
+            return true;
+        case Op::ADDA_S:
+        case Op::SUBA_S:
+        case Op::MULA_S: {
+            const char* h = d.op == Op::ADDA_S ? "add_s" : d.op == Op::SUBA_S ? "sub_s" : "mul_s";
+            line("ctx->acc = ops::" + std::string(h) + "(" + fpr(d.fs) + ", " + fpr(d.ft) + ", ctx->fcr31);");
+            return true;
+        }
+        case Op::MADD_S:
+        case Op::MSUB_S:
+            line(fpr(d.fd) + " = ops::" + (d.op == Op::MADD_S ? "madd_s" : "msub_s") + "(ctx->acc, " + fpr(d.fs) + ", " +
+                 fpr(d.ft) + ", ctx->fcr31);");
+            return true;
+        case Op::MADDA_S:
+        case Op::MSUBA_S:
+            line(std::string("ctx->acc = ops::") + (d.op == Op::MADDA_S ? "madd_s" : "msub_s") + "(ctx->acc, " + fpr(d.fs) +
+                 ", " + fpr(d.ft) + ", ctx->fcr31);");
+            return true;
+        case Op::CVT_W_S:
+            line(fpr(d.fd) + " = ops::cvt_w_s(" + fpr(d.fs) + ");");
+            return true;
+        case Op::CVT_S_W:
+            line(fpr(d.fd) + " = ops::cvt_s_w(" + fpr(d.fs) + ");");
+            return true;
+        case Op::MAX_S:
+            line(fpr(d.fd) + " = ops::max_s(" + fpr(d.fs) + ", " + fpr(d.ft) + ");");
+            return true;
+        case Op::MIN_S:
+            line(fpr(d.fd) + " = ops::min_s(" + fpr(d.fs) + ", " + fpr(d.ft) + ");");
+            return true;
+        case Op::C_F_S:
+            line("ctx->fcr31 = ops::c_f_s(ctx->fcr31);");
+            return true;
+        case Op::C_EQ_S:
+        case Op::C_LT_S:
+        case Op::C_LE_S: {
+            const char* h = d.op == Op::C_EQ_S ? "c_eq_s" : d.op == Op::C_LT_S ? "c_lt_s" : "c_le_s";
+            line("ctx->fcr31 = ops::" + std::string(h) + "(ctx->fcr31, " + fpr(d.fs) + ", " + fpr(d.ft) + ");");
+            return true;
+        }
+
         // ------------------------------------------------------------------------- COP0
         case Op::MFC0: {
             const char* field = cop0_field(rd);
@@ -929,7 +1038,7 @@ private:
             transfer(b.fallthrough);
             break;
         case Term::Unimplemented:
-            handover(b.target, cyc, "untranslated instruction (COP1 / COP2 / ERET / BCz slot pair)");
+            handover(b.target, cyc, "untranslated instruction (COP2 / ERET / BCz slot pair)");
             break;
         case Term::Invalid:
             handover(b.target, cyc, "invalid encoding");
@@ -1000,11 +1109,11 @@ private:
             return;
         }
 
-        // BCz: no CPCOND0 / FPU condition / VU0 status at M0; the interpreter stops the guest.
+        // BC0x/BC2x: no CPCOND0 / VU0 status yet; the interpreter stops the guest. (BC1x read
+        // FCR31.C through branch_cond, M1.5.)
         if (d.group == Group::Branch || d.group == Group::BranchLikely) {
             switch (d.op) {
             case Op::BC0F: case Op::BC0T: case Op::BC0FL: case Op::BC0TL:
-            case Op::BC1F: case Op::BC1T: case Op::BC1FL: case Op::BC1TL:
             case Op::BC2F: case Op::BC2T: case Op::BC2FL: case Op::BC2TL:
                 handover(t.pc, cyc, "coprocessor condition branch (M1)");
                 return;

@@ -84,10 +84,10 @@ Kind classify(const Decoded& d) {
         return Kind::Syscall;
     case Group::Trap:
         return Kind::Trap;
-    case Group::Cop1:
     case Group::Cop2Macro:
         return Kind::Unimplemented;
-    // Group::Mmi is a plain instruction: the emitter translates it (M1.4).
+    // Group::Mmi (M1.4) and Group::Cop1 (M1.5) are plain instructions: the emitter translates
+    // them. BC1x are Group::Branch / BranchLikely like every other conditional branch.
     case Group::Cop0:
         // ERET has no delay slot and returns to EPC: the interpreter owns it.
         return d.op == Op::ERET ? Kind::Unimplemented : Kind::Plain;

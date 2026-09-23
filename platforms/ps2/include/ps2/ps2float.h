@@ -1,57 +1,89 @@
 // PS2 float: the ONE float contract shared by COP1 (EE FPU) and both VUs.
 //
-// Guest state is `struct ps2float { u32 bits; }` — a POD bit pattern, never a
-// host float. Rules (ps2tek "Floating Point Unit"):
+// Guest state is `struct ps2float { u32 bits; }` -- a POD bit pattern, never a
+// host float. Rules (ps2tek "Floating Point Unit", refined by the real-hardware
+// recordings in third_party/ps2autotests/tests/cpu/ee_fpu/*.expected, ISC; the
+// rows are embedded in tests/unit/cop1_test.cpp):
 //   - no NaN, no Inf, no denormals.
-//   - exponent field 0 (bits [30:23]) => value is a signed zero.
-//   - exponent field 0xFF => value is signed MAX (0x7FFFFFFF / 0xFFFFFFFF).
-//   - rounding = truncate toward zero.
-//   - overflow clamps to +-MAX (sign kept) and sets the O flag.
+//   - exponent field 0 (bits [30:23]) => the value is a signed zero (the
+//     mantissa bits are ignored by arithmetic).
+//   - exponent field 0xFF is an ordinary exponent: 0x7F800001 is
+//     2^128 * (1 + 2^-23) and passes through arithmetic unchanged
+//     ("add CF_MAX_EXP, CF_ONE: 7f800001", "mul CF_ONE, CF_MAX_EXP: 7f800001").
+//     The largest magnitude is 0x7FFFFFFF ("MAX").
+//   - add/sub/mul round toward zero; see the per-op notes for div/sqrt/rsqrt.
+//   - overflow (magnitude >= 2^129) clamps to +-MAX (sign kept) and sets O.
 //   - underflow (magnitude too small to represent as a normal) flushes to
-//     signed zero and sets the U flag.
+//     signed zero and sets U.
 //
 // Flags: Z (zero result), S (sign/negative result), U (underflow),
 // O (overflow), I (invalid: 0/0, sqrt of a negative...), D (divide by zero).
+// (Which of these reach COP1's FCR31 is decided by the caller, ps2/r5900_ops.h.)
 //
 // Implementation notes (read before touching this file):
-//   - Every op sanitizes its inputs (sanitize()) before doing any host math,
-//     so a caller can feed raw guest register bits straight in.
+//   - Every op flushes exponent-0 inputs to signed zero before doing any
+//     math, so a caller can feed raw guest register bits straight in. It does
+//     NOT clamp exponent-0xFF inputs (sanitize() does, and is kept as a
+//     utility, but the ops no longer call it: hardware keeps those values).
 //   - PURE INTEGER ARITHMETIC, no host float at all. Each op unpacks
 //     (sign, biased exponent, 24-bit mantissa with the implicit 1), forms the
-//     exact result as a wide integer times a power of two (add/sub keep 64
-//     guard bits plus a sticky unit, mul is a 48-bit product, div is a
-//     64-bit-scaled integer quotient, sqrt an integer square root), and
-//     `normalize()` truncates toward zero to 24 bits by shifting. Every
-//     result is the exact truncation of the exact mathematical value. This
-//     is what makes results identical host to host (determinism rule) and
-//     immune to compiler/MXCSR rounding surprises (an earlier host-float
-//     design was miscompiled by GCC 13 hoisting `ldmxcsr`).
-//   - A MAX operand (exponent field 0xFF) is valued as a real exponent-128
-//     number, in [2^128, 2^129), as the hardware does; any result with
-//     magnitude >= 2^128 clamps to signed MAX and sets O.
-//   - Known deviation: the hardware's divide/sqrt units are approximate
-//     (ps2tek); ours are exactly truncated IEEE quotients/roots.
+//     result as a wide integer times a power of two and `normalize()`
+//     truncates toward zero to 24 bits by shifting (normalize_rn() rounds to
+//     nearest). This is what makes results identical host to host
+//     (determinism rule) and immune to compiler/MXCSR rounding surprises (an
+//     earlier host-float design was miscompiled by GCC 13 hoisting `ldmxcsr`).
+//   - add/sub: the smaller operand is aligned onto the larger one's mantissa
+//     plus 64 guard bits; bits shifted out beyond that are DROPPED, not kept
+//     as a sticky bit. Hardware: "sub CF_MAX, CF_ONE: 7fffffff" and
+//     "add CF_MIN, CF_ONE: ffffffff" (arithmetic.expected) -- an exact
+//     round-toward-zero would give 7ffffffe / fffffffe. UNVERIFIED: the guard
+//     width; every hardware row with dropped bits has an exponent difference
+//     of 128, so any width 0..127 fits the data. 64 keeps the pre-existing
+//     exact results for every smaller difference.
+//   - mul(a, b): b is the multiplier (COP1 ft). The product is exact except
+//     that it is one unit (2^-46 of the mantissa product) short whenever bit 1
+//     of b's mantissa is set: "mul CF_ONE, CF_MAX_MANTISSA: 3ffffffe" but
+//     "mul CF_MAX_MANTISSA, CF_ONE: 3fffffff", "mul CF_ONE, CF_MAX: 7ffffffe"
+//     (muldiv.expected). That is the signature of a radix-4 Booth multiplier
+//     whose lowest negative partial product loses its +1 completion bit.
+//     UNVERIFIED: whether completion bits of higher Booth digits (columns 2
+//     to 20) are lost too -- the data only rules out column 22 and above
+//     ("mul 3.0, 3.0" and "mul 1.0, 1.0" are exact).
+//   - div(a, b) = a * r truncated, where r = 1/b rounded to NEAREST 24 bits
+//     (exact integer product, exponent range unbounded for r). Hardware:
+//     "div CF_ONE, CF_MAX_MANTISSA: 3f000001" (an exact truncated quotient
+//     is 3f000000). This replaces the old "known deviation: exact divide"; the
+//     same rule reproduces every div and rsqrt row.
+//   - sqrt rounds to NEAREST: "sqrt 7fffffff: 5fb504f3", "sqrt
+//     CF_MAX_MANTISSA: 3fb504f3" (truncation gives ...f2); sqrt(-0) = +0
+//     ("sqrt 80000000/-0.00: 00000000/+0.00", sqrt.expected).
+//   - rsqrt(a, b) = div(a, sqrt(|b|)) with the two rules above: "rsqrt
+//     3f800000, 41c80000: 3e4ccccd", "rsqrt CF_MAX, CF_MAX: 5fb504f2", "rsqrt
+//     CF_ONE, CF_MAX_EXP: 1f800000". For b == 0 that is a divide by +0, so the
+//     result sign is sign(a) ("rsqrt 80000000, 00000000: ffffffff", "rsqrt
+//     00000000, 80000000: 7fffffff").
 //   - Underflow vs. exact zero: a result of exactly zero (e.g. x + (-x)) and
 //     a result that *should* be a tiny nonzero value but cannot be
 //     represented without denormals are different things -- only the latter
-//     sets U. Every op that can legitimately produce an exact zero (add,
-//     sub, mul, div) works out analytically from its *inputs* whether the
-//     exact mathematical result is zero (mul is zero iff either input is
-//     zero; add is zero iff the operands are exact negatives), and a zero
-//     result gets Z if so, U otherwise. Any result below 2^-126 (incl. a
-//     double denormal) is U and flushes to signed zero.
-//   - madd/msub are NEVER fused: they are literally `add(acc, mul(a, b))` /
+//     sets U. Any result below 2^-126 is U and flushes to signed zero.
+//   - madd/msub are NEVER fused: they are `add(acc, mul(a, b))` /
 //     `sub(acc, mul(a, b))`, so the product is independently truncated to a
 //     ps2float before the add/sub truncates again. The flags reported are
-//     the bitwise OR of both steps' flags -- the spec does not say which
-//     step's flags should win for a single MADD/MSUB instruction, and OR is
-//     the conservative choice that never drops information.
-//   - rsqrt(a, b) is literally a / sqrt(b). Its b == 0 case reuses div's
-//     sign rule (sign(a) xor sign(b)) since sqrt(+-0) == +-0 makes the b==0
-//     rsqrt case reduce to a divide-by-signed-zero; the spec does not spell
-//     out that sign rule explicitly, so this is the documented resolution.
-//   - Host `float`/`double` are used only as scratch inside these
-//     functions; guest state is always the `ps2float` POD.
+//     the bitwise OR of both steps' flags. Exception, from hardware: when the
+//     product overflows, the result is the clamped product (negated for
+//     msub) whatever the accumulator holds: "madd (ffffffff) 7fffffff,
+//     7fffffff: 7fffffff", "msub (7fffffff) 7fffffff, 7fffffff: ffffffff".
+//   - max/min compare the raw bit patterns as sign-magnitude integers with
+//     -0 < +0 and return the chosen operand's bits untouched (denormal bits
+//     included): "min 00000000, 80000000: 80000000", "min CF_MIN_EXP,
+//     CF_ONE: 00000001". lt/le/eq treat every exponent-0 value as zero (+0 ==
+//     -0 == 0x00000001) and order everything else by raw magnitude, exponent
+//     0xFF included ("lt 7f800000, 7f800001: true", compare.expected).
+//   - VU caveat: all hardware evidence above is from the EE FPU (COP1). The
+//     VU float units (M1.7) must re-derive from the VU tests before relying on
+//     the div/sqrt/mul details here.
+//   - Host `float`/`double` are used only as scratch inside ftoi/to_host;
+//     guest state is always the `ps2float` POD.
 #pragma once
 #include <bit>
 #include <limits>
@@ -88,8 +120,9 @@ struct Result {
 };
 
 /// Clamp a raw bit pattern into the PS2 float domain: exponent 0 -> signed
-/// zero, exponent 0xFF -> signed MAX, anything else unchanged. Every op
-/// applies this to its inputs first, so callers may pass raw guest bits.
+/// zero, exponent 0xFF -> signed MAX, anything else unchanged. A utility for
+/// host-float conversion (from_host, ftoi); the arithmetic ops only flush
+/// exponent 0 and keep exponent-0xFF values (file header).
 constexpr ps2float sanitize(ps2float x) {
     const u32 sign = x.bits & kSignBit;
     const u32 exp = (x.bits >> 23) & 0xFFu;
@@ -118,13 +151,20 @@ constexpr ps2float from_host(float f) {
 }
 
 namespace detail {
-/// Sign-magnitude comparison key: +0 and -0 both map to 0, everything else
-/// maps to its signed integer magnitude. Not part of the public API.
+/// Comparison key for lt/le/eq: every exponent-0 value (either sign) maps to
+/// 0, everything else to its signed raw magnitude (exponent 0xFF included).
+/// Not part of the public API.
 constexpr s64 cmp_key(ps2float x) {
-    x = sanitize(x);
     const u32 mag = x.bits & 0x7FFFFFFFu;
+    if ((mag >> 23) == 0u) return 0;
     const bool neg = (x.bits & kSignBit) != 0;
     return neg ? -static_cast<s64>(mag) : static_cast<s64>(mag);
+}
+/// Ordering key for max/min: raw sign-magnitude with -0 < +0 (one-to-one on
+/// bit patterns). Not part of the public API.
+constexpr s64 order_key(ps2float x) {
+    const u32 mag = x.bits & 0x7FFFFFFFu;
+    return (x.bits & kSignBit) != 0 ? -static_cast<s64>(mag) - 1 : static_cast<s64>(mag);
 }
 }  // namespace detail
 
@@ -137,11 +177,13 @@ constexpr bool le(ps2float a, ps2float b) {
 constexpr bool eq(ps2float a, ps2float b) {
     return detail::cmp_key(a) == detail::cmp_key(b);
 }
+/// COP1 MAX.S: the larger operand's raw bits (see the file header).
 constexpr ps2float max(ps2float a, ps2float b) {
-    return detail::cmp_key(a) >= detail::cmp_key(b) ? sanitize(a) : sanitize(b);
+    return detail::order_key(a) >= detail::order_key(b) ? a : b;
 }
+/// COP1 MIN.S: the smaller operand's raw bits (see the file header).
 constexpr ps2float min(ps2float a, ps2float b) {
-    return detail::cmp_key(a) <= detail::cmp_key(b) ? sanitize(a) : sanitize(b);
+    return detail::order_key(a) <= detail::order_key(b) ? a : b;
 }
 
 /// Truncate-toward-zero, saturating float -> int conversion (FTOI0/4/12/15,
@@ -162,23 +204,27 @@ constexpr s32 ftoi(ps2float x, unsigned shift) {
 /// and goes through the same narrowing step as the arithmetic ops.
 ps2float itof(s32 i, unsigned shift);
 
-/// Sanitizes inputs, adds in host double precision, narrows to float under
-/// RZ. See the file header comment for the full rationale.
+/// Flushes exponent-0 inputs, adds exactly on a 64-guard-bit window, truncates
+/// toward zero. See the file header for the dropped-bits rule.
 Result add(ps2float a, ps2float b);
 Result sub(ps2float a, ps2float b);
+/// b is the multiplier (COP1 ft); see the file header for the Booth rule.
 Result mul(ps2float a, ps2float b);
 /// b == 0 && a != 0 -> D flag, result +-MAX, sign = sign(a) xor sign(b).
 /// a == 0 && b == 0 -> I flag, result +-MAX, same sign rule.
+/// Otherwise a * (1/b rounded to nearest), truncated (file header).
 Result div(ps2float a, ps2float b);
-/// sqrt of a negative (nonzero) input uses |x| and sets the I flag;
-/// sqrt(+-0) == +-0 with no flag (sign preserved, IEEE convention).
+/// Rounded to nearest. sqrt of a negative (nonzero) input uses |x| and sets
+/// the I flag; sqrt(+-0) == +0 with no flag.
 Result sqrt(ps2float a);
-/// VU RSQRT: a / sqrt(b). b == 0 -> D flag (see file header for the sign
-/// rule). b < 0 -> I flag, computed using |b|.
+/// a / sqrt(|b|) exactly as div(a, sqrt(|b|)). b == 0 -> a divide by +0 (D,
+/// or I when a == 0 too; result sign = sign(a)). b < 0 -> I flag as well.
 Result rsqrt(ps2float a, ps2float b);
-/// = add(acc, mul(a, b)) with two independent truncations, never fused.
+/// = add(acc, mul(a, b)) with two independent truncations, never fused; an
+/// overflowing product is the result (file header).
 Result madd(ps2float acc, ps2float a, ps2float b);
-/// = sub(acc, mul(a, b)) with two independent truncations, never fused.
+/// = sub(acc, mul(a, b)) with two independent truncations, never fused; an
+/// overflowing product, negated, is the result (file header).
 Result msub(ps2float acc, ps2float a, ps2float b);
 
 /// Host FP environment hook. The implementation is MXCSR-independent (see
