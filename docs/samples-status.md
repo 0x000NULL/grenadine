@@ -272,3 +272,28 @@ gives `out/kthread/linux.hash.json` (sha256 of the file `d9beae82...69f5`; final
 `f141c1ee...e6ee`, stdout `3efec7c5...e13b`, 0 frame records: kthread exits after 44098 cycles).
 The same flags on `out/kthread/x86_64-windows/kthread.exe` (or
 `dist/x86_64-windows/kthread/kthread.exe`) must write a byte-identical file.
+
+## Independent review (M2 gate, 2026-09-23)
+
+A separate read-only review re-derived every frozen expected from source (ps2sdk 3304cd8 samples +
+libkernel/libcglue; tests/elf/ee/*.c for kthread/kintr), generated the bytes and compared with `cmp`:
+
+| file | verdict | notes |
+|---|---|---|
+| timer_alarm.expected | CONFIRMED | closest event to the 300-field stop: 651 ms after it |
+| timer_alarm_stop.expected | CONFIRMED | closest: the released 6 s alarm, 1007 ms before the stop |
+| timer_alarm_sleep.expected | CONFIRMED | closest: tick 29, 140 ms after the stop (tick 28 would need ~7.5 ms/iter extra delay to slip) |
+| regress.expected | CONFIRMED-WITH-CAVEAT | lines 39, 40, 47, 48, 70-73 rest on recomp's host: conventions (DECISIONS #22), not PS2 behaviour; test 8's date round trip depends on DST off (zeroed osd_config2), not on the timezone |
+| rewinddir.expected | CONFIRMED-WITH-CAVEAT | lines 4 and 8 rest on the host fixture + #22 conventions; cwd is `host:` (cwd.c:242), not `host:/` |
+| kthread.expected | CONFIRMED | 30 tokens from strict-priority scheduling |
+| kintr.expected | CONFIRMED | hardware-only caveat: ps2sdk's alarm patch InsertAlarm compares an absolute target with a duration, so "B before A" also needs TIMER3 < 100 at SetAlarm(B) on real hardware; recomp's HLE sorts correctly |
+
+All 42 recorded runs (7 files x interp/translated x 3) match. Process note from the review: file
+mtimes cannot prove the expecteds were written before the runs they were compared with; the
+independent derivation makes that moot.
+
+Cross-host determinism: timer_alarm built for Windows, run natively on the Windows 11 host with
+`--frames 300 --hash-out`, gives a hash.json byte-identical to the Linux build's (300 frame records,
+sha256 c80f0a6dcb56a7f182763f37d73b32c37f88dfc4d777b7ce78ffcbfb2f7c1256), and its stdout equals
+timer_alarm.expected. kthread likewise (final record only; d9beae82...).
+
