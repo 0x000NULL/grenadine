@@ -96,6 +96,10 @@ constexpr MulDiv madd32(u32 hi, u32 lo, u32 a, u32 b) {
     const u64 p = acc + static_cast<u64>(static_cast<s64>(static_cast<s32>(a)) * static_cast<s64>(static_cast<s32>(b)));
     return MulDiv{sext32(lo32(p)), sext32(hi32(p))};
 }
+/// The MADD accumulator input read from a HI or LO register: the low word of lane `lane`
+/// (0 = classic HI/LO in d[0], 1 = HI1/LO1 in d[1]), i.e. w[2 * lane]. The interpreter and
+/// the emitted code both read the madd32/maddu32 `hi` / `lo` operands through this one helper.
+constexpr u32 madd_acc_word(const u128& r, int lane) { return r.w[2 * lane]; }
 /// MADDU: as madd32 with an unsigned product.
 constexpr MulDiv maddu32(u32 hi, u32 lo, u32 a, u32 b) {
     const u64 acc = (static_cast<u64>(hi) << 32) | lo;

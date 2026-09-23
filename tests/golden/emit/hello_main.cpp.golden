@@ -57,7 +57,7 @@ extern "C" void fn_00100068(rt::Ctx* ctx) {
     case 0x001004c0u: goto B_001004c0;
     case 0x001004dcu: goto B_001004dc;
     case 0x001004f0u: goto B_001004f0;
-    default: return;  // not a block start: leave pc for the dispatcher
+    default: RECOMP_BAD_ENTRY(ctx, 0x00100068u);  // not a block start: table bug, stop loudly
     }
 B_00100068:
     {

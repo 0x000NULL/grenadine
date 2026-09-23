@@ -133,6 +133,87 @@ TEST_CASE("dispatch: run with translate=false never calls translated code") {
     CHECK(trace.interp_entries[0] == 0x00100000);
 }
 
+namespace {
+// M1.13 livelock shape: fn_self hands the instruction at its own entry (which is a table entry)
+// over to the interpreter, exactly as translated ee/muldiv did at 0x11d5ec (a beqzl with a
+// `break` in its likely slot at a block start). Before the fix the dispatcher looked the pc up
+// again and re-entered fn_self forever; the guard below turns a regression into a failure
+// instead of a hang.
+constexpr u32 kSelf = 0x00100100u;
+int g_calls_self = 0;
+void fn_self(Ctx* ctx) {
+    if (++g_calls_self > 3) {  // regression guard: re-entered after its own hand-over
+        ctx->exit_code = 99;
+        ctx->exited = true;
+        return;
+    }
+    ctx->cycles += 2;
+    if (ctx->trace) ctx->trace->cycles_translated += 2;
+    ctx->handover = 1u;     // RECOMP_REQUEST_INTERP(ctx);
+    ctx->pc = kSelf;        // RECOMP_RETURN_TO(ctx, kSelf)
+}
+void fn_after(Ctx* ctx) {  // the next table entry: reached through the interpreter
+    ++g_calls_b;
+    ctx->exit_code = 7;
+    ctx->exited = true;
+}
+constexpr Entry kSelfEntries[] = {
+    {kSelf, fn_self},
+    {kSelf + 8, fn_after},
+};
+constexpr EntryTable kSelfTable{kSelfEntries, 2};
+}  // namespace
+
+TEST_CASE("dispatch: a hand-over at a pc that is also a table entry interprets it instead of re-entering (M1.13)") {
+    Fixture f;
+    g_calls_self = 0;
+    Trace trace;
+    f.ctx->trace = &trace;
+    f.ctx->pc = kSelf;
+    mem_write32(f.ctx, kSelf, 0x24020005u);      // addiu $v0, $zero, 5
+    mem_write32(f.ctx, kSelf + 4, 0x24030006u);  // addiu $v1, $zero, 6
+    const int rc = run(f.ctx, kSelfTable, true);
+    CHECK(rc == 7);
+    CHECK(g_calls_self == 1);  // entered once; the hand-over did not bounce back into it
+    CHECK(g_calls_b == 1);
+    CHECK(f.ctx->gpr[2].d[0] == 5);  // the interpreter ran the handed-over instruction...
+    CHECK(f.ctx->gpr[3].d[0] == 6);  // ...and the next one, up to the next table entry
+    CHECK(f.ctx->handover == 0u);    // consumed by the dispatcher
+    CHECK(f.ctx->cycles == 2 + 2);   // fn_self's 2 + two interpreted instructions
+    CHECK(trace.cycles_translated == 2);
+    // A hand-over is an interpreter entry, not an indirect miss.
+    REQUIRE(trace.interp_entries.size() == 1);
+    CHECK(trace.interp_entries[0] == kSelf);
+    CHECK(trace.indirect_misses.empty());
+}
+
+TEST_CASE("dispatch: a hand-over whose first instruction stops the guest ends the run there") {
+    Fixture f;
+    g_calls_self = 0;
+    f.ctx->pc = kSelf;
+    mem_write32(f.ctx, kSelf, 0x0000000Du);  // break: exit 251 (ps2/interp.h)
+    CHECK(run(f.ctx, kSelfTable, true) == 251);
+    CHECK(g_calls_self == 1);
+    CHECK(g_calls_b == 0);
+    CHECK(f.ctx->pc == kSelf + 4);
+}
+
+TEST_CASE("dispatch: gen_bad_entry (the entry switch's default) reports and stops with kExitBadEntry") {
+    Fixture f;
+    f.ctx->pc = 0x00100004;
+    gen_bad_entry(f.ctx, 0x00100000);
+    CHECK(f.ctx->exited);
+    CHECK(f.ctx->exit_code == kExitBadEntry);
+    CHECK(kExitBadEntry == 246);
+    CHECK(f.ctx->pc == 0x00100004);  // left where it was, for the report
+
+    // Through the dispatch loop: a translated function whose switch falls to default.
+    Fixture g;
+    const Entry bad[] = {{0x00100000, [](Ctx* ctx) { gen_bad_entry(ctx, 0x000FFFF0); }}};
+    g.ctx->pc = 0x00100000;
+    CHECK(run(g.ctx, EntryTable{bad, 1}, true) == kExitBadEntry);
+}
+
 TEST_CASE("dispatch: run without a trace works and returns immediately if already exited") {
     Fixture f;
     f.ctx->pc = 0x00100000;

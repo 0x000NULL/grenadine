@@ -26,11 +26,25 @@ struct EntryTable {
 /// Binary search. nullptr when `pc` has no translated entry.
 EntryFn lookup(const EntryTable& table, u32 pc);
 
-/// Runs until ctx->exited. With `translate` on, every iteration first tries the table; a miss
-/// is recorded (indirect miss + interpreter entry) and the interpreter runs until it reaches a
-/// table entry. With `translate` off, the interpreter runs until exit. Flushes SIO output on
-/// exit and copies ctx->cycles into ctx->trace->cycles_total. Returns ctx->exit_code.
+/// Runs until ctx->exited. With `translate` on, every iteration first honours a pending
+/// hand-over (ctx->handover, set by RECOMP_REQUEST_INTERP in translated code): the flag is cleared,
+/// the pc is recorded as an interpreter entry (not an indirect miss: nothing jumped there
+/// indirectly) and the interpreter executes at least one unit (interp_step) before it runs on
+/// until the next table entry, even when the hand-over pc is itself a table entry. Otherwise
+/// the table is tried; a miss is recorded (indirect miss + interpreter entry) and the
+/// interpreter runs until it reaches a table entry. With `translate` off, the interpreter runs
+/// until exit. Flushes SIO output on exit and copies ctx->cycles into ctx->trace->cycles_total.
+/// Returns ctx->exit_code.
 int run(Ctx* ctx, const EntryTable& table, bool translate);
+
+/// Exit code of a translated function entered at a pc that is none of its block starts (the
+/// `default:` of its entry switch). Only a dispatcher/table bug can get there; it is reported
+/// and stops the guest instead of returning with pc unchanged, which would spin forever.
+inline constexpr int kExitBadEntry = 246;
+
+/// Called by generated code (RECOMP_BAD_ENTRY): logs "recomp: translated function fn_<entry> entered at
+/// pc=..." to stderr and stops the guest with kExitBadEntry. `fn_entry` names the function.
+void gen_bad_entry(Ctx* ctx, u32 fn_entry);
 
 }  // namespace recomp::rt
 

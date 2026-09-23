@@ -23,8 +23,12 @@
 //     reference (ctx->fcr31; ctx->vi[17]/[16] for VU0 MAC/status). VF0 renders as ops::kVf0,
 //     writes to vf0/vi0 are dropped. VCALLMS/VCALLMSR and CTC2 to CMSAR1/FBRST hand over.
 //   * Hand-over = RECOMP_BLOCK_CYCLES for what this block executed natively, then
-//     RECOMP_RETURN_TO that pc. The interpreter runs from there until it reaches a table entry,
-//     and every block start is one.
+//     RECOMP_REQUEST_INTERP (sets Ctx::handover) and RECOMP_RETURN_TO that pc, so the
+//     dispatcher interprets at least that instruction before it looks up translated code again
+//     (the hand-over pc may itself be a block start of this function; M1.13, DECISIONS #15).
+//     The interpreter then runs until it reaches a table entry, and every block start is one.
+//   * The entry switch's `default:` (entered at a pc that is no block start: only a dispatch
+//     table bug gets there) is RECOMP_BAD_ENTRY, which reports and stops the guest (exit 246).
 #include "emit/emit.h"
 
 #include <algorithm>
@@ -199,7 +203,7 @@ public:
         for (const IrBlock& b : fn_.blocks) {
             out_ += fmt("    case 0x%08xu: goto B_%08x;\n", b.start, b.start);
         }
-        out_ += "    default: return;  // not a block start: leave pc for the dispatcher\n";
+        out_ += fmt("    default: RECOMP_BAD_ENTRY(ctx, 0x%08xu);  // not a block start: table bug, stop loudly\n", fn_.entry);
         out_ += "    }\n";
         for (const IrBlock& b : fn_.blocks) emit_block(b);
         out_ += "}\n";
@@ -279,6 +283,7 @@ private:
     void handover(u32 pc, u32 cyc, const char* why) {
         line(fmt("// hand over to the interpreter: %s", why));
         cycles(cyc);
+        line("RECOMP_REQUEST_INTERP(ctx);");
         line(fmt("RECOMP_RETURN_TO(ctx, 0x%08xu);", pc));
     }
 
@@ -858,7 +863,8 @@ private:
             std::string call;
             if (is_madd) {
                 call = std::string(is_signed ? "ops::madd32(" : "ops::maddu32(") +
-                       fmt("u32(ctx->hi.d[%d]), u32(ctx->lo.d[%d]), ", lane, lane) + r32(rs) + ", " + r32(rt) + ")";
+                       fmt("ops::madd_acc_word(ctx->hi, %d), ops::madd_acc_word(ctx->lo, %d), ", lane, lane) + r32(rs) +
+                       ", " + r32(rt) + ")";
             } else {
                 call = std::string(is_signed ? "ops::mult32(" : "ops::multu32(") + r32(rs) + ", " + r32(rt) + ")";
             }

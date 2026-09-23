@@ -14,9 +14,12 @@
 // History: 1 = placeholder before the runtime existed; 2 = first real layout (Ctx, EntryTable,
 // EmbeddedImage, mem helpers defined); 3 = VU0 macro-mode state appended to Ctx (vf, vacc, vi,
 // vu0_mem; M1.7). Existing offsets unchanged, but sizeof(Ctx) and the new fields are ABI.
+// 4 = Ctx::handover appended and the generated-code macros RECOMP_REQUEST_INTERP /
+// RECOMP_BAD_ENTRY (recomp/gen_support.h, rt::gen_bad_entry) added (M1.13, DECISIONS #15);
+// existing offsets unchanged.
 #pragma once
 
 namespace recomp::rt {
-inline constexpr unsigned kAbiVersion = 3;
+inline constexpr unsigned kAbiVersion = 4;
 unsigned abi_version();
 }  // namespace recomp::rt

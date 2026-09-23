@@ -25,9 +25,10 @@
 //
 // Control flow: a branch/jump and its delay slot execute as one unit (interp_step). The branch
 // reads its operands and writes its link register BEFORE the slot runs, as the pipeline does.
-// A not-taken branch-likely annuls the slot (pc += 8, no cycles for the slot). A control-flow
-// instruction inside a delay slot is architecturally undefined; it is executed as if it were
-// not control flow (its own target is ignored) and logged once.
+// A not-taken branch-likely annuls the slot (pc += 8, no cycles for the slot). A branch inside
+// a delay slot is undefined in the MIPS architecture but deterministic on the R5900; step()
+// implements the rule derived from real-hardware recordings (M1.14, comment above step()) and
+// logs the first occurrence. The lifter still refuses such functions (they run here).
 //
 // Cycles: ctx->cycles += cycles(op) for every instruction actually executed. ctx->trace is
 // never touched: interpreted cycles count only in cycles_total (dispatch derives it from
@@ -160,9 +161,10 @@ void set_muldiv_rd(Ctx* ctx, int lane, u8 rd, const ops::MulDiv& m) {
     set64(ctx, rd, m.lo);
 }
 
-/// The low words of the current HI/LO lane, the MADD accumulator inputs.
-u32 hi_lo32(const Ctx* ctx, int lane) { return ctx->hi.w[lane * 2]; }
-u32 lo_lo32(const Ctx* ctx, int lane) { return ctx->lo.w[lane * 2]; }
+/// The low words of the current HI/LO lane, the MADD accumulator inputs: ops::madd_acc_word,
+/// the same helper the emitter renders.
+u32 hi_lo32(const Ctx* ctx, int lane) { return ops::madd_acc_word(ctx->hi, lane); }
+u32 lo_lo32(const Ctx* ctx, int lane) { return ops::madd_acc_word(ctx->lo, lane); }
 
 // ------------------------------------------------------------------------------- COP0
 u32 cop0_read(Ctx* ctx, u8 reg) {
@@ -1343,41 +1345,105 @@ bool fetch(Ctx* ctx, u32 pc, u32* word) {
     return true;
 }
 
-/// One unit: a plain instruction, or a branch/jump together with its delay slot.
+/// Branch in a delay slot (M1.14). Two ways a taken branch S sitting in the delay slot of an
+/// earlier branch O continues, derived from real-hardware recordings (ps2autotests, the
+/// `.expected` files are the truth; the drivers are cpu/ee/branchdelay.cpp and
+/// cpu/ee_fpu/branchdelay.cpp). Each driver runs four always-taken branches back to back, each
+/// in the previous one's slot, then a nop; target N sets result = N:
+///
+///     P+0  O   = b?  target1          row  driver                     hardware result
+///     P+4  S1  = b?  target2          (1)  beq   $t0,$t0 x4           2  (ee/branchdelay)
+///     P+8  S2  = b?  target3          (2)  bc1t  x4 (C=1)             4  (ee_fpu/branchdelay)
+///     P+12 S3  = b?  target4          (3)  bc1tl x4 (C=1)             2  (ee_fpu/branchdelay)
+///     P+16 nop
+///
+/// * Chain (rows 1 and 3): S runs in O's slot and becomes the pending branch; the instruction
+///   O transfers to (target1) runs as S's delay slot, then control goes to S's target (target2).
+///   This is the classic two-register (pc, next pc) pipeline: every taken branch redirects the
+///   fetch after the NEXT instruction. result = 1 then 2 -> 2. S2/S3 never run.
+/// * Override (row 2, a non-likely BC1F/BC1T in the slot): S cancels O's pending transfer and
+///   behaves as an ordinary branch at its own pc: its slot is S.pc + 4. S1 overrides O, S2 (in
+///   S1's slot) overrides S1, S3 overrides S2, the nop is S3's slot -> target4 -> result 4.
+///
+/// Row 2 vs row 3 shows the kind of the slot branch decides (BC1T vs BC1TL, same outer kind),
+/// so the class is keyed on the slot instruction: non-likely BC1F/BC1T override, every other
+/// branch or jump chains. Not covered by any recording, hence assumptions (DECISIONS #15):
+/// mixed pairs (e.g. a bc1t in a beq's slot) follow the slot instruction's class; a slot branch
+/// that is NOT taken has no effect of its own (the outer transfer stands; a not-taken likely
+/// annuls its own slot, i.e. skips the instruction the outer transfer lands on); BC0x/BC2x
+/// chain; links are written as usual (S.pc + 8).
+bool slot_branch_overrides(const Decoded& s) {
+    return s.op == Op::BC1F || s.op == Op::BC1T;
+}
+
+/// A chain of branches each in the previous one's slot that never reaches a plain instruction
+/// is a guest that loops inside one unit; it is stopped after this many links.
+constexpr int kMaxSlotChain = 4096;
+
+/// One unit: a plain instruction, or a branch/jump together with its delay slot (and, when the
+/// slot holds another taken branch, that branch's slot too, and so on: see above).
 void step(Ctx* ctx) {
-    const u32 pc = ctx->pc;
+    const u32 pc0 = ctx->pc;
     u32 word;
-    if (!fetch(ctx, pc, &word)) return;
+    if (!fetch(ctx, pc0, &word)) return;
     const Decoded d = recomp::r5900::decode(word);
     ctx->cycles += d.cycles;
-    const Exec e = exec(ctx, d, pc);
+    const Exec e = exec(ctx, d, pc0);
 
     if (!d.has_delay_slot) {
-        ctx->pc = e.flow == Flow::Taken ? e.target : pc + 4u;
+        ctx->pc = e.flow == Flow::Taken ? e.target : pc0 + 4u;
+        return;
+    }
+    if (ctx->exited) {  // a branch that stops the guest (BC0x): pc names the branch, never its slot
+        ctx->pc = pc0;
         return;
     }
     if (e.flow == Flow::Annul) {  // branch-likely not taken: the slot never executes
-        ctx->pc = pc + 8u;
-        return;
-    }
-    if (ctx->exited) {  // BCz stubs stop before their slot runs
-        ctx->pc = pc + 4u;
+        ctx->pc = pc0 + 8u;
         return;
     }
 
-    // Delay slot. Its own control-flow effect (undefined on hardware) is ignored.
-    const u32 slot_pc = pc + 4u;
-    u32 slot_word;
-    if (!fetch(ctx, slot_pc, &slot_word)) return;
-    const Decoded s = recomp::r5900::decode(slot_word);
-    if (s.has_delay_slot && !g_logged_branch_in_slot) {
-        g_logged_branch_in_slot = true;
-        std::fprintf(stderr, "interp: control flow in a delay slot at pc=0x%08x (undefined)\n",
-                     slot_pc);
+    // Pipeline state: `slot` runs next, then control goes to `after`.
+    u32 slot = pc0 + 4u;
+    u32 after = e.flow == Flow::Taken ? e.target : pc0 + 8u;
+    for (int links = 0;; ++links) {
+        if (links == kMaxSlotChain) {
+            std::fprintf(stderr, "interp: %d chained branches in delay slots from pc=0x%08x, stopping\n",
+                         kMaxSlotChain, pc0);
+            ctx->pc = slot;
+            stop(ctx, kExitUnimplemented);
+            return;
+        }
+        u32 slot_word;
+        if (!fetch(ctx, slot, &slot_word)) return;
+        const Decoded s = recomp::r5900::decode(slot_word);
+        ctx->cycles += s.cycles;
+        const Exec se = exec(ctx, s, slot);
+        if (!s.has_delay_slot || ctx->exited) {
+            // A plain slot (the usual case). SYSCALL/ERET redirections in a slot are ignored.
+            ctx->pc = after;
+            return;
+        }
+        if (!g_logged_branch_in_slot) {
+            g_logged_branch_in_slot = true;
+            std::fprintf(stderr, "interp: branch %s in a delay slot at pc=0x%08x (hardware rule, see step())\n",
+                         recomp::r5900::mnemonic(s.op), slot);
+        }
+        if (se.flow == Flow::Next) {  // not taken: no effect of its own
+            ctx->pc = after;
+            return;
+        }
+        if (se.flow == Flow::Annul) {  // likely, not taken: annuls its own slot (= `after`)
+            ctx->pc = after + 4u;
+            return;
+        }
+        if (slot_branch_overrides(s)) {
+            slot = slot + 4u;  // own slot; the outer transfer is cancelled
+        } else {
+            slot = after;  // chain: the outer target runs as this branch's slot
+        }
+        after = se.target;
     }
-    ctx->cycles += s.cycles;
-    (void)exec(ctx, s, slot_pc);
-    ctx->pc = e.flow == Flow::Taken ? e.target : pc + 8u;
 }
 
 }  // namespace

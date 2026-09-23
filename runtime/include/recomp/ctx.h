@@ -66,6 +66,13 @@ struct alignas(16) Ctx {
     u32 vi[32];
     /// VU0 data memory (4 KB). VILWR/VISWR/VLQI/VSQI/VLQD/VSQD address it in 16-byte units.
     u8 vu0_mem[4096];
+    /// Hand-over request (M1.13; ABI 4). Translated code sets it to 1 together with ctx->pc
+    /// (RECOMP_REQUEST_INTERP, recomp/gen_support.h) when it gives the instruction at pc to the
+    /// interpreter. The dispatch loop clears it and interprets at least that one instruction
+    /// before it looks up translated code again, so a hand-over pc that is also a table entry
+    /// (a block start of the same function) cannot bounce back into the code that handed it
+    /// over. 0 at every other time; only the dispatch loop reads it.
+    u32 handover;
 };
 
 // Offsets generated code may depend on. Changing any of these means bumping kAbiVersion.

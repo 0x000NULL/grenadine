@@ -27,9 +27,24 @@ inline void gen_block_cycles(Ctx* ctx, u64 n) {
 /// Cycle accounting at a block boundary (or wherever a block hands over early).
 #define RECOMP_BLOCK_CYCLES(ctx, n) ::recomp::rt::gen_block_cycles((ctx), (n))
 
-/// Leave translated code: the dispatcher continues at guest address `next`.
+/// Leave translated code: the dispatcher continues at guest address `next` (looked up in the
+/// entry table first; the interpreter runs it only if it has no translated entry).
 #define RECOMP_RETURN_TO(ctx, next) \
     do {                            \
         (ctx)->pc = (next);         \
         return;                     \
+    } while (0)
+
+/// A hand-over is `RECOMP_REQUEST_INTERP(ctx);` immediately followed by
+/// `RECOMP_RETURN_TO(ctx, pc);`: the instruction at pc goes to the interpreter, and the
+/// dispatcher interprets at least that instruction (unit) before it looks up translated code
+/// again, even when pc is itself a table entry (Ctx::handover; M1.13, DECISIONS #15).
+#define RECOMP_REQUEST_INTERP(ctx) ((ctx)->handover = 1u)
+
+/// The `default:` of a function's entry switch: entered at a pc that is none of its block
+/// starts. Reports and stops the guest (exit rt::kExitBadEntry) instead of spinning.
+#define RECOMP_BAD_ENTRY(ctx, fn_entry)                  \
+    do {                                                 \
+        ::recomp::rt::gen_bad_entry((ctx), (fn_entry));  \
+        return;                                          \
     } while (0)

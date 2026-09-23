@@ -113,6 +113,38 @@ size_t count_of(const std::string& text, const std::string& needle) {
     return n;
 }
 
+/// True when `text` hands `pc` over to the interpreter: a `RECOMP_RETURN_TO(ctx, <pc>u);` line
+/// directly preceded by `RECOMP_REQUEST_INTERP(ctx);` (Ctx::handover, M1.13).
+bool hands_over_at(const std::string& text, u32 pc) {
+    char ret[64];
+    std::snprintf(ret, sizeof ret, "RECOMP_RETURN_TO(ctx, 0x%08xu);", pc);
+    for (size_t pos = text.find(ret); pos != std::string::npos; pos = text.find(ret, pos + 1)) {
+        const size_t line_start = text.rfind('\n', pos);
+        if (line_start == std::string::npos || line_start == 0) continue;
+        const size_t prev_start = text.rfind('\n', line_start - 1);
+        const std::string prev = text.substr(prev_start + 1, line_start - prev_start - 1);
+        if (prev.find_first_not_of(' ') != std::string::npos &&
+            prev.substr(prev.find_first_not_of(' ')) == "RECOMP_REQUEST_INTERP(ctx);") {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// True when some `RECOMP_RETURN_TO(ctx, <pc>u);` is NOT a hand-over (a plain transfer).
+bool plain_return_to(const std::string& text, u32 pc) {
+    char ret[64];
+    std::snprintf(ret, sizeof ret, "RECOMP_RETURN_TO(ctx, 0x%08xu);", pc);
+    const std::string req = "RECOMP_REQUEST_INTERP(ctx);";
+    for (size_t pos = text.find(ret); pos != std::string::npos; pos = text.find(ret, pos + 1)) {
+        const size_t line_start = text.rfind('\n', pos);
+        const size_t prev_start = line_start == std::string::npos || line_start == 0 ? std::string::npos : text.rfind('\n', line_start - 1);
+        const std::string prev = prev_start == std::string::npos ? std::string() : text.substr(prev_start + 1, line_start - prev_start - 1);
+        if (prev.find(req) == std::string::npos) return true;
+    }
+    return false;
+}
+
 // The synthetic function: every Term kind, at 0x00300000 so it never collides with hello.
 constexpr u32 kSynthBase = 0x00300000u;
 const std::vector<u32> kEveryTerm = {
@@ -308,10 +340,13 @@ TEST_CASE("emit: a synthetic function with every Term kind renders each transfer
     CHECK(text.find("rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]));") != std::string::npos);
     CHECK(text.find("if (ctx->exited) {") != std::string::npos);
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300024u);") != std::string::npos);
-    // Syscall: hand over at the syscall's own pc.
+    // Syscall: hand over at the syscall's own pc (with Ctx::handover set, M1.13).
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300020u);") != std::string::npos);
+    CHECK(hands_over_at(text, 0x00300020u));
+    CHECK_FALSE(plain_return_to(text, 0x00300020u));
     // Trap: conditional hand-over at the trap pc, then fall through.
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300024u);") != std::string::npos);
+    CHECK(hands_over_at(text, 0x00300024u));
     // Call: link then return to the dispatcher with the callee's address.
     CHECK(text.find("ctx->gpr[31].d[0] = 0x00300030ull;") != std::string::npos);
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300040u);") != std::string::npos);
@@ -322,14 +357,47 @@ TEST_CASE("emit: a synthetic function with every Term kind renders each transfer
     // Unimplemented (VCALLMS) and Invalid: hand over at those pcs.
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300038u);") != std::string::npos);
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x0030003cu);") != std::string::npos);
+    CHECK(hands_over_at(text, 0x00300038u));
+    CHECK(hands_over_at(text, 0x0030003cu));
     // JumpIndirect / Return read rs into a local.
     CHECK(text.find("const u32 target = u32(ctx->gpr[31].d[0]);") != std::string::npos);
     // The write to $zero in the jr slot is dropped; no store to gpr[0] anywhere.
     CHECK(text.find("// write to $zero dropped") != std::string::npos);
     CHECK(text.find("ctx->gpr[0].d[0] =") == std::string::npos);
-    // One label + one switch case per block.
+    // One label + one switch case per block; any other entry pc reports and stops (M1.13).
     CHECK(count_of(text, "case 0x") == fn.blocks.size());
     CHECK(count_of(text, "\nB_") == fn.blocks.size());
+    CHECK(text.find("    default: RECOMP_BAD_ENTRY(ctx, 0x00300000u);") != std::string::npos);
+    CHECK(text.find("default: return;") == std::string::npos);
+}
+
+TEST_CASE("emit: a hand-over at a pc that is also a block start of the same function (M1.13 livelock shape)") {
+    // Translated ee/muldiv hung at 0x11d5ec: a `beqzl` whose likely slot is `break` sits at a
+    // block start (it is a branch target), so the emitter hands the pair to the interpreter at
+    // that pc. With a plain RECOMP_RETURN_TO the dispatcher found the pc in the table, re-entered
+    // this function, which handed over again, forever. The hand-over must set Ctx::handover.
+    constexpr u32 kBreakWord = 0x0000000Du;
+    const std::vector<u32> words = {
+        addiu(kV0, kZero, 1),     // 0x300000
+        beq(kA0, kZero, 1),       // 0x300004 -> 0x30000c
+        kNop,                     // 0x300008 (slot)
+        beql(kA1, kZero, 1),      // 0x30000c block start (branch target): beqzl $a1 -> 0x300014
+        kBreakWord,               // 0x300010 likely slot: break (never translated)
+        jr(kRa),                  // 0x300014
+        kNop,                     // 0x300018
+    };
+    const IrFunction fn = lift_words(kSynthBase, words, "livelock_shape");
+    REQUIRE_MESSAGE(fn.liftable, fn.reason);
+    bool start_at_beql = false;
+    for (const IrBlock& b : fn.blocks) start_at_beql = start_at_beql || b.start == 0x0030000cu;
+    REQUIRE(start_at_beql);  // the hand-over pc is a dispatch-table entry of this very function
+    const std::string text = recomp::emit::emit_function_text(fn);
+    REQUIRE(!text.empty());
+    CHECK(text.find("case 0x0030000cu: goto B_0030000c;") != std::string::npos);
+    CHECK(hands_over_at(text, 0x0030000cu));
+    CHECK_FALSE(plain_return_to(text, 0x0030000cu));  // every exit at that pc is a hand-over
+    // The runtime side of the same scenario (translated function called again and again) is
+    // dispatch_test.cpp "a hand-over at a pc that is also a table entry".
 }
 
 TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB/BCz and bad slots hand over") {
@@ -341,18 +409,22 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB/BCz
     REQUIRE(!text.empty());
     char buf[96];
 
-    // Mid-block hand-overs at exactly the untranslated instruction's pc.
+    // Mid-block hand-overs at exactly the untranslated instruction's pc (Ctx::handover set).
     std::snprintf(buf, sizeof buf, "RECOMP_RETURN_TO(ctx, 0x%08xu);", e.pc_mfc0_bad);
     CHECK(text.find(buf) != std::string::npos);
+    CHECK(hands_over_at(text, e.pc_mfc0_bad));
     CHECK(text.find("COP0 register not modelled") != std::string::npos);
     std::snprintf(buf, sizeof buf, "RECOMP_RETURN_TO(ctx, 0x%08xu);", e.pc_tlbwi);
     CHECK(text.find(buf) != std::string::npos);
+    CHECK(hands_over_at(text, e.pc_tlbwi));
     // BCz: hand over at the branch, no condition local.
     std::snprintf(buf, sizeof buf, "RECOMP_RETURN_TO(ctx, 0x%08xu);", e.pc_bc0f);
     CHECK(text.find(buf) != std::string::npos);
+    CHECK(hands_over_at(text, e.pc_bc0f));
     // jr with an untranslated slot: hand over at the jr, before the target read.
     std::snprintf(buf, sizeof buf, "RECOMP_RETURN_TO(ctx, 0x%08xu);", e.pc_jr_bad_slot);
     CHECK(text.find(buf) != std::string::npos);
+    CHECK(hands_over_at(text, e.pc_jr_bad_slot));
     CHECK(text.find("delay slot holds an untranslated instruction") != std::string::npos);
     CHECK(text.find("ctx->cop0_status = u32(ctx->gpr[2].d[0]);") != std::string::npos);
     CHECK(text.find("ctx->cop0_epc = u32(ctx->gpr[2].d[0]);") != std::string::npos);
@@ -363,7 +435,10 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB/BCz
     CHECK(text.find("ctx->gpr[4].d[0] == ctx->gpr[4].d[0]") == std::string::npos);
     // Representative shapes.
     CHECK(text.find("ops::div32(u32(ctx->gpr[4].d[0]), u32(ctx->gpr[5].d[0]))") != std::string::npos);
-    CHECK(text.find("ops::madd32(u32(ctx->hi.d[1]), u32(ctx->lo.d[1]), ") != std::string::npos);
+    // MADD accumulator reads: the same ops::madd_acc_word lane helper the interpreter uses (M1.11).
+    CHECK(text.find("ops::madd32(ops::madd_acc_word(ctx->hi, 1), ops::madd_acc_word(ctx->lo, 1), ") != std::string::npos);
+    CHECK(text.find("ops::madd32(ops::madd_acc_word(ctx->hi, 0), ops::madd_acc_word(ctx->lo, 0), ") != std::string::npos);
+    CHECK(text.find("ops::maddu32(ops::madd_acc_word(ctx->hi, 1), ops::madd_acc_word(ctx->lo, 1), ") != std::string::npos);
     CHECK(text.find("ctx->lo.d[1] = m.lo;") != std::string::npos);
     CHECK(text.find("ops::sext32(ops::lwl_merge(word, ea & 3u, u32(ctx->gpr[2].d[0])))") != std::string::npos);
     CHECK(text.find("ops::sdr_merge(ctx->gpr[2].d[0], ea & 7u, mem)") != std::string::npos);
@@ -398,7 +473,7 @@ TEST_CASE("emit: a function that is not liftable is skipped, not an error") {
     CHECK(table.find("g_recomp_entries = {nullptr, 0u};") != std::string::npos);
     const std::string manifest = read_file(dir / "gen" / "manifest.json");
     CHECK(manifest.find("\"skipped\": [\n    {\"name\": \"bad\"") != std::string::npos);
-    CHECK(manifest.find("\"abi_version\": 3") != std::string::npos);  // ABI 3: VU0 state in Ctx (M1.7)
+    CHECK(manifest.find("\"abi_version\": 4") != std::string::npos);  // ABI 4: Ctx::handover (M1.13)
     fs::remove_all(dir);
 }
 

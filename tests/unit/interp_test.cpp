@@ -926,6 +926,124 @@ TEST_CASE("interp: a store to the debug exit port in a delay slot stops the gues
     CHECK(c.ctx->cycles == 2);
 }
 
+// ================================================================= branch in a delay slot
+// Hardware rows (ps2autotests cpu/ee/branchdelay and cpu/ee_fpu/branchdelay, real-hardware
+// .expected; rule in interp.cpp above step()). The program mirrors the drivers: a prefix that
+// makes every branch taken, four branches each in the previous one's slot, a nop, then four
+// targets. Target N is `li $2, N` (the driver's result), `ori $10, $10, 1 << N` (which targets
+// ran past their first instruction), `j skip`, nop.
+namespace {
+namespace c1 = ps2::ee::opc::cop1;
+constexpr u32 kCeqS00 = mk_rtype(opc::COP1, c1::S, 0, 0, 0, c1::s::C_EQ);  // c.eq.s $f0, $f0
+static_assert(kCeqS00 == 0x46000032u);
+constexpr u32 BC1(u32 cond, s32 off) { return mk_itype(opc::COP1, c1::BC1, cond, off); }
+static_assert(BC1(c1::BC1TL, 1) == 0x45030001u);
+
+constexpr u32 kT1 = kBase + 24, kT2 = kBase + 40, kT3 = kBase + 56, kT4 = kBase + 72, kSkip = kBase + 88;
+
+/// `br(off)` encodes one branch with a word offset from its delay slot.
+template <class Br>
+void load_delay_branch_program(Cpu& c, u32 prefix, Br br) {
+    c.set(2, 0xFFFFFFFFFFFFFFFFull);  // result = -1, as in the drivers
+    c.load({
+        prefix,     // +0
+        br(4),      // +4  O  -> t1 (+24)
+        br(7),      // +8  S1 -> t2 (+40)
+        br(10),     // +12 S2 -> t3 (+56)
+        br(13),     // +16 S3 -> t4 (+72)
+        kNop,       // +20
+    });
+    const u32 targets[] = {kT1, kT2, kT3, kT4};
+    for (u32 n = 1; n <= 4; ++n) {
+        c.load({LI(2, s32(n)), I(opc::ORI, 10, 10, s32(1u << n)), J(kSkip), kNop}, targets[n - 1]);
+    }
+    c.load({kBreak}, kSkip);
+}
+}  // namespace
+
+TEST_CASE("interp: branch in a delay slot, hardware row 1 (beq x4): chain, result 2") {
+    Cpu c;
+    load_delay_branch_program(c, LI(8, 0), [](s32 off) { return B(opc::BEQ, 8, 8, off); });
+    const u64 steps = c.run();
+    CHECK(c.r(2) == 2);        // beq: delay branch: 00000002
+    CHECK(c.r(10) == 0x4u);    // only target2 ran past its first instruction
+    // li; {O, S1, t1's li as S1's slot}; t2's li; ori; {j, nop}; break
+    CHECK(steps == 6);
+    CHECK(c.ctx->cycles == 9);
+    check_ended_at(c, kSkip);
+}
+
+TEST_CASE("interp: branch in a delay slot, hardware row 2 (bc1t x4): each slot branch overrides, result 4") {
+    Cpu c;
+    load_delay_branch_program(c, kCeqS00, [](s32 off) { return BC1(c1::BC1T, off); });
+    const u64 steps = c.run();
+    CHECK(c.r(2) == 4);        // bc1t: delay branch: 00000004
+    CHECK(c.r(10) == 0x10u);   // straight to target4
+    // c.eq.s; {O, S1, S2, S3, nop}; li; ori; {j, nop}; break
+    CHECK(steps == 6);
+    CHECK(c.ctx->cycles == 11);
+    check_ended_at(c, kSkip);
+}
+
+TEST_CASE("interp: branch in a delay slot, hardware row 3 (bc1tl x4): chain, result 2") {
+    Cpu c;
+    load_delay_branch_program(c, kCeqS00, [](s32 off) { return BC1(c1::BC1TL, off); });
+    const u64 steps = c.run();
+    CHECK(c.r(2) == 2);        // bc1tl: delay branch: 00000002
+    CHECK(c.r(10) == 0x4u);
+    CHECK(steps == 6);
+    CHECK(c.ctx->cycles == 9);
+    check_ended_at(c, kSkip);
+}
+
+TEST_CASE("interp: branch in a delay slot, unrecorded cases follow the documented assumptions") {
+    SUBCASE("a not-taken slot branch has no effect: the outer transfer stands") {
+        Cpu c;
+        load_delay_branch_program(c, LI(8, 0), [](s32 off) { return B(opc::BEQ, 8, 8, off); });
+        c.load({B(opc::BNE, 8, 8, 7)}, kBase + 8);  // S1: bne $t0,$t0 (never taken)
+        c.run();
+        CHECK(c.r(2) == 1);
+        CHECK(c.r(10) == 0x2u);
+        check_ended_at(c, kSkip);
+    }
+    SUBCASE("a not-taken likely slot branch annuls its own slot: the outer target's first instruction") {
+        Cpu c;
+        load_delay_branch_program(c, LI(8, 0), [](s32 off) { return B(opc::BEQ, 8, 8, off); });
+        c.load({B(opc::BNEL, 8, 8, 7)}, kBase + 8);  // S1: bnel $t0,$t0 (never taken)
+        c.run();
+        CHECK(c.r(2) == 0xFFFFFFFFFFFFFFFFull);  // t1's li annulled
+        CHECK(c.r(10) == 0x2u);                  // t1 continues at its second instruction
+        check_ended_at(c, kSkip);
+    }
+    SUBCASE("jal in a delay slot links to its own pc + 8") {
+        Cpu c;
+        c.load({
+            B(opc::BEQ, 0, 0, 3),   // +0  -> +16
+            JAL(kBase + 0x20),      // +4  slot: jal +0x20, $31 = +12; its slot is +16 (chain)
+            kBreak,                 // +8
+            kBreak,                 // +12
+            LI(3, 3),               // +16 runs as the jal's slot
+            kBreak,                 // +20 skipped
+        });
+        c.load({kBreak}, kBase + 0x20);
+        c.run();
+        CHECK(c.r(31) == kBase + 12);
+        CHECK(c.r(3) == 3);
+        check_ended_at(c, kBase + 0x20);
+    }
+    SUBCASE("a chain that never reaches a plain instruction is stopped, not spun on forever") {
+        Cpu c;
+        c.load({
+            B(opc::BEQ, 0, 0, -1),  // +0 -> +0
+            B(opc::BEQ, 0, 0, -2),  // +4 -> +0, in +0's slot; +0 then runs as its slot, ...
+        });
+        const u64 steps = c.run(10);
+        CHECK(steps == 1);
+        CHECK(c.ctx->exited);
+        CHECK(c.ctx->exit_code == 253);
+    }
+}
+
 // ============================================================================ exits / traps
 
 TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") {
@@ -939,6 +1057,7 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
         u32 word;
         int code;
         bool stops;
+        u32 stop_pc = kBase + 4;  // pc after a stop: past the instruction, unless it is a branch
     };
     const Case cases[] = {
         {"syscall", mk_rtype(opc::SPECIAL, 0, 0, 0, 0, sp::SYSCALL), 250, true},
@@ -967,7 +1086,9 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
         {"plzcw (MMI) executes", MMI(mm::PLZCW, 3, 1, 0), 251, false},
         {"pmfhl.lw (MMI) executes", MMI(mm::PMFHL, 3, 0, 0, mm::pmfhl::LW), 251, false},
         {"psllh (MMI) executes", MMI(mm::PSLLH, 3, 0, 1, 4), 251, false},
-        {"bc0f (COP0 branch)", mk_itype(opc::COP0, c0::BC0, c0::BC0F, 1), 253, true},
+        // A stopping branch leaves pc at the branch, never in its delay slot (M1.11).
+        {"bc0f (COP0 branch)", mk_itype(opc::COP0, c0::BC0, c0::BC0F, 1), 253, true, kBase},
+        {"bc0tl (COP0 branch-likely)", mk_itype(opc::COP0, c0::BC0, c0::BC0TL, 1), 253, true, kBase},
         {"vcallmsr (VU0 micro start, M5)", mk_rtype(opc::COP2, c2::SPECIAL_MIN, 0, 27, 0, c2::s1::VCALLMSR), 253, true},
         {"invalid (COP3 opcode 0x13)", 0x4C000000u, 255, true},
         {"invalid (dmult, SPECIAL 0x1C)", R(0x1C, 0, 1, 2), 255, true},
@@ -986,7 +1107,7 @@ TEST_CASE("interp: syscall/break/trap/unimplemented/invalid exit codes and pc") 
         CHECK(c.ctx->exit_code == k.code);
         if (k.stops) {
             CHECK(steps == 1);
-            CHECK(c.ctx->pc == kBase + 4);
+            CHECK(c.ctx->pc == k.stop_pc);
         } else {
             CHECK(steps == 2);  // the instruction did not trap; the terminating BREAK stopped us
             CHECK(c.ctx->pc == kBase + 8);
