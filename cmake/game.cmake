@@ -21,10 +21,19 @@ set(RECOMP_DISC OFF CACHE BOOL "" FORCE)
 include(${RECOMP_ROOT}/cmake/strict.cmake)
 add_subdirectory(${RECOMP_ROOT}/platforms/ps2 ${CMAKE_BINARY_DIR}/recomp_ps2)
 add_subdirectory(${RECOMP_ROOT}/runtime ${CMAKE_BINARY_DIR}/recomp_runtime)
+# Both libraries publish `${CMAKE_SOURCE_DIR}/src` and `${CMAKE_SOURCE_DIR}/runtime/include`,
+# which is the recomp checkout in the host build but out/<title>/ here; re-anchor them on
+# RECOMP_ROOT so common/types.h and recomp/*.h resolve in the generated project.
+target_include_directories(recomp_ps2 PUBLIC ${RECOMP_ROOT}/src ${RECOMP_ROOT}/runtime/include)
+target_include_directories(recomp_runtime PUBLIC ${RECOMP_ROOT}/src)
 
 function(recomp_game name)
   cmake_parse_arguments(RG "" "" "SOURCES" ${ARGN})
-  add_executable(${name} ${RG_SOURCES} ${RECOMP_ROOT}/runtime/src/main_stub.cpp)
+  # The fallback interpreter (platforms/ps2) shares the R5900 decoder with the lifter; in the host
+  # tool it comes from recomp_core, which a game never links, so the decoder TU is compiled here.
+  add_executable(${name} ${RG_SOURCES}
+    ${RECOMP_ROOT}/runtime/src/main_stub.cpp
+    ${RECOMP_ROOT}/src/lift/r5900/decode.cpp)
   target_include_directories(${name} PRIVATE
     ${RECOMP_ROOT}/runtime/include
     ${RECOMP_ROOT}/platforms/ps2/include

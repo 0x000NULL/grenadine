@@ -12,3 +12,4 @@ runs/
 !tests/**/*.bin
 .cache/
 compile_commands.json
+.verify/

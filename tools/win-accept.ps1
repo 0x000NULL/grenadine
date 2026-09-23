@@ -6,7 +6,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [Parameter(Mandatory = $true)][string]$Expected,
-    [string[]]$Args = @('--headless'),
+    [string[]]$GameArgs = @('--headless'),
     [string]$OutDir = 'runs\win'
 )
 $ErrorActionPreference = 'Stop'
@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
 $name = [System.IO.Path]::GetFileNameWithoutExtension($Exe)
 $out = Join-Path $OutDir "$name.out"
 $err = Join-Path $OutDir "$name.err"
-$p = Start-Process -FilePath (Resolve-Path $Exe) -ArgumentList $Args -NoNewWindow -Wait -PassThru `
+$p = Start-Process -FilePath (Resolve-Path $Exe) -ArgumentList $GameArgs -NoNewWindow -Wait -PassThru `
         -RedirectStandardOutput $out -RedirectStandardError $err
 "exit=$($p.ExitCode)"
 & fc.exe /b $out $Expected | Out-String | ForEach-Object { $_.Trim() }

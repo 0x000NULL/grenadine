@@ -1,0 +1,1164 @@
+// Stage 4: emit. See emit.h for the outputs and the generated-code contract.
+//
+// Per-instruction rules (mirroring platforms/ps2/src/interp.cpp case by case; the arithmetic is
+// the shared ps2::ops helpers, so only *which* helper is called and *where* the result goes is
+// decided here):
+//   * 32-bit ALU results: ops::add32/sub32/lui/sll32/... (sign-extended) into gpr[n].d[0];
+//     64-bit results (logic, SLT family, DADD family, DSLL family, MFHI/MFLO, links) directly.
+//   * gpr[0]: reads render as the literal 0, writes are dropped; a load into $zero still performs
+//     the memory read (MMIO side effects), like the interpreter.
+//   * MULT family: LO/HI of the lane, then the LO copy into rd. DIV family: LO/HI only.
+//   * Loads/stores: effective address = low 32 bits of base + sign-extended offset; the
+//     unaligned family reads the aligned word/doubleword and merges with ops::*_merge.
+//   * Every store is followed by `if (ctx->exited)` -> account cycles, set pc to what the
+//     interpreter would have left there and return. (The debug exit port is a store; hello's
+//     crt0 spins forever after it, so the check is what ends the process.)
+//   * COP0: MFC0/MTC0 of Count/Status/Cause/EPC (9/12/13/14) are direct field accesses,
+//     EI/DI flip Status.EIE. Any other COP0 register and the TLB ops hand over to the
+//     interpreter (which logs them once), as do BCz branches (no CPCOND/FPU/VU state at M0).
+//   * Hand-over = RECOMP_BLOCK_CYCLES for what this block executed natively, then
+//     RECOMP_RETURN_TO that pc. The interpreter runs from there until it reaches a table entry,
+//     and every block start is one.
+#include "emit/emit.h"
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "lift/r5900/decode.h"
+#include "ps2/r5900_ops.h"
+#include "recomp/abi.h"
+
+namespace recomp::emit {
+namespace {
+
+using ir::IrBlock;
+using ir::IrFunction;
+using ir::IrInst;
+using ir::Term;
+using r5900::Decoded;
+using r5900::Form;
+using r5900::Group;
+using r5900::Op;
+
+// printf into a std::string (no iostreams, no exceptions).
+std::string fmt(const char* f, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, f);
+    const int n = std::vsnprintf(buf, sizeof buf, f, ap);
+    va_end(ap);
+    if (n < 0) return {};
+    const std::size_t len = static_cast<std::size_t>(n) < sizeof buf ? static_cast<std::size_t>(n) : sizeof buf - 1;
+    return std::string(buf, len);
+}
+
+std::string hex32(u32 v) { return fmt("0x%08x", v); }
+
+// ------------------------------------------------------------------- operand rendering (C++)
+
+/// Low 64 bits of a GPR as an rvalue.
+std::string r64(u8 n) { return n == 0 ? std::string("0ull") : fmt("ctx->gpr[%u].d[0]", unsigned(n)); }
+/// Low 32 bits of a GPR.
+std::string r32(u8 n) { return n == 0 ? std::string("0u") : fmt("u32(ctx->gpr[%u].d[0])", unsigned(n)); }
+/// Low 64 bits of a GPR as a signed value.
+std::string rs64(u8 n) { return "s64(" + r64(n) + ")"; }
+
+/// Sign-extended 16-bit immediate as a u32 / u64 literal.
+std::string imm_u32(s32 imm) { return imm < 0 ? fmt("u32(%d)", int(imm)) : fmt("%du", int(imm)); }
+std::string imm_u64(s32 imm) { return imm < 0 ? fmt("u64(%d)", int(imm)) : fmt("%dull", int(imm)); }
+/// Zero-extended 16-bit immediate (ANDI/ORI/XORI: the decoder already zero-extends).
+std::string uimm_u64(s32 imm) { return fmt("0x%xull", unsigned(imm) & 0xFFFFu); }
+
+// ------------------------------------------------------------- operand rendering (comments)
+
+const char* const kGprNames[32] = {"zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2",
+                                   "t3",   "t4", "t5", "t6", "t7", "s0", "s1", "s2", "s3", "s4", "s5",
+                                   "s6",   "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra"};
+
+std::string gpr(u8 n) { return fmt("$%s", kGprNames[n & 31]); }
+
+/// Assembler-style operands for the comment line. Only the integer forms the emitter translates
+/// are spelled out; coprocessor forms (which always hand over) show the raw fields.
+std::string operands(u32 pc, const Decoded& d) {
+    switch (d.form) {
+    case Form::None:
+        return {};
+    case Form::RdRsRt:
+        return gpr(d.rd) + ", " + gpr(d.rs) + ", " + gpr(d.rt);
+    case Form::RdRtRs:
+        return gpr(d.rd) + ", " + gpr(d.rt) + ", " + gpr(d.rs);
+    case Form::RdRtSa:
+        return gpr(d.rd) + ", " + gpr(d.rt) + fmt(", %u", unsigned(d.sa));
+    case Form::RdRs:
+        return gpr(d.rd) + ", " + gpr(d.rs);
+    case Form::RdRt:
+        return gpr(d.rd) + ", " + gpr(d.rt);
+    case Form::Rd:
+        return gpr(d.rd);
+    case Form::Rs:
+        return gpr(d.rs);
+    case Form::RsRt:
+        return gpr(d.rs) + ", " + gpr(d.rt);
+    case Form::RtRsImm:
+        return gpr(d.rt) + ", " + gpr(d.rs) + fmt(", %d", int(d.imm));
+    case Form::RtRsUImm:
+        return gpr(d.rt) + ", " + gpr(d.rs) + fmt(", 0x%x", unsigned(d.imm) & 0xFFFFu);
+    case Form::RtImm:
+        return gpr(d.rt) + fmt(", 0x%x", unsigned(d.imm) & 0xFFFFu);
+    case Form::RsRtOff:
+        return gpr(d.rs) + ", " + gpr(d.rt) + ", " + hex32(r5900::branch_target(pc, d));
+    case Form::RsOff:
+        return gpr(d.rs) + ", " + hex32(r5900::branch_target(pc, d));
+    case Form::Off:
+    case Form::Target26:
+        return hex32(r5900::branch_target(pc, d));
+    case Form::RtBaseOff:
+        return gpr(d.rt) + fmt(", %d(", int(d.imm)) + gpr(d.rs) + ")";
+    case Form::HintBaseOff:
+        return fmt("0x%x, %d(", unsigned(d.rt), int(d.imm)) + gpr(d.rs) + ")";
+    case Form::RsRtCode:
+        return gpr(d.rs) + ", " + gpr(d.rt) + fmt(", 0x%x", unsigned(d.code));
+    case Form::RsImm:
+        return gpr(d.rs) + fmt(", %d", int(d.imm));
+    case Form::Code20:
+        return fmt("0x%x", unsigned(d.code));
+    case Form::RtCop:
+        return gpr(d.rt) + fmt(", $%u", unsigned(d.rd));
+    default:
+        return fmt("rs=%u rt=%u rd=%u sa=%u", unsigned(d.rs), unsigned(d.rt), unsigned(d.rd), unsigned(d.sa));
+    }
+}
+
+std::string disasm(const IrInst& i) {
+    std::string s = fmt("0x%08x: %08x  ", i.pc, i.word);
+    if (r5900::is_nop(i.word)) {
+        s += "nop";
+    } else {
+        s += r5900::mnemonic(i.d.op);
+        const std::string ops = operands(i.pc, i.d);
+        if (!ops.empty()) s += " " + ops;
+    }
+    if (i.in_delay_slot) s += "  ; delay slot";
+    return s;
+}
+
+// ------------------------------------------------------------------------ one function's TU
+
+class FunctionEmitter {
+public:
+    explicit FunctionEmitter(const IrFunction& fn) : fn_(fn) {
+        for (const IrBlock& b : fn.blocks) starts_.push_back(b.start);
+        std::sort(starts_.begin(), starts_.end());
+    }
+
+    std::string run() {
+        out_.clear();
+        const std::string sym = function_symbol(fn_.entry);
+        out_ += fmt("// Generated by recomp (stage 4 emit): function %s, 0x%08x..0x%08x, %u blocks, %u cycles.\n",
+                    fn_.name.c_str(), fn_.entry, fn_.end, unsigned(fn_.blocks.size()), fn_.cycle_estimate);
+        out_ += "// Do not edit: regenerate with `recomp emit`.\n";
+        out_ += "#include \"recomp/gen_support.h\"\n\n";
+        out_ += "namespace ops = ps2::ops;\n";
+        out_ += "namespace rt = recomp::rt;\n";
+        out_ += "using recomp::s32;\nusing recomp::s64;\nusing recomp::u16;\nusing recomp::u32;\nusing recomp::u64;\nusing recomp::u8;\n\n";
+        out_ += "extern \"C\" void " + sym + "(rt::Ctx* ctx) {\n";
+        out_ += "    // Entered at any block start of this function (every one is a dispatch-table entry).\n";
+        out_ += "    switch (ctx->pc) {\n";
+        for (const IrBlock& b : fn_.blocks) {
+            out_ += fmt("    case 0x%08xu: goto B_%08x;\n", b.start, b.start);
+        }
+        out_ += "    default: return;  // not a block start: leave pc for the dispatcher\n";
+        out_ += "    }\n";
+        for (const IrBlock& b : fn_.blocks) emit_block(b);
+        out_ += "}\n";
+        return out_;
+    }
+
+private:
+    const IrFunction& fn_;
+    std::vector<u32> starts_;
+    std::string out_;
+    int indent_ = 0;
+
+    bool is_block_start(u32 addr) const { return std::binary_search(starts_.begin(), starts_.end(), addr); }
+
+    void line(const std::string& s) {
+        out_.append(static_cast<std::size_t>(indent_) * 4, ' ');
+        out_ += s;
+        out_ += '\n';
+    }
+    void open() {
+        line("{");
+        ++indent_;
+    }
+    void close() {
+        --indent_;
+        line("}");
+    }
+
+    /// Writes gpr[n] (dropped for $zero).
+    void set_gpr(u8 n, const std::string& expr) {
+        if (n == 0) {
+            line("// write to $zero dropped");
+            return;
+        }
+        line(fmt("ctx->gpr[%u].d[0] = ", unsigned(n)) + expr + ";");
+    }
+
+    void cycles(u32 n) {
+        if (n != 0) line(fmt("RECOMP_BLOCK_CYCLES(ctx, %uu);", n));
+    }
+
+    /// goto when `addr` starts a block of this function, else back to the dispatcher.
+    void transfer(u32 addr) {
+        if (is_block_start(addr)) {
+            line(fmt("goto B_%08x;", addr));
+        } else {
+            line(fmt("RECOMP_RETURN_TO(ctx, 0x%08xu);", addr));
+        }
+    }
+
+    /// Hand the interpreter control at `pc` after `cyc` natively executed cycles.
+    void handover(u32 pc, u32 cyc, const char* why) {
+        line(fmt("// hand over to the interpreter: %s", why));
+        cycles(cyc);
+        line(fmt("RECOMP_RETURN_TO(ctx, 0x%08xu);", pc));
+    }
+
+    /// After a store: the write may have hit the debug exit port.
+    void exit_check(u32 cyc_after, const std::string& next_expr) {
+        line("if (ctx->exited) {");
+        ++indent_;
+        cycles(cyc_after);
+        line("RECOMP_RETURN_TO(ctx, " + next_expr + ");");
+        --indent_;
+        line("}");
+    }
+
+    // ------------------------------------------------------------------ COP0 model
+
+    /// Ctx field behind a COP0 register number, nullptr when the register is not modelled.
+    static const char* cop0_field(u8 reg) {
+        switch (reg) {
+        case 9:
+            return "cop0_count";
+        case 12:
+            return "cop0_status";
+        case 13:
+            return "cop0_cause";
+        case 14:
+            return "cop0_epc";
+        default:
+            return nullptr;
+        }
+    }
+
+    /// True when emit_plain would hand `d` over to the interpreter instead of translating it.
+    /// A delay slot holding such an instruction makes the whole branch/slot pair hand over at
+    /// the branch pc (the interpreter cannot resume inside a delay slot).
+    static bool hands_over(const Decoded& d) {
+        switch (d.group) {
+        case Group::Cop1:
+        case Group::Cop2Macro:
+        case Group::Mmi:
+        case Group::Invalid:
+            return true;
+        default:
+            break;
+        }
+        switch (d.op) {
+        case Op::MFC0:
+        case Op::MTC0:
+            return cop0_field(d.rd) == nullptr;
+        case Op::TLBR:
+        case Op::TLBWI:
+        case Op::TLBWR:
+        case Op::TLBP:
+        case Op::ERET:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ conditions
+
+    static std::string branch_cond(const Decoded& d) {
+        switch (d.op) {
+        case Op::BEQ:
+        case Op::BEQL:
+            return d.rs == d.rt ? "true" : r64(d.rs) + " == " + r64(d.rt);
+        case Op::BNE:
+        case Op::BNEL:
+            return d.rs == d.rt ? "false" : r64(d.rs) + " != " + r64(d.rt);
+        case Op::BLEZ:
+        case Op::BLEZL:
+            return d.rs == 0 ? "true" : rs64(d.rs) + " <= 0";
+        case Op::BGTZ:
+        case Op::BGTZL:
+            return d.rs == 0 ? "false" : rs64(d.rs) + " > 0";
+        case Op::BLTZ:
+        case Op::BLTZL:
+        case Op::BLTZAL:
+        case Op::BLTZALL:
+            return d.rs == 0 ? "false" : rs64(d.rs) + " < 0";
+        case Op::BGEZ:
+        case Op::BGEZL:
+        case Op::BGEZAL:
+        case Op::BGEZALL:
+            return d.rs == 0 ? "true" : rs64(d.rs) + " >= 0";
+        default:
+            return "false";
+        }
+    }
+
+    static std::string trap_cond(const Decoded& d) {
+        const s32 imm = d.imm;
+        const bool same = d.rs == d.rt;
+        switch (d.op) {
+        case Op::TGE:
+            return same ? "true" : rs64(d.rs) + " >= " + rs64(d.rt);
+        case Op::TGEU:
+            return same ? "true" : r64(d.rs) + " >= " + r64(d.rt);
+        case Op::TLT:
+            return same ? "false" : rs64(d.rs) + " < " + rs64(d.rt);
+        case Op::TLTU:
+            return same ? "false" : r64(d.rs) + " < " + r64(d.rt);
+        case Op::TEQ:
+            return same ? "true" : r64(d.rs) + " == " + r64(d.rt);
+        case Op::TNE:
+            return same ? "false" : r64(d.rs) + " != " + r64(d.rt);
+        case Op::TGEI:
+            return d.rs == 0 ? (0 >= imm ? "true" : "false") : rs64(d.rs) + fmt(" >= %d", int(imm));
+        case Op::TGEIU:
+            return d.rs == 0 ? (imm == 0 ? "true" : "false") : r64(d.rs) + " >= " + imm_u64(imm);
+        case Op::TLTI:
+            return d.rs == 0 ? (0 < imm ? "true" : "false") : rs64(d.rs) + fmt(" < %d", int(imm));
+        case Op::TLTIU:
+            return d.rs == 0 ? (imm != 0 ? "true" : "false") : r64(d.rs) + " < " + imm_u64(imm);
+        case Op::TEQI:
+            return d.rs == 0 ? (imm == 0 ? "true" : "false") : rs64(d.rs) + fmt(" == %d", int(imm));
+        case Op::TNEI:
+            return d.rs == 0 ? (imm != 0 ? "true" : "false") : rs64(d.rs) + fmt(" != %d", int(imm));
+        default:
+            return "false";
+        }
+    }
+
+    // ------------------------------------------------------------------ one instruction
+
+    /// Emits a non-terminator instruction. `cyc_after` = cycles of this block executed once this
+    /// instruction is done; `next_expr` = where the interpreter would continue after it (used by
+    /// the post-store exit check). Returns false when the instruction handed control over (the
+    /// rest of the block is unreachable from here).
+    bool emit_plain(const IrInst& i, u32 cyc_after, const std::string& next_expr) {
+        const Decoded& d = i.d;
+        line("// " + disasm(i));
+        if (r5900::is_nop(i.word)) return true;  // sll $zero, $zero, 0: nothing to do
+        const u8 rs = d.rs, rt = d.rt, rd = d.rd, sa = d.sa;
+        const s32 imm = d.imm;
+        const u32 cyc_before = cyc_after - d.cycles;
+
+        switch (d.group) {
+        case Group::Cop1:
+        case Group::Cop2Macro:
+        case Group::Mmi:
+            handover(i.pc, cyc_before, "coprocessor / MMI instruction (M1)");
+            return false;
+        case Group::Invalid:
+            handover(i.pc, cyc_before, "invalid encoding");
+            return false;
+        case Group::Nop:    // SYNC, PREF
+        case Group::Cache:  // no cache model
+            return true;
+        default:
+            break;
+        }
+
+        // Effective address of loads and stores.
+        auto ea = [&]() { return "const u32 ea = " + r32(rs) + " + " + imm_u32(imm) + ";"; };
+        auto store_tail = [&]() { exit_check(cyc_after, next_expr); };
+
+        switch (d.op) {
+        // ------------------------------------------------------------------- 32-bit ALU
+        case Op::ADD:
+        case Op::ADDU:
+            set_gpr(rd, "ops::add32(" + r32(rs) + ", " + r32(rt) + ")");
+            return true;
+        case Op::SUB:
+        case Op::SUBU:
+            set_gpr(rd, "ops::sub32(" + r32(rs) + ", " + r32(rt) + ")");
+            return true;
+        case Op::ADDI:
+        case Op::ADDIU:
+            set_gpr(rt, "ops::add32(" + r32(rs) + ", " + imm_u32(imm) + ")");
+            return true;
+        case Op::LUI:
+            set_gpr(rt, fmt("ops::lui(0x%xu)", unsigned(imm) & 0xFFFFu));
+            return true;
+        case Op::SLT:
+            set_gpr(rd, "ops::slt64(" + r64(rs) + ", " + r64(rt) + ")");
+            return true;
+        case Op::SLTU:
+            set_gpr(rd, "ops::sltu64(" + r64(rs) + ", " + r64(rt) + ")");
+            return true;
+        case Op::SLTI:
+            set_gpr(rt, "ops::slt64(" + r64(rs) + ", " + imm_u64(imm) + ")");
+            return true;
+        case Op::SLTIU:
+            set_gpr(rt, "ops::sltu64(" + r64(rs) + ", " + imm_u64(imm) + ")");
+            return true;
+        case Op::AND:
+            set_gpr(rd, r64(rs) + " & " + r64(rt));
+            return true;
+        case Op::OR:
+            set_gpr(rd, r64(rs) + " | " + r64(rt));
+            return true;
+        case Op::XOR:
+            set_gpr(rd, r64(rs) + " ^ " + r64(rt));
+            return true;
+        case Op::NOR:
+            set_gpr(rd, "~(" + r64(rs) + " | " + r64(rt) + ")");
+            return true;
+        case Op::ANDI:
+            set_gpr(rt, r64(rs) + " & " + uimm_u64(imm));
+            return true;
+        case Op::ORI:
+            set_gpr(rt, r64(rs) + " | " + uimm_u64(imm));
+            return true;
+        case Op::XORI:
+            set_gpr(rt, r64(rs) + " ^ " + uimm_u64(imm));
+            return true;
+        case Op::MOVZ:
+            if (rd == 0) {
+                line("// write to $zero dropped");
+            } else if (rt == 0) {  // $zero is always zero: unconditional move
+                set_gpr(rd, r64(rs));
+            } else {
+                line("if (" + r64(rt) + " == 0) " + fmt("ctx->gpr[%u].d[0] = ", unsigned(rd)) + r64(rs) + ";");
+            }
+            return true;
+        case Op::MOVN:
+            if (rd == 0 || rt == 0) {  // rt == $zero: never moves
+                line("// no effect");
+            } else {
+                line("if (" + r64(rt) + " != 0) " + fmt("ctx->gpr[%u].d[0] = ", unsigned(rd)) + r64(rs) + ";");
+            }
+            return true;
+        case Op::MFSA:
+            set_gpr(rd, "ops::sext32(ctx->sa)");
+            return true;
+        case Op::MTSA:
+            line("ctx->sa = " + r32(rs) + ";");
+            return true;
+        case Op::MTSAB:
+            line("ctx->sa = ops::mtsab(" + r32(rs) + ", " + imm_u32(imm) + ");");
+            return true;
+        case Op::MTSAH:
+            line("ctx->sa = ops::mtsah(" + r32(rs) + ", " + imm_u32(imm) + ");");
+            return true;
+
+        // ------------------------------------------------------------------- 64-bit ALU
+        case Op::DADD:
+        case Op::DADDU:
+            set_gpr(rd, "ops::add64(" + r64(rs) + ", " + r64(rt) + ")");
+            return true;
+        case Op::DSUB:
+        case Op::DSUBU:
+            set_gpr(rd, "ops::sub64(" + r64(rs) + ", " + r64(rt) + ")");
+            return true;
+        case Op::DADDI:
+        case Op::DADDIU:
+            set_gpr(rt, "ops::add64(" + r64(rs) + ", " + imm_u64(imm) + ")");
+            return true;
+
+        // ----------------------------------------------------------------------- shifts
+        case Op::SLL:
+            set_gpr(rd, "ops::sll32(" + r32(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::SRL:
+            set_gpr(rd, "ops::srl32(" + r32(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::SRA:
+            set_gpr(rd, "ops::sra32(" + r32(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::SLLV:
+            set_gpr(rd, "ops::sll32(" + r32(rt) + ", " + r32(rs) + ")");
+            return true;
+        case Op::SRLV:
+            set_gpr(rd, "ops::srl32(" + r32(rt) + ", " + r32(rs) + ")");
+            return true;
+        case Op::SRAV:
+            set_gpr(rd, "ops::sra32(" + r32(rt) + ", " + r32(rs) + ")");
+            return true;
+        case Op::DSLL:
+            set_gpr(rd, "ops::dsll(" + r64(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::DSRL:
+            set_gpr(rd, "ops::dsrl(" + r64(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::DSRA:
+            set_gpr(rd, "ops::dsra(" + r64(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::DSLL32:
+            set_gpr(rd, "ops::dsll32(" + r64(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::DSRL32:
+            set_gpr(rd, "ops::dsrl32(" + r64(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::DSRA32:
+            set_gpr(rd, "ops::dsra32(" + r64(rt) + fmt(", %uu)", unsigned(sa)));
+            return true;
+        case Op::DSLLV:
+            set_gpr(rd, "ops::dsll(" + r64(rt) + ", " + r32(rs) + ")");
+            return true;
+        case Op::DSRLV:
+            set_gpr(rd, "ops::dsrl(" + r64(rt) + ", " + r32(rs) + ")");
+            return true;
+        case Op::DSRAV:
+            set_gpr(rd, "ops::dsra(" + r64(rt) + ", " + r32(rs) + ")");
+            return true;
+
+        // --------------------------------------------------------------- HI/LO, mult/div
+        case Op::MFHI:
+            set_gpr(rd, "ctx->hi.d[0]");
+            return true;
+        case Op::MFLO:
+            set_gpr(rd, "ctx->lo.d[0]");
+            return true;
+        case Op::MTHI:
+            line("ctx->hi.d[0] = " + r64(rs) + ";");
+            return true;
+        case Op::MTLO:
+            line("ctx->lo.d[0] = " + r64(rs) + ";");
+            return true;
+        case Op::MFHI1:
+            set_gpr(rd, "ctx->hi.d[1]");
+            return true;
+        case Op::MFLO1:
+            set_gpr(rd, "ctx->lo.d[1]");
+            return true;
+        case Op::MTHI1:
+            line("ctx->hi.d[1] = " + r64(rs) + ";");
+            return true;
+        case Op::MTLO1:
+            line("ctx->lo.d[1] = " + r64(rs) + ";");
+            return true;
+        case Op::MULT:
+        case Op::MULTU:
+        case Op::MULT1:
+        case Op::MULTU1:
+        case Op::MADD:
+        case Op::MADDU:
+        case Op::MADD1:
+        case Op::MADDU1: {
+            const int lane = (d.op == Op::MULT1 || d.op == Op::MULTU1 || d.op == Op::MADD1 || d.op == Op::MADDU1) ? 1 : 0;
+            const bool is_madd = d.op == Op::MADD || d.op == Op::MADDU || d.op == Op::MADD1 || d.op == Op::MADDU1;
+            const bool is_signed = d.op == Op::MULT || d.op == Op::MULT1 || d.op == Op::MADD || d.op == Op::MADD1;
+            std::string call;
+            if (is_madd) {
+                call = std::string(is_signed ? "ops::madd32(" : "ops::maddu32(") +
+                       fmt("u32(ctx->hi.d[%d]), u32(ctx->lo.d[%d]), ", lane, lane) + r32(rs) + ", " + r32(rt) + ")";
+            } else {
+                call = std::string(is_signed ? "ops::mult32(" : "ops::multu32(") + r32(rs) + ", " + r32(rt) + ")";
+            }
+            open();
+            line("const ops::MulDiv m = " + call + ";");
+            line(fmt("ctx->lo.d[%d] = m.lo;", lane));
+            line(fmt("ctx->hi.d[%d] = m.hi;", lane));
+            set_gpr(rd, "m.lo");
+            close();
+            return true;
+        }
+        case Op::DIV:
+        case Op::DIVU:
+        case Op::DIV1:
+        case Op::DIVU1: {
+            const int lane = (d.op == Op::DIV1 || d.op == Op::DIVU1) ? 1 : 0;
+            const bool is_signed = d.op == Op::DIV || d.op == Op::DIV1;
+            open();
+            line(std::string("const ops::MulDiv m = ") + (is_signed ? "ops::div32(" : "ops::divu32(") + r32(rs) + ", " +
+                 r32(rt) + ");");
+            line(fmt("ctx->lo.d[%d] = m.lo;", lane));
+            line(fmt("ctx->hi.d[%d] = m.hi;", lane));
+            close();
+            return true;
+        }
+
+        // ------------------------------------------------------------------------ loads
+        case Op::LB:
+        case Op::LBU:
+        case Op::LH:
+        case Op::LHU:
+        case Op::LW:
+        case Op::LWU:
+        case Op::LD: {
+            const char* reader = "";
+            const char* wrap = "";
+            switch (d.op) {
+            case Op::LB: reader = "rt::mem_read8"; wrap = "ops::sext8"; break;
+            case Op::LBU: reader = "rt::mem_read8"; wrap = "u64"; break;
+            case Op::LH: reader = "rt::mem_read16"; wrap = "ops::sext16"; break;
+            case Op::LHU: reader = "rt::mem_read16"; wrap = "u64"; break;
+            case Op::LW: reader = "rt::mem_read32"; wrap = "ops::sext32"; break;
+            case Op::LWU: reader = "rt::mem_read32"; wrap = "u64"; break;
+            default: reader = "rt::mem_read64"; wrap = ""; break;
+            }
+            open();
+            line(ea());
+            if (rt == 0) {
+                line(std::string("(void)") + reader + "(ctx, ea);  // load into $zero: the read still happens");
+            } else if (*wrap) {
+                set_gpr(rt, std::string(wrap) + "(" + reader + "(ctx, ea))");
+            } else {
+                set_gpr(rt, std::string(reader) + "(ctx, ea)");
+            }
+            close();
+            return true;
+        }
+        case Op::LQ:
+            open();
+            line(ea());
+            if (rt == 0) {
+                line("(void)rt::mem_read128(ctx, ea);  // load into $zero: the read still happens");
+            } else {
+                line(fmt("ctx->gpr[%u] = rt::mem_read128(ctx, ea);", unsigned(rt)));
+            }
+            close();
+            return true;
+        case Op::LWL:
+        case Op::LWR: {
+            const char* merge = d.op == Op::LWL ? "ops::lwl_merge" : "ops::lwr_merge";
+            open();
+            line(ea());
+            line("const u32 word = rt::mem_read32(ctx, ea & ~3u);");
+            if (rt == 0) {
+                line("(void)word;  // load into $zero: the read still happens");
+            } else {
+                set_gpr(rt, std::string("ops::sext32(") + merge + "(word, ea & 3u, " + r32(rt) + "))");
+            }
+            close();
+            return true;
+        }
+        case Op::LDL:
+        case Op::LDR: {
+            const char* merge = d.op == Op::LDL ? "ops::ldl_merge" : "ops::ldr_merge";
+            open();
+            line(ea());
+            line("const u64 dw = rt::mem_read64(ctx, ea & ~7u);");
+            if (rt == 0) {
+                line("(void)dw;  // load into $zero: the read still happens");
+            } else {
+                set_gpr(rt, std::string(merge) + "(dw, ea & 7u, " + r64(rt) + ")");
+            }
+            close();
+            return true;
+        }
+
+        // ----------------------------------------------------------------------- stores
+        case Op::SB:
+            open();
+            line(ea());
+            line("rt::mem_write8(ctx, ea, u8(" + r32(rt) + "));");
+            store_tail();
+            close();
+            return true;
+        case Op::SH:
+            open();
+            line(ea());
+            line("rt::mem_write16(ctx, ea, u16(" + r32(rt) + "));");
+            store_tail();
+            close();
+            return true;
+        case Op::SW:
+            open();
+            line(ea());
+            line("rt::mem_write32(ctx, ea, " + r32(rt) + ");");
+            store_tail();
+            close();
+            return true;
+        case Op::SD:
+            open();
+            line(ea());
+            line("rt::mem_write64(ctx, ea, " + r64(rt) + ");");
+            store_tail();
+            close();
+            return true;
+        case Op::SQ:
+            open();
+            line(ea());
+            line(fmt("rt::mem_write128(ctx, ea, ctx->gpr[%u]);", unsigned(rt)));
+            store_tail();
+            close();
+            return true;
+        case Op::SWL:
+        case Op::SWR: {
+            const char* merge = d.op == Op::SWL ? "ops::swl_merge" : "ops::swr_merge";
+            open();
+            line(ea());
+            line("const u32 a = ea & ~3u;");
+            line("const u32 mem = rt::mem_read32(ctx, a);");
+            line(std::string("rt::mem_write32(ctx, a, ") + merge + "(" + r32(rt) + ", ea & 3u, mem));");
+            store_tail();
+            close();
+            return true;
+        }
+        case Op::SDL:
+        case Op::SDR: {
+            const char* merge = d.op == Op::SDL ? "ops::sdl_merge" : "ops::sdr_merge";
+            open();
+            line(ea());
+            line("const u32 a = ea & ~7u;");
+            line("const u64 mem = rt::mem_read64(ctx, a);");
+            line(std::string("rt::mem_write64(ctx, a, ") + merge + "(" + r64(rt) + ", ea & 7u, mem));");
+            store_tail();
+            close();
+            return true;
+        }
+
+        // ------------------------------------------------------------------------- COP0
+        case Op::MFC0: {
+            const char* field = cop0_field(rd);
+            if (!field) {
+                handover(i.pc, cyc_before, "COP0 register not modelled");
+                return false;
+            }
+            set_gpr(rt, std::string("ops::sext32(ctx->") + field + ")");
+            return true;
+        }
+        case Op::MTC0: {
+            const char* field = cop0_field(rd);
+            if (!field) {
+                handover(i.pc, cyc_before, "COP0 register not modelled");
+                return false;
+            }
+            line(std::string("ctx->") + field + " = " + r32(rt) + ";");
+            return true;
+        }
+        case Op::EI:
+            line("ctx->cop0_status |= ops::kCop0StatusEie;");
+            return true;
+        case Op::DI:
+            line("ctx->cop0_status &= ~ops::kCop0StatusEie;");
+            return true;
+        case Op::TLBR:
+        case Op::TLBWI:
+        case Op::TLBWR:
+        case Op::TLBP:
+            handover(i.pc, cyc_before, "TLB op (no TLB model)");
+            return false;
+
+        default:
+            // Control flow, SYSCALL/BREAK, traps and ERET are block terminators and never reach
+            // here; anything else is a table row this emitter does not know.
+            handover(i.pc, cyc_before, "not translated by this emitter");
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ one block
+
+    void emit_block(const IrBlock& b) {
+        out_ += fmt("B_%08x:", b.start);
+        out_ += "\n";
+        indent_ = 1;
+        open();
+
+        const std::size_t n = b.insts.size();
+        u32 cyc = 0;  // cycles of this block executed natively so far
+
+        // How many leading instructions are plain (before the terminator, if any).
+        std::size_t plain_count = n;
+        switch (b.term) {
+        case Term::Fallthrough:
+            plain_count = n;
+            break;
+        case Term::Unimplemented:
+        case Term::Invalid:
+            plain_count = 0;
+            while (plain_count < n && b.insts[plain_count].pc < b.target) ++plain_count;
+            break;
+        case Term::Syscall:
+        case Term::Trap:
+            plain_count = n > 0 ? n - 1 : 0;
+            break;
+        default:  // control flow with an optional delay slot
+            plain_count = n > (b.has_delay_slot ? 2u : 1u) ? n - (b.has_delay_slot ? 2u : 1u) : 0;
+            break;
+        }
+
+        for (std::size_t k = 0; k < plain_count; ++k) {
+            const IrInst& i = b.insts[k];
+            cyc += i.d.cycles;
+            if (!emit_plain(i, cyc, fmt("0x%08xu", i.pc + 4u))) {
+                close();
+                return;
+            }
+        }
+
+        switch (b.term) {
+        case Term::Fallthrough:
+            cycles(cyc);
+            transfer(b.fallthrough);
+            break;
+        case Term::Unimplemented:
+            handover(b.target, cyc, "untranslated instruction (COP1 / COP2 / MMI / ERET / BCz slot pair)");
+            break;
+        case Term::Invalid:
+            handover(b.target, cyc, "invalid encoding");
+            break;
+        case Term::Syscall: {
+            const IrInst& t = b.insts[n - 1];
+            line("// " + disasm(t));
+            handover(t.pc, cyc, "SYSCALL / BREAK (kernel HLE runs in the interpreter)");
+            break;
+        }
+        case Term::Trap: {
+            const IrInst& t = b.insts[n - 1];
+            line("// " + disasm(t));
+            open();
+            line("const bool cond = " + trap_cond(t.d) + ";");
+            line("if (cond) {");
+            ++indent_;
+            handover(t.pc, cyc, "trap taken: the interpreter raises it");
+            --indent_;
+            line("}");
+            close();
+            cyc += t.d.cycles;
+            cycles(cyc);
+            transfer(b.fallthrough);
+            break;
+        }
+        default:
+            emit_control_flow(b, plain_count, cyc);
+            break;
+        }
+        close();
+    }
+
+    /// Branch / jump terminator (index `ti`) with its delay slot.
+    void emit_control_flow(const IrBlock& b, std::size_t ti, u32 cyc) {
+        const IrInst& t = b.insts[ti];
+        const IrInst* slot = (b.has_delay_slot && ti + 1 < b.insts.size()) ? &b.insts[ti + 1] : nullptr;
+        const Decoded& d = t.d;
+        const u32 cyc_t = cyc + d.cycles;
+        const u32 cyc_all = cyc_t + (slot ? slot->d.cycles : 0);
+        const std::string link = fmt("0x%08xull", ops_link(t.pc));
+
+        line("// " + disasm(t));
+
+        // A slot the emitter would not translate: the interpreter runs the pair from the
+        // branch, before any link write or target read happens here.
+        if (slot && hands_over(slot->d)) {
+            line("// " + disasm(*slot));
+            handover(t.pc, cyc, "delay slot holds an untranslated instruction");
+            return;
+        }
+
+        // BCz: no CPCOND0 / FPU condition / VU0 status at M0; the interpreter stops the guest.
+        if (d.group == Group::Branch || d.group == Group::BranchLikely) {
+            switch (d.op) {
+            case Op::BC0F: case Op::BC0T: case Op::BC0FL: case Op::BC0TL:
+            case Op::BC1F: case Op::BC1T: case Op::BC1FL: case Op::BC1TL:
+            case Op::BC2F: case Op::BC2T: case Op::BC2FL: case Op::BC2TL:
+                handover(t.pc, cyc, "coprocessor condition branch (M1)");
+                return;
+            default:
+                break;
+            }
+        }
+
+        auto emit_slot = [&](const std::string& next_expr) {
+            if (!slot) return true;
+            return emit_plain(*slot, cyc_all, next_expr);
+        };
+        auto next_static = [&](u32 addr) { return fmt("0x%08xu", addr); };
+
+        switch (b.term) {
+        case Term::Branch: {
+            open();
+            const std::string cond = branch_cond(d);
+            line("const bool cond = " + cond + ";");
+            if (d.op == Op::BLTZAL || d.op == Op::BGEZAL) set_gpr(31, link);
+            std::string next_expr;
+            if (cond == "true") next_expr = next_static(b.target);
+            else if (cond == "false") next_expr = next_static(b.fallthrough);
+            else next_expr = "cond ? " + next_static(b.target) + " : " + next_static(b.fallthrough);
+            if (!emit_slot(next_expr)) {
+                close();
+                return;
+            }
+            cycles(cyc_all);
+            line("if (cond) {");
+            ++indent_;
+            transfer(b.target);
+            --indent_;
+            line("}");
+            transfer(b.fallthrough);
+            close();
+            break;
+        }
+        case Term::BranchLikely: {
+            open();
+            line("const bool cond = " + branch_cond(d) + ";");
+            if (d.op == Op::BLTZALL || d.op == Op::BGEZALL) set_gpr(31, link);
+            line("if (cond) {");
+            ++indent_;
+            if (emit_slot(next_static(b.target))) {
+                cycles(cyc_all);
+                transfer(b.target);
+            }
+            --indent_;
+            line("}");
+            line("// not taken: the delay slot is annulled");
+            cycles(cyc_t);
+            transfer(b.fallthrough);
+            close();
+            break;
+        }
+        case Term::Jump:
+            if (!emit_slot(next_static(b.target))) return;
+            cycles(cyc_all);
+            transfer(b.target);
+            break;
+        case Term::Call:
+            set_gpr(31, link);
+            if (!emit_slot(next_static(b.target))) return;
+            cycles(cyc_all);
+            line("// call: the dispatcher looks the callee up (no direct C-to-C calls at M0)");
+            line(fmt("RECOMP_RETURN_TO(ctx, 0x%08xu);", b.target));
+            break;
+        case Term::JumpIndirect:
+        case Term::Return:
+            open();
+            line("const u32 target = " + r32(d.rs) + ";");
+            if (!emit_slot("target")) {
+                close();
+                return;
+            }
+            cycles(cyc_all);
+            line("RECOMP_RETURN_TO(ctx, target);");
+            close();
+            break;
+        case Term::CallIndirect:
+            open();
+            line("const u32 target = " + r32(d.rs) + ";  // read before the link write: rd may equal rs");
+            set_gpr(d.rd, link);
+            if (!emit_slot("target")) {
+                close();
+                return;
+            }
+            cycles(cyc_all);
+            line("RECOMP_RETURN_TO(ctx, target);");
+            close();
+            break;
+        default:
+            handover(t.pc, cyc, "unexpected terminator");
+            break;
+        }
+    }
+
+    static u32 ops_link(u32 pc) { return ps2::ops::link_address(pc); }
+};
+
+// ------------------------------------------------------------------------------ file helpers
+
+bool write_file(const std::filesystem::path& path, const std::string& text, std::string& error) {
+    std::FILE* f = std::fopen(path.string().c_str(), "wb");
+    if (!f) {
+        error = "cannot open " + path.string() + " for writing";
+        return false;
+    }
+    const bool ok = text.empty() || std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    const bool closed = std::fclose(f) == 0;
+    if (!ok || !closed) {
+        error = "cannot write " + path.string();
+        return false;
+    }
+    return true;
+}
+
+std::string json_str(const std::string& s) {
+    std::string out = "\"";
+    for (const char c : s) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (static_cast<unsigned char>(c) < 0x20) {
+                out += fmt("\\u%04x", unsigned(static_cast<unsigned char>(c)));
+            } else {
+                out += c;
+            }
+        }
+    }
+    out += '"';
+    return out;
+}
+
+std::string dispatch_table_text(const std::vector<std::pair<u32, std::string>>& entries,
+                                const std::vector<std::string>& symbols) {
+    std::string out;
+    out += "// Generated by recomp (stage 4 emit): dispatch table, one entry per translated basic block.\n";
+    out += "// Do not edit: regenerate with `recomp emit`.\n";
+    out += "#include \"recomp/dispatch.h\"\n\n";
+    for (const std::string& s : symbols) out += "extern \"C\" void " + s + "(recomp::rt::Ctx*);\n";
+    if (entries.empty()) {
+        out += "\nextern \"C\" const recomp::rt::EntryTable g_recomp_entries = {nullptr, 0u};\n";
+        return out;
+    }
+    out += "\nextern \"C\" const recomp::rt::Entry g_recomp_entry_array[] = {\n";
+    for (const auto& e : entries) out += fmt("    {0x%08xu, &", e.first) + e.second + "},\n";
+    out += "};\n\n";
+    out += fmt("extern \"C\" const recomp::rt::EntryTable g_recomp_entries = {g_recomp_entry_array, %uu};\n",
+               unsigned(entries.size()));
+    return out;
+}
+
+std::string image_text(const Image& image, const std::string& title) {
+    std::string out;
+    out += "// Generated by recomp (stage 4 emit): the embedded guest image.\n";
+    out += "// Do not edit: regenerate with `recomp emit`.\n";
+    out += "#include \"recomp/abi.h\"\n#include \"recomp/image.h\"\n\nnamespace {\n\n";
+    for (std::size_t s = 0; s < image.segments.size(); ++s) {
+        const Segment& seg = image.segments[s];
+        if (seg.bytes.empty()) continue;
+        out += fmt("const unsigned char seg%u[%u] = {", unsigned(s), unsigned(seg.bytes.size()));
+        for (std::size_t i = 0; i < seg.bytes.size(); ++i) {
+            if (i % 16 == 0) out += "\n   ";
+            out += fmt(" 0x%02x,", unsigned(seg.bytes[i]));
+        }
+        out += "\n};\n\n";
+    }
+    if (!image.segments.empty()) {
+        out += fmt("const recomp::rt::EmbeddedSegment segments[%u] = {\n", unsigned(image.segments.size()));
+        for (std::size_t s = 0; s < image.segments.size(); ++s) {
+            const Segment& seg = image.segments[s];
+            const std::string bytes = seg.bytes.empty() ? std::string("nullptr") : fmt("seg%u", unsigned(s));
+            out += fmt("    {0x%08xu, 0x%08xu, 0x%08xu, ", seg.vaddr, seg.memsz, u32(seg.bytes.size())) + bytes + "},\n";
+        }
+        out += "};\n\n";
+    }
+    out += "}  // namespace\n\n";
+    out += "extern \"C\" const recomp::rt::EmbeddedImage g_recomp_image = {\n";
+    out += fmt("    0x%08xu,\n", image.entry);
+    out += fmt("    %uu,\n", unsigned(image.segments.size()));
+    out += image.segments.empty() ? "    nullptr,\n" : "    segments,\n";
+    out += "    " + json_str(title) + ",\n";
+    out += "    recomp::rt::kAbiVersion,\n";
+    out += "};\n";
+    return out;
+}
+
+}  // namespace
+
+std::string function_symbol(u32 entry) { return fmt("fn_%08x", entry); }
+
+std::string emit_function_text(const IrFunction& fn) {
+    if (!fn.liftable) return {};
+    FunctionEmitter e(fn);
+    return e.run();
+}
+
+EmitResult emit(const Image& image, const std::vector<IrFunction>& functions, const EmitOptions& opts) {
+    EmitResult res;
+
+    // Entry order, whatever the caller's order; duplicates are a caller bug.
+    std::vector<const IrFunction*> order;
+    for (const IrFunction& f : functions) order.push_back(&f);
+    std::stable_sort(order.begin(), order.end(),
+                     [](const IrFunction* a, const IrFunction* b) { return a->entry < b->entry; });
+    for (std::size_t i = 1; i < order.size(); ++i) {
+        if (order[i]->entry == order[i - 1]->entry) {
+            res.error = fmt("duplicate function entry 0x%08x (%s, %s)", order[i]->entry, order[i - 1]->name.c_str(),
+                            order[i]->name.c_str());
+            return res;
+        }
+    }
+
+    const std::filesystem::path gen = opts.out_dir / "gen";
+    std::error_code ec;
+    std::filesystem::create_directories(gen, ec);
+    if (ec) {
+        res.error = "cannot create " + gen.string() + ": " + ec.message();
+        return res;
+    }
+
+    const std::string title = opts.title.empty() ? image.title : opts.title;
+    std::vector<std::string> symbols;
+    std::string manifest_functions;
+    std::string manifest_skipped;
+    std::string manifest_tus;
+
+    for (const IrFunction* f : order) {
+        if (!f->liftable) {
+            res.skipped.emplace_back(f->entry, f->reason);
+            if (!manifest_skipped.empty()) manifest_skipped += ",\n";
+            manifest_skipped += "    {\"name\": " + json_str(f->name) + fmt(", \"entry\": \"0x%08x\", \"end\": \"0x%08x\", ", f->entry, f->end) +
+                                "\"reason\": " + json_str(f->reason) + "}";
+            continue;
+        }
+        const std::string sym = function_symbol(f->entry);
+        const std::string file = sym + ".cpp";
+        const std::filesystem::path path = gen / file;
+        if (!write_file(path, emit_function_text(*f), res.error)) return res;
+        res.tus.push_back(path);
+        symbols.push_back(sym);
+        for (const IrBlock& b : f->blocks) res.entries.emplace_back(b.start, sym);
+        if (!manifest_functions.empty()) manifest_functions += ",\n";
+        manifest_functions += "    {\"name\": " + json_str(f->name) +
+                              fmt(", \"entry\": \"0x%08x\", \"end\": \"0x%08x\", \"blocks\": %u, \"cycles\": %u, \"tu\": \"gen/",
+                                  f->entry, f->end, unsigned(f->blocks.size()), f->cycle_estimate) +
+                              file + "\"}";
+        if (!manifest_tus.empty()) manifest_tus += ", ";
+        manifest_tus += "\"gen/" + file + "\"";
+    }
+
+    // Block-level entries, sorted by address; an address claimed by two functions keeps the
+    // lower-entry function (its switch has a case for it either way).
+    std::stable_sort(res.entries.begin(), res.entries.end(),
+                     [](const std::pair<u32, std::string>& a, const std::pair<u32, std::string>& b) { return a.first < b.first; });
+    res.entries.erase(std::unique(res.entries.begin(), res.entries.end(),
+                                  [](const std::pair<u32, std::string>& a, const std::pair<u32, std::string>& b) {
+                                      return a.first == b.first;
+                                  }),
+                      res.entries.end());
+
+    const std::filesystem::path table_path = gen / "dispatch_table.cpp";
+    if (!write_file(table_path, dispatch_table_text(res.entries, symbols), res.error)) return res;
+    res.tus.push_back(table_path);
+    const std::filesystem::path image_path = gen / "image.cpp";
+    if (!write_file(image_path, image_text(image, title), res.error)) return res;
+    res.tus.push_back(image_path);
+    if (!manifest_tus.empty()) manifest_tus += ", ";
+    manifest_tus += "\"gen/dispatch_table.cpp\", \"gen/image.cpp\"";
+
+    std::string manifest_entries;
+    for (const auto& e : res.entries) {
+        if (!manifest_entries.empty()) manifest_entries += ",\n";
+        manifest_entries += fmt("    {\"addr\": \"0x%08x\", \"fn\": \"", e.first) + e.second + "\"}";
+    }
+
+    std::string manifest = "{\n";
+    manifest += "  \"title\": " + json_str(title) + ",\n";
+    manifest += fmt("  \"entry\": \"0x%08x\",\n", image.entry);
+    manifest += fmt("  \"abi_version\": %u,\n", rt::kAbiVersion);
+    manifest += "  \"tus\": [" + manifest_tus + "],\n";
+    manifest += "  \"functions\": [\n" + manifest_functions + (manifest_functions.empty() ? "" : "\n") + "  ],\n";
+    manifest += "  \"skipped\": [\n" + manifest_skipped + (manifest_skipped.empty() ? "" : "\n") + "  ],\n";
+    manifest += "  \"entries\": [\n" + manifest_entries + (manifest_entries.empty() ? "" : "\n") + "  ]\n";
+    manifest += "}\n";
+    if (!write_file(gen / "manifest.json", manifest, res.error)) return res;
+
+    res.ok = true;
+    return res;
+}
+
+}  // namespace recomp::emit

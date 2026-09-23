@@ -1,15 +1,741 @@
-// PLACEHOLDER: STATUS.md task 9 replaces this body with the full integer-ISA interpreter. It
-// exists only so recomp_ps2 links; it never executes guest code.
+// Fallback R5900 integer interpreter (STATUS.md task 9). Table-driven from the shared X-macro
+// inventory: decode() gives Op/Group/fields, this file gives semantics. It is the oracle for
+// differential testing of the translator, so it favours obvious over fast.
+//
+// Register-write rules (public MIPS III/R5900 knowledge; ps2tek "EE Registers": the GPRs are
+// 128-bit but "the full 128 bits are only used in certain instructions"):
+//   * 32-bit results (ADD/ADDU/ADDI*/SUB*/SLL/SRL/SRA/*V, LUI, MULT/DIV results, LW/LWL/LWR,
+//     MFC0, MFSA) are sign-extended from bit 31 into the low 64 bits (gpr.d[0]).
+//   * 64-bit results (DADD family, logic ops, SLT family, DSLL family, LD/LDL/LDR, MOVZ/MOVN,
+//     MFHI/MFLO, link registers) write gpr.d[0].
+//   * Neither touches the upper 64 bits (gpr.d[1]); only LQ and the MMI/128-bit ops write both
+//     halves. tests/unit/interp_test.cpp pins this down.
+//   * gpr[0] is never written: every writer goes through set32/set64/set128 which skip $zero.
+//   * ADD/ADDI/SUB/DADD/DADDI/DSUB do not raise the integer-overflow exception here. The R5900
+//     does implement it, but no compiler emits the trapping forms for real code and the M0
+//     runtime has no exception model, so they behave as their unsigned twins. (M1 conformance
+//     may revisit; noted in the task report.)
+//   * MULT/MULTU/MADD/MADDU and their pipeline-1 twins also copy LO into rd when rd != 0 (R5900
+//     extension). DIV family results are sign-extended 32 -> 64 into lo/hi; pipeline 1 uses
+//     d[1] of hi/lo (Ctx layout).
+//   * DIV by zero follows the usual MIPS-emulation convention: quotient = -1 if the dividend is
+//     >= 0 else +1, remainder = dividend. DIVU by zero: quotient = 0xFFFFFFFF, remainder =
+//     dividend. INT_MIN / -1: quotient = INT_MIN, remainder 0. Hardware leaves these UNPREDICTABLE,
+//     so nothing correct depends on them; the convention just keeps the oracle deterministic.
+//
+// Control flow: a branch/jump and its delay slot execute as one unit (interp_step). The branch
+// reads its operands and writes its link register BEFORE the slot runs, as the pipeline does.
+// A not-taken branch-likely annuls the slot (pc += 8, no cycles for the slot). A control-flow
+// instruction inside a delay slot is architecturally undefined; it is executed as if it were
+// not control flow (its own target is ignored) and logged once.
+//
+// Cycles: ctx->cycles += cycles(op) for every instruction actually executed. ctx->trace is
+// never touched: interpreted cycles count only in cycles_total (dispatch derives it from
+// ctx->cycles at exit).
+//
+// Semantics helpers: every rule above that is not a plain 64-bit operation (sign extension,
+// shift masking, MULT/DIV/MADD placement and the divide-by-zero convention, the unaligned
+// merges, the SA transfers) is implemented once in ps2/r5900_ops.h and called from here. The
+// emitter renders calls to the same functions, so translated code agrees with this oracle by
+// construction (tests/unit/r5900_ops_test.cpp checks the helpers directly; the tests in
+// tests/unit/interp_test.cpp are the independent, hand-written expectations).
 #include "ps2/interp.h"
 
 #include <cstdio>
+#include <cstring>
+
+#include "lift/r5900/decode.h"
+#include "ps2/r5900_ops.h"
+#include "recomp/mem.h"
 
 namespace ps2 {
+namespace {
 
-void interp_run_until_known(recomp::rt::Ctx* ctx, const recomp::rt::EntryTable&, bool) {
-    std::fprintf(stderr, "interp: not implemented (pc=0x%08x)\n", ctx->pc);
-    ctx->exit_code = 254;
+using recomp::rt::Ctx;
+using recomp::rt::EntryTable;
+using recomp::rt::lookup;
+using recomp::r5900::Decoded;
+using recomp::r5900::Group;
+using recomp::r5900::Op;
+
+// ---------------------------------------------------------------------------- exit codes
+constexpr int kExitSyscall = 250;
+constexpr int kExitBreak = 251;
+constexpr int kExitTrap = 252;
+constexpr int kExitUnimplemented = 253;
+constexpr int kExitFetchFault = 254;
+constexpr int kExitInvalid = 255;
+
+// COP0 Status bits (ps2tek "COP0 Status register").
+constexpr u32 kStatusExl = ops::kCop0StatusExl;
+constexpr u32 kStatusEie = ops::kCop0StatusEie;
+
+// --------------------------------------------------------------------------- sign helpers
+using ops::sext16;
+using ops::sext32;
+using ops::sext8;
+
+// ------------------------------------------------------------------------ register access
+inline u64 r64(const Ctx* ctx, u8 r) { return ctx->gpr[r].d[0]; }
+inline u32 r32(const Ctx* ctx, u8 r) { return ctx->gpr[r].w[0]; }
+inline s64 rs64(const Ctx* ctx, u8 r) { return static_cast<s64>(ctx->gpr[r].d[0]); }
+inline s32 rs32(const Ctx* ctx, u8 r) { return static_cast<s32>(ctx->gpr[r].w[0]); }
+
+/// 64-bit write to the low half; the upper 64 bits are preserved. $zero is skipped.
+inline void set64(Ctx* ctx, u8 r, u64 v) {
+    if (r != 0) ctx->gpr[r].d[0] = v;
+}
+/// 32-bit result: sign-extended into the low 64 bits.
+inline void set32(Ctx* ctx, u8 r, u32 v) { set64(ctx, r, sext32(v)); }
+/// Full quadword write (LQ).
+inline void set128(Ctx* ctx, u8 r, const u128& v) {
+    if (r != 0) ctx->gpr[r] = v;
+}
+
+// ------------------------------------------------------------------------------- logging
+void stop(Ctx* ctx, int code) {
+    ctx->exit_code = code;
     ctx->exited = true;
+}
+
+void unimplemented(Ctx* ctx, const Decoded& d, u32 pc) {
+    std::fprintf(stderr, "interp: unimplemented %s (word 0x%08x) at pc=0x%08x\n",
+                 recomp::r5900::mnemonic(d.op), d.word, pc);
+    stop(ctx, kExitUnimplemented);
+}
+
+void invalid(Ctx* ctx, const Decoded& d, u32 pc) {
+    std::fprintf(stderr, "interp: invalid encoding 0x%08x at pc=0x%08x\n", d.word, pc);
+    stop(ctx, kExitInvalid);
+}
+
+// One-shot diagnostics: each fires once per process so a hot loop cannot flood stderr.
+bool g_logged_cop0_read[32];
+bool g_logged_cop0_write[32];
+bool g_logged_eret;
+bool g_logged_tlb;
+bool g_logged_branch_in_slot;
+
+// --------------------------------------------------------------------------- mult / div
+// `lane` is 0 for the classic HI/LO pipeline and 1 for HI1/LO1 (MULT1/DIV1 family). The
+// arithmetic (incl. the R5900's LO copy into rd and the divide-by-zero convention) is
+// ops::mult32 / multu32 / madd32 / maddu32 / div32 / divu32; this only places the result.
+void set_muldiv(Ctx* ctx, int lane, const ops::MulDiv& m) {
+    ctx->lo.d[lane] = m.lo;
+    ctx->hi.d[lane] = m.hi;
+}
+
+/// MULT/MULTU/MADD/MADDU (and the pipeline-1 twins) also copy LO into rd when rd != 0.
+void set_muldiv_rd(Ctx* ctx, int lane, u8 rd, const ops::MulDiv& m) {
+    set_muldiv(ctx, lane, m);
+    set64(ctx, rd, m.lo);
+}
+
+/// The low words of the current HI/LO lane, the MADD accumulator inputs.
+u32 hi_lo32(const Ctx* ctx, int lane) { return ctx->hi.w[lane * 2]; }
+u32 lo_lo32(const Ctx* ctx, int lane) { return ctx->lo.w[lane * 2]; }
+
+// ------------------------------------------------------------------------------- COP0
+u32 cop0_read(Ctx* ctx, u8 reg) {
+    switch (reg) {
+    case 9:
+        return ctx->cop0_count;
+    case 12:
+        return ctx->cop0_status;
+    case 13:
+        return ctx->cop0_cause;
+    case 14:
+        return ctx->cop0_epc;
+    default:
+        if (!g_logged_cop0_read[reg]) {
+            g_logged_cop0_read[reg] = true;
+            std::fprintf(stderr, "interp: mfc0 $%u not modelled, reads 0\n", reg);
+        }
+        return 0;
+    }
+}
+
+void cop0_write(Ctx* ctx, u8 reg, u32 v) {
+    switch (reg) {
+    case 9:
+        ctx->cop0_count = v;
+        break;
+    case 12:
+        ctx->cop0_status = v;
+        break;
+    case 13:
+        ctx->cop0_cause = v;
+        break;
+    case 14:
+        ctx->cop0_epc = v;
+        break;
+    default:
+        if (!g_logged_cop0_write[reg]) {
+            g_logged_cop0_write[reg] = true;
+            std::fprintf(stderr, "interp: mtc0 $%u not modelled, write ignored\n", reg);
+        }
+        break;
+    }
+}
+
+// ------------------------------------------------------------------------------ execute
+/// What an instruction did to control flow. `Next` also covers ordinary instructions.
+enum class Flow { Next, Taken, Annul };
+
+struct Exec {
+    Flow flow = Flow::Next;
+    u32 target = 0;
+};
+
+constexpr Exec next() { return Exec{Flow::Next, 0}; }
+constexpr Exec taken(u32 target) { return Exec{Flow::Taken, target}; }
+
+/// Branch outcome from a condition: taken -> target; not taken -> fall through, or annul the
+/// delay slot for the likely forms.
+Exec branch(const Decoded& d, u32 pc, bool cond) {
+    if (cond) return taken(recomp::r5900::branch_target(pc, d));
+    return Exec{d.is_likely ? Flow::Annul : Flow::Next, 0};
+}
+
+void trap_if(Ctx* ctx, const Decoded& d, u32 pc, bool cond) {
+    if (!cond) return;
+    std::fprintf(stderr, "interp: trap %s (code %u) at pc=0x%08x\n", recomp::r5900::mnemonic(d.op),
+                 d.code, pc);
+    stop(ctx, kExitTrap);
+}
+
+/// Executes one decoded instruction located at `pc`. Never advances ctx->pc itself (the
+/// caller does, using the returned Flow), so delay slots can be sequenced by interp_step.
+Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
+    // Whole groups that are M1 work: visible, never silently skipped.
+    switch (d.group) {
+    case Group::Cop1:
+    case Group::Cop2Macro:
+    case Group::Mmi:
+        unimplemented(ctx, d, pc);
+        return next();
+    case Group::Invalid:
+        invalid(ctx, d, pc);
+        return next();
+    case Group::Nop:    // SYNC, PREF
+    case Group::Cache:  // CACHE: no cache model
+        return next();
+    default:
+        break;
+    }
+
+    const u8 rs = d.rs, rt = d.rt, rd = d.rd, sa = d.sa;
+    const s32 imm = d.imm;
+    // Effective address for loads/stores: 32-bit base + sign-extended offset, wrapping.
+    const u32 ea = r32(ctx, rs) + static_cast<u32>(imm);
+
+    switch (d.op) {
+    // ------------------------------------------------------------------- 32-bit ALU
+    case Op::ADD:
+    case Op::ADDU:
+        set64(ctx, rd, ops::add32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::SUB:
+    case Op::SUBU:
+        set64(ctx, rd, ops::sub32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::ADDI:
+    case Op::ADDIU:
+        set64(ctx, rt, ops::add32(r32(ctx, rs), static_cast<u32>(imm)));
+        return next();
+    case Op::LUI:
+        set64(ctx, rt, ops::lui(static_cast<u32>(imm)));
+        return next();
+    case Op::SLT:
+        set64(ctx, rd, ops::slt64(r64(ctx, rs), r64(ctx, rt)));
+        return next();
+    case Op::SLTU:
+        set64(ctx, rd, ops::sltu64(r64(ctx, rs), r64(ctx, rt)));
+        return next();
+    case Op::SLTI:
+        set64(ctx, rt, ops::slt64(r64(ctx, rs), static_cast<u64>(static_cast<s64>(imm))));
+        return next();
+    case Op::SLTIU:
+        set64(ctx, rt, ops::sltu64(r64(ctx, rs), static_cast<u64>(static_cast<s64>(imm))));
+        return next();
+    case Op::AND:
+        set64(ctx, rd, r64(ctx, rs) & r64(ctx, rt));
+        return next();
+    case Op::OR:
+        set64(ctx, rd, r64(ctx, rs) | r64(ctx, rt));
+        return next();
+    case Op::XOR:
+        set64(ctx, rd, r64(ctx, rs) ^ r64(ctx, rt));
+        return next();
+    case Op::NOR:
+        set64(ctx, rd, ~(r64(ctx, rs) | r64(ctx, rt)));
+        return next();
+    case Op::ANDI:  // imm is already zero-extended by the decoder (RtRsUImm)
+        set64(ctx, rt, r64(ctx, rs) & static_cast<u64>(static_cast<u32>(imm)));
+        return next();
+    case Op::ORI:
+        set64(ctx, rt, r64(ctx, rs) | static_cast<u64>(static_cast<u32>(imm)));
+        return next();
+    case Op::XORI:
+        set64(ctx, rt, r64(ctx, rs) ^ static_cast<u64>(static_cast<u32>(imm)));
+        return next();
+    case Op::MOVZ:
+        if (r64(ctx, rt) == 0) set64(ctx, rd, r64(ctx, rs));
+        return next();
+    case Op::MOVN:
+        if (r64(ctx, rt) != 0) set64(ctx, rd, r64(ctx, rs));
+        return next();
+    case Op::MFSA:
+        set32(ctx, rd, ctx->sa);
+        return next();
+    case Op::MTSA:
+        ctx->sa = r32(ctx, rs);
+        return next();
+    case Op::MTSAB:  // byte shift amount: SA = ((rs ^ imm) & 15) * 8
+        ctx->sa = ops::mtsab(r32(ctx, rs), static_cast<u32>(imm));
+        return next();
+    case Op::MTSAH:  // halfword shift amount: SA = ((rs ^ imm) & 7) * 16
+        ctx->sa = ops::mtsah(r32(ctx, rs), static_cast<u32>(imm));
+        return next();
+
+    // ------------------------------------------------------------------- 64-bit ALU
+    case Op::DADD:
+    case Op::DADDU:
+        set64(ctx, rd, ops::add64(r64(ctx, rs), r64(ctx, rt)));
+        return next();
+    case Op::DSUB:
+    case Op::DSUBU:
+        set64(ctx, rd, ops::sub64(r64(ctx, rs), r64(ctx, rt)));
+        return next();
+    case Op::DADDI:
+    case Op::DADDIU:
+        set64(ctx, rt, ops::add64(r64(ctx, rs), static_cast<u64>(static_cast<s64>(imm))));
+        return next();
+
+    // ----------------------------------------------------------------------- shifts
+    case Op::SLL:
+        set64(ctx, rd, ops::sll32(r32(ctx, rt), sa));
+        return next();
+    case Op::SRL:
+        set64(ctx, rd, ops::srl32(r32(ctx, rt), sa));
+        return next();
+    case Op::SRA:
+        set64(ctx, rd, ops::sra32(r32(ctx, rt), sa));
+        return next();
+    case Op::SLLV:
+        set64(ctx, rd, ops::sll32(r32(ctx, rt), r32(ctx, rs)));
+        return next();
+    case Op::SRLV:
+        set64(ctx, rd, ops::srl32(r32(ctx, rt), r32(ctx, rs)));
+        return next();
+    case Op::SRAV:
+        set64(ctx, rd, ops::sra32(r32(ctx, rt), r32(ctx, rs)));
+        return next();
+    case Op::DSLL:
+        set64(ctx, rd, ops::dsll(r64(ctx, rt), sa));
+        return next();
+    case Op::DSRL:
+        set64(ctx, rd, ops::dsrl(r64(ctx, rt), sa));
+        return next();
+    case Op::DSRA:
+        set64(ctx, rd, ops::dsra(r64(ctx, rt), sa));
+        return next();
+    case Op::DSLL32:
+        set64(ctx, rd, ops::dsll32(r64(ctx, rt), sa));
+        return next();
+    case Op::DSRL32:
+        set64(ctx, rd, ops::dsrl32(r64(ctx, rt), sa));
+        return next();
+    case Op::DSRA32:
+        set64(ctx, rd, ops::dsra32(r64(ctx, rt), sa));
+        return next();
+    case Op::DSLLV:
+        set64(ctx, rd, ops::dsll(r64(ctx, rt), r32(ctx, rs)));
+        return next();
+    case Op::DSRLV:
+        set64(ctx, rd, ops::dsrl(r64(ctx, rt), r32(ctx, rs)));
+        return next();
+    case Op::DSRAV:
+        set64(ctx, rd, ops::dsra(r64(ctx, rt), r32(ctx, rs)));
+        return next();
+
+    // --------------------------------------------------------------- HI/LO, mult/div
+    case Op::MFHI:
+        set64(ctx, rd, ctx->hi.d[0]);
+        return next();
+    case Op::MFLO:
+        set64(ctx, rd, ctx->lo.d[0]);
+        return next();
+    case Op::MTHI:
+        ctx->hi.d[0] = r64(ctx, rs);
+        return next();
+    case Op::MTLO:
+        ctx->lo.d[0] = r64(ctx, rs);
+        return next();
+    case Op::MFHI1:
+        set64(ctx, rd, ctx->hi.d[1]);
+        return next();
+    case Op::MFLO1:
+        set64(ctx, rd, ctx->lo.d[1]);
+        return next();
+    case Op::MTHI1:
+        ctx->hi.d[1] = r64(ctx, rs);
+        return next();
+    case Op::MTLO1:
+        ctx->lo.d[1] = r64(ctx, rs);
+        return next();
+    case Op::MULT:
+        set_muldiv_rd(ctx, 0, rd, ops::mult32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::MULTU:
+        set_muldiv_rd(ctx, 0, rd, ops::multu32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::MULT1:
+        set_muldiv_rd(ctx, 1, rd, ops::mult32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::MULTU1:
+        set_muldiv_rd(ctx, 1, rd, ops::multu32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::MADD:
+        set_muldiv_rd(ctx, 0, rd, ops::madd32(hi_lo32(ctx, 0), lo_lo32(ctx, 0), r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::MADDU:
+        set_muldiv_rd(ctx, 0, rd, ops::maddu32(hi_lo32(ctx, 0), lo_lo32(ctx, 0), r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::MADD1:
+        set_muldiv_rd(ctx, 1, rd, ops::madd32(hi_lo32(ctx, 1), lo_lo32(ctx, 1), r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::MADDU1:
+        set_muldiv_rd(ctx, 1, rd, ops::maddu32(hi_lo32(ctx, 1), lo_lo32(ctx, 1), r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::DIV:
+        set_muldiv(ctx, 0, ops::div32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::DIVU:
+        set_muldiv(ctx, 0, ops::divu32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::DIV1:
+        set_muldiv(ctx, 1, ops::div32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+    case Op::DIVU1:
+        set_muldiv(ctx, 1, ops::divu32(r32(ctx, rs), r32(ctx, rt)));
+        return next();
+
+    // ------------------------------------------------------------------------ loads
+    case Op::LB:
+        set64(ctx, rt, sext8(recomp::rt::mem_read8(ctx, ea)));
+        return next();
+    case Op::LBU:
+        set64(ctx, rt, recomp::rt::mem_read8(ctx, ea));
+        return next();
+    case Op::LH:
+        set64(ctx, rt, sext16(recomp::rt::mem_read16(ctx, ea)));
+        return next();
+    case Op::LHU:
+        set64(ctx, rt, recomp::rt::mem_read16(ctx, ea));
+        return next();
+    case Op::LW:
+        set32(ctx, rt, recomp::rt::mem_read32(ctx, ea));
+        return next();
+    case Op::LWU:
+        set64(ctx, rt, recomp::rt::mem_read32(ctx, ea));
+        return next();
+    case Op::LD:
+        set64(ctx, rt, recomp::rt::mem_read64(ctx, ea));
+        return next();
+    case Op::LQ:  // mem_read128 masks the low 4 address bits
+        set128(ctx, rt, recomp::rt::mem_read128(ctx, ea));
+        return next();
+    case Op::LWL: {
+        const u32 word = recomp::rt::mem_read32(ctx, ea & ~3u);
+        set32(ctx, rt, ops::lwl_merge(word, ea & 3u, r32(ctx, rt)));
+        return next();
+    }
+    case Op::LWR: {
+        const u32 word = recomp::rt::mem_read32(ctx, ea & ~3u);
+        set32(ctx, rt, ops::lwr_merge(word, ea & 3u, r32(ctx, rt)));
+        return next();
+    }
+    case Op::LDL: {
+        const u64 dw = recomp::rt::mem_read64(ctx, ea & ~7u);
+        set64(ctx, rt, ops::ldl_merge(dw, ea & 7u, r64(ctx, rt)));
+        return next();
+    }
+    case Op::LDR: {
+        const u64 dw = recomp::rt::mem_read64(ctx, ea & ~7u);
+        set64(ctx, rt, ops::ldr_merge(dw, ea & 7u, r64(ctx, rt)));
+        return next();
+    }
+
+    // ----------------------------------------------------------------------- stores
+    case Op::SB:
+        recomp::rt::mem_write8(ctx, ea, static_cast<u8>(r32(ctx, rt)));
+        return next();
+    case Op::SH:
+        recomp::rt::mem_write16(ctx, ea, static_cast<u16>(r32(ctx, rt)));
+        return next();
+    case Op::SW:
+        recomp::rt::mem_write32(ctx, ea, r32(ctx, rt));
+        return next();
+    case Op::SD:
+        recomp::rt::mem_write64(ctx, ea, r64(ctx, rt));
+        return next();
+    case Op::SQ:  // mem_write128 masks the low 4 address bits
+        recomp::rt::mem_write128(ctx, ea, ctx->gpr[rt]);
+        return next();
+    case Op::SWL: {
+        const u32 a = ea & ~3u;
+        const u32 mem = recomp::rt::mem_read32(ctx, a);
+        recomp::rt::mem_write32(ctx, a, ops::swl_merge(r32(ctx, rt), ea & 3u, mem));
+        return next();
+    }
+    case Op::SWR: {
+        const u32 a = ea & ~3u;
+        const u32 mem = recomp::rt::mem_read32(ctx, a);
+        recomp::rt::mem_write32(ctx, a, ops::swr_merge(r32(ctx, rt), ea & 3u, mem));
+        return next();
+    }
+    case Op::SDL: {
+        const u32 a = ea & ~7u;
+        const u64 mem = recomp::rt::mem_read64(ctx, a);
+        recomp::rt::mem_write64(ctx, a, ops::sdl_merge(r64(ctx, rt), ea & 7u, mem));
+        return next();
+    }
+    case Op::SDR: {
+        const u32 a = ea & ~7u;
+        const u64 mem = recomp::rt::mem_read64(ctx, a);
+        recomp::rt::mem_write64(ctx, a, ops::sdr_merge(r64(ctx, rt), ea & 7u, mem));
+        return next();
+    }
+
+    // ------------------------------------------------------------------------ jumps
+    case Op::J:
+        return taken(recomp::r5900::branch_target(pc, d));
+    case Op::JAL:
+        set64(ctx, 31, ops::link_address(pc));
+        return taken(recomp::r5900::branch_target(pc, d));
+    case Op::JR:
+        return taken(r32(ctx, rs));
+    case Op::JALR: {
+        const u32 target = r32(ctx, rs);  // read before the link write: rd may equal rs
+        set64(ctx, rd, ops::link_address(pc));
+        return taken(target);
+    }
+
+    // --------------------------------------------------------------------- branches
+    case Op::BEQ:
+    case Op::BEQL:
+        return branch(d, pc, r64(ctx, rs) == r64(ctx, rt));
+    case Op::BNE:
+    case Op::BNEL:
+        return branch(d, pc, r64(ctx, rs) != r64(ctx, rt));
+    case Op::BLEZ:
+    case Op::BLEZL:
+        return branch(d, pc, rs64(ctx, rs) <= 0);
+    case Op::BGTZ:
+    case Op::BGTZL:
+        return branch(d, pc, rs64(ctx, rs) > 0);
+    case Op::BLTZ:
+    case Op::BLTZL:
+        return branch(d, pc, rs64(ctx, rs) < 0);
+    case Op::BGEZ:
+    case Op::BGEZL:
+        return branch(d, pc, rs64(ctx, rs) >= 0);
+    case Op::BLTZAL:
+    case Op::BLTZALL: {  // the link is written whether or not the branch is taken
+        const bool cond = rs64(ctx, rs) < 0;
+        set64(ctx, 31, ops::link_address(pc));
+        return branch(d, pc, cond);
+    }
+    case Op::BGEZAL:
+    case Op::BGEZALL: {
+        const bool cond = rs64(ctx, rs) >= 0;
+        set64(ctx, 31, ops::link_address(pc));
+        return branch(d, pc, cond);
+    }
+    // Coprocessor condition branches need CPCOND0 (DMAC), the FPU condition bit or VU0's
+    // status: none exist at M0, so they are M1 work like the coprocessors themselves.
+    case Op::BC0F:
+    case Op::BC0T:
+    case Op::BC0FL:
+    case Op::BC0TL:
+    case Op::BC1F:
+    case Op::BC1T:
+    case Op::BC1FL:
+    case Op::BC1TL:
+    case Op::BC2F:
+    case Op::BC2T:
+    case Op::BC2FL:
+    case Op::BC2TL:
+        unimplemented(ctx, d, pc);
+        return next();
+
+    // ------------------------------------------------------------------------ traps
+    case Op::TGE:
+        trap_if(ctx, d, pc, rs64(ctx, rs) >= rs64(ctx, rt));
+        return next();
+    case Op::TGEU:
+        trap_if(ctx, d, pc, r64(ctx, rs) >= r64(ctx, rt));
+        return next();
+    case Op::TLT:
+        trap_if(ctx, d, pc, rs64(ctx, rs) < rs64(ctx, rt));
+        return next();
+    case Op::TLTU:
+        trap_if(ctx, d, pc, r64(ctx, rs) < r64(ctx, rt));
+        return next();
+    case Op::TEQ:
+        trap_if(ctx, d, pc, r64(ctx, rs) == r64(ctx, rt));
+        return next();
+    case Op::TNE:
+        trap_if(ctx, d, pc, r64(ctx, rs) != r64(ctx, rt));
+        return next();
+    case Op::TGEI:
+        trap_if(ctx, d, pc, rs64(ctx, rs) >= static_cast<s64>(imm));
+        return next();
+    case Op::TGEIU:
+        trap_if(ctx, d, pc, r64(ctx, rs) >= static_cast<u64>(static_cast<s64>(imm)));
+        return next();
+    case Op::TLTI:
+        trap_if(ctx, d, pc, rs64(ctx, rs) < static_cast<s64>(imm));
+        return next();
+    case Op::TLTIU:
+        trap_if(ctx, d, pc, r64(ctx, rs) < static_cast<u64>(static_cast<s64>(imm)));
+        return next();
+    case Op::TEQI:
+        trap_if(ctx, d, pc, rs64(ctx, rs) == static_cast<s64>(imm));
+        return next();
+    case Op::TNEI:
+        trap_if(ctx, d, pc, rs64(ctx, rs) != static_cast<s64>(imm));
+        return next();
+
+    // ------------------------------------------------------------- syscall / break
+    case Op::SYSCALL:
+        // ps2sdk convention: the syscall number is in $v1 ($3), negative for the i-variants.
+        std::fprintf(stderr, "interp: unhandled syscall %d at pc=0x%08x\n", rs32(ctx, 3), pc);
+        stop(ctx, kExitSyscall);
+        return next();
+    case Op::BREAK:
+        std::fprintf(stderr, "interp: break (code 0x%x) at pc=0x%08x\n", d.code, pc);
+        stop(ctx, kExitBreak);
+        return next();
+
+    // ------------------------------------------------------------------------- COP0
+    case Op::MFC0:
+        set32(ctx, rt, cop0_read(ctx, rd));
+        return next();
+    case Op::MTC0:
+        cop0_write(ctx, rd, r32(ctx, rt));
+        return next();
+    case Op::EI:
+        ctx->cop0_status |= kStatusEie;
+        return next();
+    case Op::DI:
+        ctx->cop0_status &= ~kStatusEie;
+        return next();
+    case Op::ERET:
+        if (!g_logged_eret) {
+            g_logged_eret = true;
+            std::fprintf(stderr, "interp: eret at pc=0x%08x -> epc 0x%08x (EPC/EXL only)\n", pc,
+                         ctx->cop0_epc);
+        }
+        ctx->cop0_status &= ~kStatusExl;
+        return taken(ctx->cop0_epc);
+    case Op::TLBR:
+    case Op::TLBWI:
+    case Op::TLBWR:
+    case Op::TLBP:
+        // No TLB model: the runtime maps the flat KUSEG/KSEG aliases directly (recomp/mem.h).
+        if (!g_logged_tlb) {
+            g_logged_tlb = true;
+            std::fprintf(stderr, "interp: %s at pc=0x%08x ignored (no TLB model)\n",
+                         recomp::r5900::mnemonic(d.op), pc);
+        }
+        return next();
+
+    default:
+        // Every row of the table is either handled above or belongs to a group rejected at the
+        // top of this function. Reaching here means the table grew without this file.
+        unimplemented(ctx, d, pc);
+        return next();
+    }
+}
+
+/// Instruction fetch. Only RAM and the scratchpad hold code; a pc anywhere else (or unaligned)
+/// is a fetch fault that stops the guest with exit code 254.
+bool fetch(Ctx* ctx, u32 pc, u32* word) {
+    if (pc & 3u) {
+        std::fprintf(stderr, "interp: misaligned instruction fetch at pc=0x%08x\n", pc);
+        stop(ctx, kExitFetchFault);
+        return false;
+    }
+    const u8* p = recomp::rt::mem_host_ptr(ctx, pc, 4);
+    if (!p) {
+        std::fprintf(stderr, "interp: instruction fetch from unmapped pc=0x%08x\n", pc);
+        stop(ctx, kExitFetchFault);
+        return false;
+    }
+    std::memcpy(word, p, sizeof *word);
+    return true;
+}
+
+/// One unit: a plain instruction, or a branch/jump together with its delay slot.
+void step(Ctx* ctx) {
+    const u32 pc = ctx->pc;
+    u32 word;
+    if (!fetch(ctx, pc, &word)) return;
+    const Decoded d = recomp::r5900::decode(word);
+    ctx->cycles += d.cycles;
+    const Exec e = exec(ctx, d, pc);
+
+    if (!d.has_delay_slot) {
+        ctx->pc = e.flow == Flow::Taken ? e.target : pc + 4u;
+        return;
+    }
+    if (e.flow == Flow::Annul) {  // branch-likely not taken: the slot never executes
+        ctx->pc = pc + 8u;
+        return;
+    }
+    if (ctx->exited) {  // BCz stubs stop before their slot runs
+        ctx->pc = pc + 4u;
+        return;
+    }
+
+    // Delay slot. Its own control-flow effect (undefined on hardware) is ignored.
+    const u32 slot_pc = pc + 4u;
+    u32 slot_word;
+    if (!fetch(ctx, slot_pc, &slot_word)) return;
+    const Decoded s = recomp::r5900::decode(slot_word);
+    if (s.has_delay_slot && !g_logged_branch_in_slot) {
+        g_logged_branch_in_slot = true;
+        std::fprintf(stderr, "interp: control flow in a delay slot at pc=0x%08x (undefined)\n",
+                     slot_pc);
+    }
+    ctx->cycles += s.cycles;
+    (void)exec(ctx, s, slot_pc);
+    ctx->pc = e.flow == Flow::Taken ? e.target : pc + 8u;
+}
+
+}  // namespace
+
+void interp_step(Ctx* ctx) {
+    if (ctx->exited) return;
+    step(ctx);
+}
+
+u64 interp_run(Ctx* ctx, u64 max_steps) {
+    u64 n = 0;
+    while (!ctx->exited && n < max_steps) {
+        step(ctx);
+        ++n;
+    }
+    return n;
+}
+
+void interp_run_until_known(Ctx* ctx, const EntryTable& table, bool translate) {
+    while (!ctx->exited) {
+        if (translate && lookup(table, ctx->pc) != nullptr) return;
+        step(ctx);
+    }
 }
 
 }  // namespace ps2

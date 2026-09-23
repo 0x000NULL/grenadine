@@ -8,6 +8,7 @@
 #include "ps2/mmio.h"
 #include "recomp/ctx.h"
 #include "recomp/dispatch.h"
+#include "recomp/mem.h"
 #include "recomp/trace.h"
 
 using namespace recomp;
@@ -103,9 +104,11 @@ TEST_CASE("dispatch: run with translate=true records a miss and falls back to th
     Trace trace;
     f.ctx->trace = &trace;
     f.ctx->pc = 0x00100008;  // not in the table
-    // The placeholder interpreter (platforms/ps2/src/interp.cpp) exits with 254 immediately.
+    // A `break` at the miss address stops the interpreter there (exit code 251, see ps2/interp.h)
+    // before it can fall through the zeroed RAM (NOPs) into fn_b's entry.
+    mem_write32(f.ctx, 0x00100008, 0x0000000Du);
     const int rc = run(f.ctx, kTable, true);
-    CHECK(rc == 254);
+    CHECK(rc == 251);
     CHECK(f.ctx->exited);
     CHECK(g_calls_a == 0);
     CHECK(g_calls_b == 0);
@@ -120,8 +123,9 @@ TEST_CASE("dispatch: run with translate=false never calls translated code") {
     Trace trace;
     f.ctx->trace = &trace;
     f.ctx->pc = 0x00100000;  // IS in the table, must be ignored
+    mem_write32(f.ctx, 0x00100000, 0x0000000Du);  // `break`: interpreter exit 251, not fn_a's 9
     const int rc = run(f.ctx, kTable, false);
-    CHECK(rc == 254);
+    CHECK(rc == 251);
     CHECK(g_calls_a == 0);
     CHECK(g_calls_b == 0);
     CHECK(trace.indirect_misses.empty());

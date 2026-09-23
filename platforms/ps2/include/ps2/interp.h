@@ -1,6 +1,19 @@
 // Fallback R5900 interpreter entry point, called by the runtime dispatch loop (recomp/dispatch.h)
 // for any pc that has no translated function. Implemented in platforms/ps2/src/interp.cpp.
+//
+// Scope at M0: the full integer ISA (SPECIAL/REGIMM/primary loads and stores incl. LQ/SQ and
+// the unaligned LWL/LWR/LDL/LDR/SWL/SWR/SDL/SDR family), the pipeline-1 MULT1/DIV1/MADD1 and
+// MFHI1/MFLO1 lanes, SA transfers, COP0 Status/Cause/EPC/Count + EI/DI/ERET, conditional traps.
+// COP1, COP2 macro mode and the MMI (parallel) instructions are decoded but stop the guest with
+// exit code 253 and one stderr line naming the mnemonic; SYSCALL/BREAK stop with 250/251 until
+// the kernel HLE lands (M2). See interp.cpp for the exact register-write rules.
+//
+// Exit codes the interpreter itself produces (ctx->exit_code, with ctx->exited = true):
+//   250  SYSCALL          251  BREAK           252  conditional trap taken
+//   253  unimplemented (COP1 / COP2 / MMI / BCz / TLB)     254  instruction fetch fault
+//   255  Op::Invalid encoding
 #pragma once
+#include "common/types.h"
 #include "recomp/ctx.h"
 #include "recomp/dispatch.h"
 
@@ -8,8 +21,19 @@ namespace ps2 {
 
 /// Interprets from ctx->pc. With `translate` false it runs until ctx->exited. With `translate`
 /// true it returns as soon as ctx->pc equals an address in `table` (or ctx->exited), so the
-/// dispatch loop can hand over to translated code. Advances ctx->cycles per instruction.
+/// dispatch loop can hand over to translated code. Advances ctx->cycles per instruction and
+/// never touches ctx->trace (interpreted cycles show up only in cycles_total).
 void interp_run_until_known(recomp::rt::Ctx* ctx, const recomp::rt::EntryTable& table,
                             bool translate);
+
+/// Executes exactly one instruction at ctx->pc and leaves ctx->pc at the next instruction to
+/// run. A branch or jump executes together with its delay slot as one unit (a not-taken
+/// branch-likely annuls the slot: pc advances by 8 and the slot costs no cycles). Does nothing
+/// once ctx->exited is set.
+void interp_step(recomp::rt::Ctx* ctx);
+
+/// Calls interp_step up to `max_steps` times or until ctx->exited. Returns the number of steps
+/// actually executed. A branch plus its delay slot is one step.
+u64 interp_run(recomp::rt::Ctx* ctx, u64 max_steps);
 
 }  // namespace ps2
