@@ -2,9 +2,10 @@
 // (STATUS.md M1.3, PLAN.md stage 7).
 //
 // For every <dir>/<group>/<name>.elf with a sibling <name>.expected, in each requested mode:
-//   1. build it: ingest -> discover -> lift (translated mode only) -> emit -> link an
-//      x86_64-linux binary, in this process (the same stage calls as `recomp build --rounds 1
-//      --no-package`, without its profile round: the runner runs the binary itself, once);
+//   1. build it in this process: interp mode = ingest -> discover -> emit (no functions) -> link
+//      an x86_64-linux binary; translated mode = the fixed-point loop of `recomp build`
+//      (src/profile/loop.h: discover -> lift -> emit -> link -> profile -> merge the trace, up to
+//      --rounds rounds, default 5), so the reported coverage is the post-loop coverage;
 //   2. run it headless (`--headless --trace`) under a wall-clock timeout (default 60 s);
 //   3. compare its stdout with the .expected byte for byte (LF; no normalisation of any kind).
 // The results become a JSON report, a markdown table and one summary line
@@ -61,15 +62,22 @@ struct BuildOutcome {
     size_t functions = 0;
     size_t lifted = 0;
     size_t tus = 0;
+    /// Translated mode: profile-loop rounds run, whether they reached a fixed point, and the
+    /// coverage after each round (0 / false / empty in interp mode).
+    int rounds_run = 0;
+    bool fixed_point = false;
+    std::vector<double> round_coverage;
 };
 
 /// Builds `tc` in `mode` under `work_dir` (created by the caller). The real one is
 /// pipeline_builder(); the unit test passes stand-ins that write shell scripts.
 using BuildFn = std::function<BuildOutcome(const TestCase& tc, Mode mode, const std::filesystem::path& work_dir)>;
 
-/// The in-process pipeline (stages 1-5, x86_64-linux, one round, no profile) against the recomp
-/// checkout `recomp_root`, ninja capped at `jobs`.
-BuildFn pipeline_builder(const std::filesystem::path& recomp_root, int jobs);
+/// The in-process pipeline against the recomp checkout `recomp_root`, ninja capped at `jobs`:
+/// stages 1-5 for interp mode; for translated mode the profile loop (stages 2-6) with at most
+/// `translated_rounds` rounds, each profile run capped at `timeout_seconds`.
+BuildFn pipeline_builder(const std::filesystem::path& recomp_root, int jobs, int translated_rounds = 5,
+                         int timeout_seconds = 60);
 
 struct Result {
     std::string group;
@@ -91,6 +99,9 @@ struct Result {
     double run_seconds = 0.0;
     size_t functions = 0;
     size_t lifted = 0;
+    int rounds_run = 0;  // translated mode: profile-loop rounds (BuildOutcome)
+    bool fixed_point = false;
+    std::vector<double> round_coverage;
 };
 
 struct Options {
@@ -122,11 +133,12 @@ std::string summary_line(const std::vector<Result>& results);
 
 /// JSON report: {"summary": {...}, "results": [{group, test, mode, built, build_error, exit,
 /// timed_out, pass, first_diff: {line, expected, got} | null, coverage | null, build_seconds,
-/// run_seconds, functions, lifted}, ...]}. Deterministic apart from the two timing fields.
+/// run_seconds, functions, lifted, rounds_run, fixed_point, round_coverage}, ...]}. Deterministic
+/// apart from the two timing fields.
 std::string report_json(const std::vector<Result>& results);
 
 /// Markdown table with one row per result (group, test, mode, exit, pass, first diff, coverage,
-/// build s, run s) followed by the summary line.
+/// build s, run s, rounds) followed by the summary line.
 std::string report_markdown(const std::vector<Result>& results);
 
 }  // namespace recomp::verify::autotests

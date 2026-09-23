@@ -58,7 +58,8 @@ struct EmitResult {
 };
 
 /// Writes the generated sources for `image` and `functions` into `<out_dir>/gen/`. Deterministic:
-/// the same inputs produce byte-identical files. Functions are emitted in entry order whatever
+/// the same inputs produce byte-identical files, and a file that already holds its new text is
+/// left untouched (mtime kept, so the next ninja run skips it). Functions are emitted in entry order whatever
 /// the order of `functions`; two functions with the same entry are an error.
 EmitResult emit(const Image& image, const std::vector<ir::IrFunction>& functions, const EmitOptions& opts);
 

@@ -13,6 +13,7 @@
 #include "lift/ir.h"
 #include "lift/r5900/lift.h"
 #include "link/link.h"
+#include "profile/loop.h"
 #include "profile/profile.h"
 
 namespace recomp::verify::autotests {
@@ -120,6 +121,19 @@ std::string fmt(const char* f, double v) {
     return buf;
 }
 
+/// "-" without a profile loop; otherwise the rounds run, " fp" at a fixed point and the coverage
+/// after each round, e.g. "2 fp (88.5% > 99.0%)".
+std::string rounds_cell(const Result& r) {
+    if (r.rounds_run == 0) return "-";
+    std::string c = std::to_string(r.rounds_run) + (r.fixed_point ? " fp" : "");
+    if (!r.round_coverage.empty()) {
+        c += " (";
+        for (size_t k = 0; k < r.round_coverage.size(); ++k) c += (k ? " > " : "") + fmt("%.1f%%", r.round_coverage[k] * 100.0);
+        c += ")";
+    }
+    return c;
+}
+
 double seconds_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -167,8 +181,9 @@ FirstDiff first_diff(const std::string& got, const std::string& want) {
     return d;
 }
 
-BuildFn pipeline_builder(const fs::path& recomp_root, int jobs) {
-    return [recomp_root, jobs](const TestCase& tc, Mode mode, const fs::path& work_dir) -> BuildOutcome {
+BuildFn pipeline_builder(const fs::path& recomp_root, int jobs, int translated_rounds, int timeout_seconds) {
+    return [recomp_root, jobs, translated_rounds, timeout_seconds](const TestCase& tc, Mode mode,
+                                                                   const fs::path& work_dir) -> BuildOutcome {
         BuildOutcome b;
         link::Target target;
         if (!link::target_from_triple("x86_64-linux", recomp_root, target)) {
@@ -181,37 +196,51 @@ BuildFn pipeline_builder(const fs::path& recomp_root, int jobs) {
             return b;
         }
         const Image& image = ing.image;
-        const Inventory inv = discover(image, nullptr, nullptr);
-        std::vector<ir::IrFunction> fns;
-        if (mode == Mode::Translated) {
-            // Same rule as `recomp build` without --strict: a function that cannot be lifted is
-            // left to the interpreter.
-            for (const Function& f : inv.functions) {
-                ir::LiftInput in;
-                in.entry = f.entry;
-                in.end = f.end;
-                in.name = f.name;
-                in.blocks = f.blocks;
-                ir::IrFunction fn = r5900::lift(image, in, ir::LiftOptions{});
-                if (fn.liftable) fns.push_back(std::move(fn));
-            }
-        }
-        b.functions = inv.functions.size();
-        b.lifted = fns.size();
-        emit::EmitOptions eo;
-        eo.out_dir = work_dir;
-        eo.title = image.title;
-        const emit::EmitResult emitted = emit::emit(image, fns, eo);
-        if (!emitted.ok) {
-            b.error = "emit: " + emitted.error;
-            return b;
-        }
-        b.tus = emitted.tus.size();
         link::LinkOptions lo;
         lo.recomp_root = recomp_root;
         lo.out_dir = work_dir;
         lo.title = image.title;
         lo.jobs = jobs;
+        if (mode == Mode::Translated) {
+            // The same fixed-point loop as `recomp build` (src/profile/loop.h), from scratch (no
+            // prior inventory); non-liftable functions are left to the interpreter as without
+            // --strict. A guest that exits non-zero still yields its round's trace, so a failing
+            // test keeps a coverage figure; run_built judges the final binary.
+            profile::LoopOptions lp;
+            lp.out_dir = work_dir;
+            lp.title = image.title;
+            lp.rounds = translated_rounds;
+            lp.target = target;
+            lp.link = lo;
+            lp.timeout_seconds = timeout_seconds;
+            lp.allow_guest_failure = true;
+            lp.log = nullptr;
+            const profile::LoopResult loop = profile::run_loop(image, lp);
+            b.functions = loop.inv.functions.size();
+            b.lifted = loop.lifted;
+            b.tus = loop.emitted.tus.size();
+            b.rounds_run = loop.rounds_run;
+            b.fixed_point = loop.fixed_point;
+            for (const profile::RoundStats& st : loop.rounds) b.round_coverage.push_back(st.coverage);
+            if (!loop.ok) {
+                b.error = "profile loop round " + std::to_string(loop.rounds_run + 1) + ": " + loop.error;
+                return b;
+            }
+            b.binary = loop.linked.binary;
+            b.ok = true;
+            return b;
+        }
+        const Inventory inv = discover(image, nullptr, nullptr);
+        b.functions = inv.functions.size();
+        emit::EmitOptions eo;
+        eo.out_dir = work_dir;
+        eo.title = image.title;
+        const emit::EmitResult emitted = emit::emit(image, {}, eo);
+        if (!emitted.ok) {
+            b.error = "emit: " + emitted.error;
+            return b;
+        }
+        b.tus = emitted.tus.size();
         const link::LinkResult linked = link::link(emitted, target, lo);
         if (!linked.ok) {
             b.error = "link: " + linked.error;
@@ -282,6 +311,9 @@ std::vector<Result> run_all(const Options& opts, const BuildFn& build, std::FILE
             r.build_seconds = seconds_since(t0);
             r.functions = b.functions;
             r.lifted = b.lifted;
+            r.rounds_run = b.rounds_run;
+            r.fixed_point = b.fixed_point;
+            r.round_coverage = b.round_coverage;
             r.built = b.ok;
             if (!b.ok) r.build_error = first_line(b.error.empty() ? std::string("build failed") : b.error);
             else run_built(tc, b.binary, work, opts.timeout_seconds, r);
@@ -294,6 +326,9 @@ std::vector<Result> run_all(const Options& opts, const BuildFn& build, std::FILE
                 if (r.built && !r.diff.equal) std::fprintf(progress, " first diff line %zu", r.diff.line);
                 std::fprintf(progress, " build %.1fs run %.1fs", r.build_seconds, r.run_seconds);
                 if (mode == Mode::Translated && r.have_trace) std::fprintf(progress, " coverage %.1f%%", r.coverage * 100.0);
+                if (r.rounds_run > 0) {
+                    std::fprintf(progress, " rounds %d%s", r.rounds_run, r.fixed_point ? " (fixed point)" : "");
+                }
                 std::fprintf(progress, "\n");
                 std::fflush(progress);
             }
@@ -356,7 +391,12 @@ std::string report_json(const std::vector<Result>& results) {
         j += ", \"coverage\": " + (r.have_trace ? fmt("%.6f", r.coverage) : std::string("null"));
         j += ", \"build_seconds\": " + fmt("%.2f", r.build_seconds);
         j += ", \"run_seconds\": " + fmt("%.2f", r.run_seconds);
-        j += ", \"functions\": " + std::to_string(r.functions) + ", \"lifted\": " + std::to_string(r.lifted) + "}";
+        j += ", \"functions\": " + std::to_string(r.functions) + ", \"lifted\": " + std::to_string(r.lifted);
+        j += ", \"rounds_run\": " + std::to_string(r.rounds_run);
+        j += std::string(", \"fixed_point\": ") + (r.fixed_point ? "true" : "false");
+        j += ", \"round_coverage\": [";
+        for (size_t k = 0; k < r.round_coverage.size(); ++k) j += (k ? ", " : "") + fmt("%.6f", r.round_coverage[k]);
+        j += "]}";
     }
     j += results.empty() ? "]\n}\n" : "\n  ]\n}\n";
     return j;
@@ -364,8 +404,8 @@ std::string report_json(const std::vector<Result>& results) {
 
 std::string report_markdown(const std::vector<Result>& results) {
     std::string m;
-    m += "| group | test | mode | exit | pass | first diff (line: expected / got) | coverage | build s | run s |\n";
-    m += "|---|---|---|---|---|---|---|---|---|\n";
+    m += "| group | test | mode | exit | pass | first diff (line: expected / got) | coverage | build s | run s | rounds |\n";
+    m += "|---|---|---|---|---|---|---|---|---|---|\n";
     for (const Result& r : results) {
         std::string exit_cell, diff_cell, cov_cell = "-";
         if (!r.built) {
@@ -381,7 +421,7 @@ std::string report_markdown(const std::vector<Result>& results) {
         }
         m += "| " + r.group + " | " + r.name + " | " + mode_name(r.mode) + " | " + exit_cell + " | " +
              (r.pass ? "yes" : "**no**") + " | " + diff_cell + " | " + cov_cell + " | " + fmt("%.1f", r.build_seconds) +
-             " | " + fmt("%.1f", r.run_seconds) + " |\n";
+             " | " + fmt("%.1f", r.run_seconds) + " | " + rounds_cell(r) + " |\n";
     }
     m += "\n" + summary_line(results) + "\n";
     return m;

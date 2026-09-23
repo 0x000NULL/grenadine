@@ -5,6 +5,7 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -593,4 +594,80 @@ TEST_CASE("emit: two emits are byte-identical") {
     CHECK(!read_file(a / "gen" / "manifest.json").empty());
     fs::remove_all(a);
     fs::remove_all(b);
+}
+
+TEST_CASE("emit: a re-emit leaves files whose text did not change untouched (M1.9 round reuse)") {
+    const IngestResult r = ingest(RECOMP_SOURCE_DIR / "tests" / "elf" / "bin" / "hello_sym.elf");
+    REQUIRE_MESSAGE(r.ok, r.error);
+    std::vector<IrFunction> fns = lift_all_symbols(r.image);
+    fns.push_back(lift_words(kSynthBase, kEveryTerm, "every_term"));
+    const fs::path dir = fresh_temp_dir("reemit");
+    EmitOptions o;
+    o.out_dir = dir;
+    const EmitResult first = recomp::emit::emit(r.image, fns, o);
+    REQUIRE(first.ok);
+    REQUIRE(first.tus.size() >= 3);
+
+    // Age every file, then emit again without the synthetic function: only the files whose text
+    // changed (the dispatch table, the manifest) get a new mtime; every other TU keeps its old
+    // one, so ninja does not rebuild it.
+    const auto old_time = fs::file_time_type::clock::now() - std::chrono::hours(24);
+    for (const fs::path& p : first.tus) fs::last_write_time(p, old_time);
+    fs::last_write_time(dir / "gen" / "manifest.json", old_time);
+    const std::string synth_tu = recomp::emit::function_symbol(kSynthBase) + ".cpp";
+    fns.pop_back();
+    const EmitResult second = recomp::emit::emit(r.image, fns, o);
+    REQUIRE(second.ok);
+    CHECK(second.tus.size() + 1 == first.tus.size());
+    for (const fs::path& p : second.tus) {
+        const bool changed = p.filename() == "dispatch_table.cpp";
+        CHECK_MESSAGE((fs::last_write_time(p) != old_time) == changed, p.string());
+    }
+    CHECK(fs::last_write_time(dir / "gen" / "manifest.json") != old_time);
+    // The same inputs again: nothing is rewritten.
+    for (const fs::path& p : second.tus) fs::last_write_time(p, old_time);
+    const EmitResult third = recomp::emit::emit(r.image, fns, o);
+    REQUIRE(third.ok);
+    for (const fs::path& p : third.tus) CHECK(fs::last_write_time(p) == old_time);
+    CHECK(read_file(dir / "gen" / "dispatch_table.cpp").find(synth_tu.substr(0, synth_tu.size() - 4)) ==
+          std::string::npos);
+    fs::remove_all(dir);
+}
+
+TEST_CASE("emit: a branch-likely with an untranslated slot stays native when not taken (M1.9)") {
+    // gcc's divide-by-zero guard: `beql $a1, $zero, +8; break 7`. Taken (divisor 0) the pair
+    // goes to the interpreter at the branch pc; not taken the slot is annulled and translated
+    // code simply continues at branch + 8.
+    constexpr u32 kBreakWord = 0x000001CDu;  // break 0x7
+    const std::vector<u32> words = {
+        addiu(kV0, kZero, 1),  // 0x300000
+        beql(kA1, kZero, 1),   // 0x300004: beqzl $a1 -> 0x30000c
+        kBreakWord,            // 0x300008 likely slot
+        addiu(kV0, kV0, 1),    // 0x30000c
+        jr(kRa),               // 0x300010
+        kNop,                  // 0x300014
+    };
+    const IrFunction fn = lift_words(kSynthBase, words, "div_guard");
+    REQUIRE_MESSAGE(fn.liftable, fn.reason);
+    const std::string text = recomp::emit::emit_function_text(fn);
+    REQUIRE(!text.empty());
+    CHECK(hands_over_at(text, 0x00300004u));             // taken: the pair runs in the interpreter
+    CHECK_FALSE(plain_return_to(text, 0x00300004u));
+    CHECK(text.find("const bool cond = ctx->gpr[5].d[0] == 0ull;") != std::string::npos);
+    CHECK(text.find("// not taken: the delay slot is annulled") != std::string::npos);
+    CHECK(text.find("goto B_0030000c;") != std::string::npos);  // not taken: native fallthrough
+    CHECK(text.find("taken branch-likely, its delay slot is not translated") != std::string::npos);
+
+    // A non-likely branch always runs its slot: the pair still hands over unconditionally.
+    const std::vector<u32> plain = {
+        beq(kA1, kZero, 1),  // 0x300000
+        kBreakWord,          // 0x300004 slot
+        jr(kRa),             // 0x300008
+        kNop,
+    };
+    const IrFunction fp = lift_words(kSynthBase, plain, "plain_guard");
+    REQUIRE_MESSAGE(fp.liftable, fp.reason);
+    const std::string tp = recomp::emit::emit_function_text(fp);
+    CHECK(hands_over_at(tp, 0x00300000u));
+    CHECK(tp.find("not taken: the delay slot is annulled") == std::string::npos);
 }

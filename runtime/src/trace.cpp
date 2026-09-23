@@ -24,6 +24,7 @@ bool write_list(std::FILE* f, const std::vector<u32>& v) {
 
 void trace_record_interp_entry(Trace* trace, u32 pc) { insert_unique(trace->interp_entries, pc); }
 void trace_record_indirect_miss(Trace* trace, u32 pc) { insert_unique(trace->indirect_misses, pc); }
+void trace_record_interp_cycles(Trace* trace, u32 pc, u64 n) { trace->interp_cycles[pc] += n; }
 
 bool trace_write_json(const Trace& trace, const char* path) {
     std::FILE* f = std::fopen(path, "wb");
@@ -34,6 +35,16 @@ bool trace_write_json(const Trace& trace, const char* path) {
     ok = ok && write_list(f, trace.interp_entries);
     ok = ok && std::fputs(",\"indirect_misses\":", f) != EOF;
     ok = ok && write_list(f, trace.indirect_misses);
+    if (!trace.interp_cycles.empty()) {
+        ok = ok && std::fputs(",\"interp_cycles\":[", f) != EOF;
+        bool first = true;
+        for (const auto& [pc, n] : trace.interp_cycles) {
+            ok = ok && std::fprintf(f, first ? "[%u,%llu]" : ",[%u,%llu]", static_cast<unsigned>(pc),
+                                    static_cast<unsigned long long>(n)) >= 0;
+            first = false;
+        }
+        ok = ok && std::fputc(']', f) != EOF;
+    }
     ok = ok && std::fputs(",\"vu_uploads\":[],\"dyn_code\":[]}\n", f) != EOF;
     ok = std::fclose(f) == 0 && ok;
     return ok;

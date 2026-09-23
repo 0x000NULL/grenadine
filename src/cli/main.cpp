@@ -19,6 +19,7 @@
 #include "lift/r5900/lift.h"
 #include "link/link.h"
 #include "package/package.h"
+#include "profile/loop.h"
 #include "profile/profile.h"
 #include "recomp/trace.h"
 #include "verify/autotests.h"
@@ -200,53 +201,6 @@ bool path_within(const fs::path& p, const fs::path& base) {
     return *rel.begin() != "..";
 }
 
-/// Interpreter entries of `trace` that are not already a block start of some function in
-/// `inv`: the code the profile round found that the inventory did not know.
-size_t new_entries(const recomp::Inventory& inv, const recomp::rt::Trace& trace) {
-    size_t n = 0;
-    for (const recomp::u32 pc : trace.interp_entries) {
-        bool known = false;
-        for (const recomp::Function& f : inv.functions) {
-            if (pc < f.entry || pc >= f.end) continue;
-            known = std::binary_search(f.blocks.begin(), f.blocks.end(), pc);
-            break;
-        }
-        if (!known) ++n;
-    }
-    return n;
-}
-
-/// Lifts every function of `inv` (none with --no-translate); non-liftable ones are skipped with
-/// a note (they run in the interpreter) unless `strict`, which returns false.
-bool lift_all(const recomp::Image& image, const recomp::Inventory& inv, bool no_translate, bool strict,
-              std::vector<recomp::ir::IrFunction>& fns, size_t& lifted) {
-    fns.clear();
-    lifted = 0;
-    if (no_translate) return true;
-    recomp::ir::LiftOptions lopts;
-    lopts.strict = strict;
-    for (const recomp::Function& f : inv.functions) {
-        recomp::ir::LiftInput in;
-        in.entry = f.entry;
-        in.end = f.end;
-        in.name = f.name;
-        in.blocks = f.blocks;
-        recomp::ir::IrFunction fn = recomp::r5900::lift(image, in, lopts);
-        if (!fn.liftable) {
-            if (strict) {
-                std::fprintf(stderr, "recomp: %s @0x%08x is not liftable: %s\n", f.name.c_str(), f.entry, fn.reason.c_str());
-                return false;
-            }
-            std::fprintf(stderr, "lift: skipping %s @0x%08x (%s); it runs in the interpreter\n", f.name.c_str(), f.entry,
-                         fn.reason.c_str());
-            continue;
-        }
-        ++lifted;
-        fns.push_back(std::move(fn));
-    }
-    return true;
-}
-
 }  // namespace build_detail
 
 int cmd_build(int argc, char** argv) {
@@ -365,81 +319,31 @@ int cmd_build(int argc, char** argv) {
     lopts.title = title;
     lopts.jobs = jobs;
 
-    // Stages 2-6, to a fixed point.
-    recomp::Inventory inv;              // what the current round built from
-    recomp::Inventory merged;           // inv + the current round's trace
-    bool have_merged = false;
-    recomp::rt::Trace last_trace;
-    bool have_trace = false;
-    std::vector<recomp::ir::IrFunction> fns;
-    size_t lifted = 0;
-    recomp::emit::EmitResult emitted;
-    recomp::link::LinkResult linked_linux;
-    recomp::profile::ProfileResult prof;
-    fs::path last_stdout;
-    fs::path last_trace_path;
-    int rounds_run = 0;
-    bool fixed_point = false;
-    for (int r = 1; r <= rounds; ++r) {
-        // Stage 2.
-        inv = recomp::discover(image, have_prior ? &prior : nullptr, have_trace ? &last_trace : nullptr);
-        std::fprintf(stderr, "discover: %s\n", recomp::discover_summary(inv).c_str());
-
-        // Stage 3.
-        if (!lift_all(image, inv, no_translate, strict, fns, lifted)) return 1;
-
-        // Stage 4.
-        recomp::emit::EmitOptions eopts;
-        eopts.out_dir = out_dir;
-        eopts.title = title;
-        emitted = recomp::emit::emit(image, fns, eopts);
-        if (!emitted.ok) {
-            std::fprintf(stderr, "recomp: %s\n", emitted.error.c_str());
-            return 1;
-        }
-
-        // Stage 5 (Linux, for profiling; it is also the deliverable for --target x86_64-linux).
-        lopts.build_dir = build_dir_for(linux_target, true);
-        linked_linux = recomp::link::link(emitted, linux_target, lopts);
-        if (!linked_linux.ok) {
-            std::fprintf(stderr, "recomp: %s\n", linked_linux.error.c_str());
-            return 1;
-        }
-
-        // Stage 6.
-        recomp::profile::ProfileOptions popts;
-        popts.binary = linked_linux.binary;
-        popts.trace_path = out_dir / "profile" / ("round" + std::to_string(r) + ".trace.json");
-        popts.stdout_capture = out_dir / "profile" / ("round" + std::to_string(r) + ".stdout");
-        prof = recomp::profile::profile(popts);
-        if (!prof.ok) {
-            std::fprintf(stderr, "recomp: %s\n", prof.error.c_str());
-            return 1;
-        }
-        if (prof.exit_code != 0) {
-            std::fprintf(stderr, "recomp: profile round %d: %s exited %d (stderr in %s)\n", r,
-                         slashes(linked_linux.binary).c_str(), prof.exit_code, slashes(popts.stdout_capture.string() + ".err").c_str());
-            return 1;
-        }
-        last_stdout = popts.stdout_capture;
-        last_trace_path = popts.trace_path;
-        rounds_run = r;
-        const size_t fresh = new_entries(inv, prof.trace);
-        std::fprintf(stderr, "round %d: functions=%zu lifted=%zu coverage=%.2f%% new_entries=%zu\n", r, inv.functions.size(),
-                     lifted, prof.coverage * 100.0, fresh);
-        if (no_translate) break;
-
-        // Feed the trace back. A fixed point is a trace that teaches discover nothing.
-        merged = recomp::discover(image, &inv, &prof.trace);
-        have_merged = true;
-        fixed_point = recomp::inventory_diff(inv, merged).empty();
-        if (fixed_point) break;
-        if (prof.coverage >= 0.999 && fresh == 0) break;
-        prior = merged;
-        have_prior = true;
-        last_trace = prof.trace;
-        have_trace = true;
+    // Stages 2-6, to a fixed point (src/profile/loop.h, shared with the autotests runner).
+    recomp::profile::LoopOptions loop_opts;
+    loop_opts.out_dir = out_dir;
+    loop_opts.title = title;
+    loop_opts.rounds = rounds;
+    loop_opts.no_translate = no_translate;
+    loop_opts.strict = strict;
+    loop_opts.target = linux_target;
+    loop_opts.link = lopts;
+    loop_opts.link.build_dir = build_dir_for(linux_target, true);
+    loop_opts.prior = have_prior ? &prior : nullptr;
+    const recomp::profile::LoopResult loop = recomp::profile::run_loop(image, loop_opts);
+    if (!loop.ok) {
+        std::fprintf(stderr, "recomp: %s\n", loop.error.c_str());
+        return 1;
     }
+    const recomp::Inventory& inv = loop.inv;
+    const size_t lifted = loop.lifted;
+    const recomp::emit::EmitResult& emitted = loop.emitted;
+    const recomp::link::LinkResult& linked_linux = loop.linked;
+    const recomp::profile::ProfileResult& prof = loop.prof;
+    const fs::path& last_stdout = loop.last_stdout;
+    const fs::path& last_trace_path = loop.last_trace_path;
+    const int rounds_run = loop.rounds_run;
+    const bool fixed_point = loop.fixed_point;
 
     // Stage 5 for the real target when it is not the Linux build already in hand: the .exe is
     // cross-linked once from the converged emit.
@@ -466,8 +370,7 @@ int cmd_build(int argc, char** argv) {
 
     // Artifacts: inventory.json (everything known: next build's prior), trace.json (last
     // round), build.json.
-    const recomp::Inventory& final_inv = have_merged ? merged : inv;
-    if (!recomp::inventory_save(final_inv, inventory_path)) {
+    if (!recomp::inventory_save(loop.final_inv, inventory_path)) {
         std::fprintf(stderr, "recomp: cannot write %s\n", slashes(inventory_path).c_str());
         return 1;
     }
@@ -488,6 +391,14 @@ int cmd_build(int argc, char** argv) {
     bj += "  \"rounds_run\": " + std::to_string(rounds_run) + ",\n";
     bj += std::string("  \"fixed_point\": ") + (fixed_point ? "true" : "false") + ",\n";
     bj += std::string("  \"coverage\": ") + coverage_buf + ",\n";
+    // Coverage after each profile round, in order (the last one is "coverage").
+    bj += "  \"round_coverage\": [";
+    for (size_t i = 0; i < loop.rounds.size(); ++i) {
+        char rb[32];
+        std::snprintf(rb, sizeof rb, "%s%.6f", i ? ", " : "", loop.rounds[i].coverage);
+        bj += rb;
+    }
+    bj += "],\n";
     bj += "  \"cycles_total\": " + std::to_string(prof.trace.cycles_total) + ",\n";
     bj += "  \"cycles_translated\": " + std::to_string(prof.trace.cycles_translated) + ",\n";
     bj += "  \"functions_total\": " + std::to_string(inv.functions.size()) + ",\n";
@@ -529,10 +440,11 @@ int cmd_build(int argc, char** argv) {
 }
 
 // `recomp verify --autotests <dir> [--mode interp|translated|both] [--out <dir>] [--jobs N]
-// [--timeout S]`: the ps2autotests conformance runner (src/verify/autotests.h). Every
-// <dir>/<group>/<name>.elf with a sibling .expected is built in each mode (stages 1-5, in this
-// process; --jobs caps ninja, default 3), run headless under a --timeout (default 60 s) and its
-// stdout compared with the .expected byte for byte. Writes <out>/autotests.json and
+// [--timeout S] [--rounds N]`: the ps2autotests conformance runner (src/verify/autotests.h).
+// Every <dir>/<group>/<name>.elf with a sibling .expected is built in each mode (in this
+// process; --jobs caps ninja, default 3; translated mode runs the profile loop of `recomp build`
+// for up to --rounds rounds, default 5, cap 5), run headless under a --timeout (default 60 s) and
+// its stdout compared with the .expected byte for byte. Writes <out>/autotests.json and
 // <out>/autotests.md (--out defaults to out/autotests), prints the markdown table and the
 // summary line `autotests: interp P/N translated P/N` on stdout, progress on stderr. Exit 0 when
 // every test was attempted (whatever passed; gating on the counts is the caller's job), 1 when
@@ -545,11 +457,13 @@ int cmd_verify_autotests(int argc, char** argv) {
     std::string out_arg = "out/autotests";
     int jobs = 3;
     int timeout = 60;
+    int rounds = 5;
     bool bad = false;
     for (int i = 2; i < argc; ++i) {
         const char* a = argv[i];
         const bool has_value = i + 1 < argc;
         if (std::strcmp(a, "--autotests") == 0 && has_value) dir_arg = argv[++i];
+        else if (std::strcmp(a, "--rounds") == 0 && has_value) rounds = std::atoi(argv[++i]);
         else if (std::strcmp(a, "--mode") == 0 && has_value) mode_arg = argv[++i];
         else if (std::strcmp(a, "--out") == 0 && has_value) out_arg = argv[++i];
         else if (std::strcmp(a, "--jobs") == 0 && has_value) jobs = std::atoi(argv[++i]);
@@ -561,10 +475,10 @@ int cmd_verify_autotests(int argc, char** argv) {
     else if (mode_arg == "translated") opts.modes = {at::Mode::Translated};
     else if (mode_arg == "both") opts.modes = {at::Mode::Interp, at::Mode::Translated};
     else bad = true;
-    if (bad || dir_arg.empty() || jobs < 1 || timeout < 1) {
+    if (bad || dir_arg.empty() || jobs < 1 || timeout < 1 || rounds < 1) {
         std::fprintf(stderr,
                      "usage: recomp verify --autotests <dir> [--mode interp|translated|both] [--out <dir>] [--jobs N]\n"
-                     "                     [--timeout seconds]\n");
+                     "                     [--timeout seconds] [--rounds N]\n");
         return 2;
     }
     const fs::path root = recomp::link::find_recomp_root();
@@ -579,7 +493,8 @@ int cmd_verify_autotests(int argc, char** argv) {
         std::fprintf(stderr, "recomp: no <group>/<name>.elf with a sibling .expected under %s\n", dir_arg.c_str());
         return 1;
     }
-    const std::vector<at::Result> results = at::run_all(opts, at::pipeline_builder(root, jobs), stderr);
+    const std::vector<at::Result> results =
+        at::run_all(opts, at::pipeline_builder(root, jobs, std::min(rounds, 5), timeout), stderr);
     const std::string md = at::report_markdown(results);
     const fs::path json_path = opts.out / "autotests.json";
     const fs::path md_path = opts.out / "autotests.md";
@@ -707,6 +622,7 @@ int usage(std::FILE* to) {
                  "                    [--dist <dir>] [--no-package]\n"
                  "       recomp verify <binary> [--expect <file>] [--work <dir>]\n"
                  "       recomp verify --autotests <dir> [--mode interp|translated|both] [--out <dir>] [--jobs N]\n"
+                 "                     [--timeout seconds] [--rounds N]\n"
                  "       recomp ingest|discover|lift|emit|link|profile|package ...\n"
                  "targets: x86_64-linux, x86_64-windows\n",
                  recomp::version_string());

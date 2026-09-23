@@ -262,3 +262,44 @@ TEST_CASE("autotests: run_all builds, runs and compares every test in every mode
     CHECK(summary_line({}) == "autotests: no tests");
     fs::remove_all(dir);
 }
+
+TEST_CASE("autotests: the profile-loop rounds of a translated build reach the result and both reports (M1.9)") {
+    const fs::path dir = fs::temp_directory_path() / "recomp-autotests-rounds";
+    fs::remove_all(dir);
+    const fs::path tests = dir / "tests";
+    REQUIRE(write_file(tests / "ee" / "pass.elf", "elf"));
+    REQUIRE(write_file(tests / "ee" / "pass.expected", "one\n"));
+    const BuildFn fake = [&](const TestCase&, Mode mode, const fs::path& work) -> BuildOutcome {
+        BuildOutcome b;
+        b.binary = write_fake_game(work / "game.sh", "printf 'one\n'; exit 0", 100, mode == Mode::Translated ? 99 : 0);
+        b.ok = true;
+        if (mode == Mode::Translated) {
+            b.rounds_run = 2;
+            b.fixed_point = true;
+            b.round_coverage = {0.885, 0.99};
+        }
+        return b;
+    };
+    Options opts;
+    opts.dir = tests;
+    opts.out = dir / "out";
+    opts.modes = {Mode::Interp, Mode::Translated};
+    const std::vector<Result> rs = run_all(opts, fake, nullptr);
+    REQUIRE(rs.size() == 2);
+    CHECK(rs[0].rounds_run == 0);
+    CHECK(rs[1].rounds_run == 2);
+    CHECK(rs[1].fixed_point);
+    REQUIRE(rs[1].round_coverage.size() == 2);
+    CHECK(rs[1].coverage == doctest::Approx(0.99));
+
+    const std::string md = report_markdown(rs);
+    CHECK(md.find("| build s | run s | rounds |\n") != std::string::npos);
+    CHECK(md.find("| ee | pass | interp | 0 | yes |  | - |") != std::string::npos);
+    CHECK(md.find(" | - |\n") != std::string::npos);                    // interp: no loop
+    CHECK(md.find(" | 2 fp (88.5% > 99.0%) |\n") != std::string::npos);  // translated
+    const std::string json = report_json(rs);
+    CHECK(json.find("\"rounds_run\": 2, \"fixed_point\": true, \"round_coverage\": [0.885000, 0.990000]") !=
+          std::string::npos);
+    CHECK(json.find("\"rounds_run\": 0, \"fixed_point\": false, \"round_coverage\": []") != std::string::npos);
+    fs::remove_all(dir);
+}

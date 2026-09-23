@@ -23,6 +23,28 @@ EntryFn lookup(const EntryTable& table, u32 pc) {
     return nullptr;
 }
 
+namespace {
+
+/// One interpreter unit, its cycles attributed to its pc in Trace::interp_cycles.
+void step_traced(Ctx* ctx) {
+    const u32 pc = ctx->pc;
+    const u64 c0 = ctx->cycles;
+    ps2::interp_step(ctx);
+    trace_record_interp_cycles(ctx->trace, pc, ctx->cycles - c0);
+}
+
+/// ps2::interp_run_until_known, plus the per-pc cycle histogram when a trace is recorded and
+/// translation is on (the only case in which interpreted cycles are "missed" coverage).
+void run_until_known(Ctx* ctx, const EntryTable& table, bool translate) {
+    if (!ctx->trace || !translate) {
+        ps2::interp_run_until_known(ctx, table, translate);
+        return;
+    }
+    while (!ctx->exited && lookup(table, ctx->pc) == nullptr) step_traced(ctx);
+}
+
+}  // namespace
+
 int run(Ctx* ctx, const EntryTable& table, bool translate) {
     while (!ctx->exited) {
         if (translate && ctx->handover != 0) {
@@ -30,9 +52,13 @@ int run(Ctx* ctx, const EntryTable& table, bool translate) {
             // would re-enter that code when pc is also one of its block starts, which hands over
             // again, forever (M1.13, DECISIONS #15). Interpret at least one unit first.
             ctx->handover = 0;
-            if (ctx->trace) trace_record_interp_entry(ctx->trace, ctx->pc);
-            ps2::interp_step(ctx);
-            ps2::interp_run_until_known(ctx, table, translate);
+            if (ctx->trace) {
+                trace_record_interp_entry(ctx->trace, ctx->pc);
+                step_traced(ctx);
+            } else {
+                ps2::interp_step(ctx);
+            }
+            run_until_known(ctx, table, translate);
             continue;
         }
         if (translate) {
@@ -43,7 +69,7 @@ int run(Ctx* ctx, const EntryTable& table, bool translate) {
             if (ctx->trace) trace_record_indirect_miss(ctx->trace, ctx->pc);
         }
         if (ctx->trace) trace_record_interp_entry(ctx->trace, ctx->pc);
-        ps2::interp_run_until_known(ctx, table, translate);
+        run_until_known(ctx, table, translate);
     }
     ps2::mmio_flush(ctx);
     if (ctx->trace) ctx->trace->cycles_total = ctx->cycles;

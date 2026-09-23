@@ -289,6 +289,35 @@ private:
         line(fmt("RECOMP_RETURN_TO(ctx, 0x%08xu);", pc));
     }
 
+    /// A branch-likely at `pc` (the second-to-last instruction of `b`) whose delay slot this
+    /// emitter does not translate, e.g. gcc's divide-by-zero guard `beql $div, $zero, +8; break
+    /// 7`. The slot runs only when the branch is taken, so the not-taken path (the common one)
+    /// stays native and only the taken path hands the pair over at the branch pc, where the
+    /// interpreter evaluates the condition again (it only reads registers) and writes the link
+    /// itself (M1.9: every guarded division used to hand over). Emits nothing and returns false
+    /// when `pc` is not such a pair. BC0xL keeps the plain hand-over (no CPCOND0 yet).
+    bool likely_slot_guard(const IrBlock& b, u32 pc, u32 cyc, const char* why, bool show_branch) {
+        if (!b.has_delay_slot || b.insts.size() < 2) return false;
+        const IrInst& t = b.insts[b.insts.size() - 2];
+        if (t.pc != pc || t.d.group != Group::BranchLikely) return false;
+        if (t.d.op == Op::BC0FL || t.d.op == Op::BC0TL) return false;
+        if (show_branch) line("// " + disasm(t));
+        line("// " + disasm(b.insts.back()));
+        open();
+        line("const bool cond = " + branch_cond(t.d) + ";");
+        line("if (cond) {");
+        ++indent_;
+        handover(t.pc, cyc, why);
+        --indent_;
+        line("}");
+        line("// not taken: the delay slot is annulled");
+        if (t.d.op == Op::BLTZALL || t.d.op == Op::BGEZALL) set_gpr(31, link_literal(t.pc));
+        cycles(cyc + t.d.cycles);
+        transfer(t.pc + 8u);
+        close();
+        return true;
+    }
+
     /// After a store: the write may have hit the debug exit port.
     void exit_check(u32 cyc_after, const std::string& next_expr) {
         line("if (ctx->exited) {");
@@ -386,24 +415,28 @@ private:
         switch (d.op) {
         case Op::TGE:
             return same ? "true" : rs64(d.rs) + " >= " + rs64(d.rt);
-        case Op::TGEU:
-            return same ? "true" : r64(d.rs) + " >= " + r64(d.rt);
+        case Op::TGEU:  // rt = $zero: unsigned >= 0, always true (no -Wtype-limits tautology)
+            return same || d.rt == 0 ? "true" : r64(d.rs) + " >= " + r64(d.rt);
         case Op::TLT:
             return same ? "false" : rs64(d.rs) + " < " + rs64(d.rt);
-        case Op::TLTU:
-            return same ? "false" : r64(d.rs) + " < " + r64(d.rt);
+        case Op::TLTU:  // rt = $zero: unsigned < 0, always false
+            return same || d.rt == 0 ? "false" : r64(d.rs) + " < " + r64(d.rt);
         case Op::TEQ:
             return same ? "true" : r64(d.rs) + " == " + r64(d.rt);
         case Op::TNE:
             return same ? "false" : r64(d.rs) + " != " + r64(d.rt);
         case Op::TGEI:
             return d.rs == 0 ? (0 >= imm ? "true" : "false") : rs64(d.rs) + fmt(" >= %d", int(imm));
+        // Unsigned against 0: always true / always false, folded here so the generated code has
+        // no tautological comparison (-Wtype-limits in game.cmake's -Wextra; found by the fuzzer).
         case Op::TGEIU:
-            return d.rs == 0 ? (imm == 0 ? "true" : "false") : r64(d.rs) + " >= " + imm_u64(imm);
+            if (imm == 0) return "true";
+            return d.rs == 0 ? "false" : r64(d.rs) + " >= " + imm_u64(imm);
         case Op::TLTI:
             return d.rs == 0 ? (0 < imm ? "true" : "false") : rs64(d.rs) + fmt(" < %d", int(imm));
         case Op::TLTIU:
-            return d.rs == 0 ? (imm != 0 ? "true" : "false") : r64(d.rs) + " < " + imm_u64(imm);
+            if (imm == 0) return "false";
+            return d.rs == 0 ? "true" : r64(d.rs) + " < " + imm_u64(imm);
         case Op::TEQI:
             return d.rs == 0 ? (imm == 0 ? "true" : "false") : rs64(d.rs) + fmt(" == %d", int(imm));
         case Op::TNEI:
@@ -1286,9 +1319,11 @@ private:
             transfer(b.fallthrough);
             break;
         case Term::Unimplemented:
+            if (likely_slot_guard(b, b.target, cyc, "taken branch-likely, its delay slot is not translated", true)) break;
             handover(b.target, cyc, "untranslated instruction (COP2 / ERET / BCz slot pair)");
             break;
         case Term::Invalid:
+            if (likely_slot_guard(b, b.target, cyc, "taken branch-likely, its delay slot is an invalid encoding", true)) break;
             handover(b.target, cyc, "invalid encoding");
             break;
         case Term::Syscall: {
@@ -1352,6 +1387,7 @@ private:
         // A slot the emitter would not translate: the interpreter runs the pair from the
         // branch, before any link write or target read happens here.
         if (slot && hands_over(slot->d)) {
+            if (likely_slot_guard(b, t.pc, cyc, "taken branch-likely, its delay slot is not translated", false)) return;
             line("// " + disasm(*slot));
             handover(t.pc, cyc, "delay slot holds an untranslated instruction");
             return;
@@ -1473,7 +1509,24 @@ private:
 
 // ------------------------------------------------------------------------------ file helpers
 
+/// True when `path` exists and holds exactly `text`.
+bool same_content(const std::filesystem::path& path, const std::string& text) {
+    std::FILE* f = std::fopen(path.string().c_str(), "rb");
+    if (!f) return false;
+    std::string have;
+    char buf[65536];
+    std::size_t n;
+    while (have.size() <= text.size() && (n = std::fread(buf, 1, sizeof buf, f)) > 0) have.append(buf, n);
+    const bool ok = std::ferror(f) == 0;
+    std::fclose(f);
+    return ok && have == text;
+}
+
+/// Writes `text` to `path` unless the file already holds exactly that text. Leaving an unchanged
+/// file untouched keeps its mtime, so a profile round rebuilds only the TUs whose text changed
+/// (M1.9: rounds 2+ of the fixed-point loop recompiled every TU before).
 bool write_file(const std::filesystem::path& path, const std::string& text, std::string& error) {
+    if (same_content(path, text)) return true;
     std::FILE* f = std::fopen(path.string().c_str(), "wb");
     if (!f) {
         error = "cannot open " + path.string() + " for writing";

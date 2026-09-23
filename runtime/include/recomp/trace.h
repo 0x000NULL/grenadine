@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,16 +23,25 @@ struct Trace {
     /// PCs that missed the entry table while translation was on. Sorted ascending, no
     /// duplicates.
     std::vector<u32> indirect_misses;
+    /// Optional diagnostic (M1.9): cycles the interpreter executed while translation was on,
+    /// keyed by the pc of the unit (instruction, or branch + delay slot) that spent them. Empty
+    /// in --no-translate runs. Written to trace.json as "interp_cycles" only when non-empty; its
+    /// sum is cycles_total - cycles_translated. Stage 2 ignores it: it explains what keeps
+    /// cycles out of translated code.
+    std::map<u32, u64> interp_cycles;
 };
 
 /// Record an interpreter entry / indirect miss at `pc`. Each pc is stored once.
 void trace_record_interp_entry(Trace* trace, u32 pc);
 void trace_record_indirect_miss(Trace* trace, u32 pc);
+/// Adds `n` interpreted cycles to the unit at `pc` (Trace::interp_cycles).
+void trace_record_interp_cycles(Trace* trace, u32 pc, u64 n);
 
 /// Writes the trace as JSON, deterministic byte for byte:
 ///   {"cycles_total":N,"cycles_translated":N,"interp_entries":[..],"indirect_misses":[..],
 ///    "vu_uploads":[],"dyn_code":[]}
-/// PCs are decimal integers, ascending. Returns false if the file could not be written.
+/// PCs are decimal integers, ascending. When interp_cycles is non-empty,
+/// `"interp_cycles":[[pc,cycles],..]` (ascending pc) follows "indirect_misses". Returns false if the file could not be written.
 bool trace_write_json(const Trace& trace, const char* path);
 
 /// Tolerant reader of trace_write_json's format for stage 2: fills `interp_entries` and

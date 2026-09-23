@@ -262,3 +262,61 @@ TEST_CASE("dispatch: trace dedupes and writes deterministic sorted JSON") {
 
     CHECK_FALSE(trace_write_json(empty, "/nonexistent-dir-recomp/trace.json"));
 }
+
+TEST_CASE("dispatch: interpreted cycles are attributed per unit pc while translating (M1.9)") {
+    Fixture f;
+    g_calls_self = 0;
+    Trace trace;
+    f.ctx->trace = &trace;
+    f.ctx->pc = kSelf;
+    mem_write32(f.ctx, kSelf, 0x24020005u);      // addiu $v0, $zero, 5
+    mem_write32(f.ctx, kSelf + 4, 0x24030006u);  // addiu $v1, $zero, 6
+    CHECK(run(f.ctx, kSelfTable, true) == 7);
+    // Both handed-over instructions, one entry each; together they are exactly the cycles that
+    // are not translated.
+    REQUIRE(trace.interp_cycles.size() == 2);
+    CHECK(trace.interp_cycles.count(kSelf) == 1);
+    CHECK(trace.interp_cycles.count(kSelf + 4) == 1);
+    u64 sum = 0;
+    for (const auto& [pc, n] : trace.interp_cycles) sum += n;
+    CHECK(sum == trace.cycles_total - trace.cycles_translated);
+    CHECK(sum == 2);
+
+    // A miss (not a hand-over) is attributed the same way.
+    Fixture g;
+    Trace t2;
+    g.ctx->trace = &t2;
+    g.ctx->pc = 0x00100008;
+    mem_write32(g.ctx, 0x00100008, 0x24020001u);  // addiu $v0, $zero, 1
+    mem_write32(g.ctx, 0x0010000C, 0x0000000Du);  // break: exit 251
+    CHECK(run(g.ctx, kTable, true) == 251);
+    REQUIRE(t2.interp_cycles.size() == 2);
+    CHECK(t2.interp_cycles.begin()->first == 0x00100008);
+
+    // Interpreter-only runs record no histogram (every cycle is interpreted by definition).
+    Fixture h;
+    Trace t3;
+    h.ctx->trace = &t3;
+    h.ctx->pc = 0x00100000;
+    mem_write32(h.ctx, 0x00100000, 0x0000000Du);
+    CHECK(run(h.ctx, kTable, false) == 251);
+    CHECK(t3.interp_cycles.empty());
+}
+
+TEST_CASE("dispatch: trace JSON carries interp_cycles only when recorded") {
+    Trace t;
+    t.cycles_total = 10;
+    t.cycles_translated = 4;
+    trace_record_interp_entry(&t, 0x00100000);
+    trace_record_interp_cycles(&t, 0x00100004, 2);
+    trace_record_interp_cycles(&t, 0x00100000, 3);
+    trace_record_interp_cycles(&t, 0x00100000, 1);
+    const char* path = "recomp_dispatch_test_trace_hist.json";
+    REQUIRE(trace_write_json(t, path));
+    const std::string got = read_file(path);
+    std::remove(path);
+    CHECK(got ==
+          "{\"cycles_total\":10,\"cycles_translated\":4,\"interp_entries\":[1048576],"
+          "\"indirect_misses\":[],\"interp_cycles\":[[1048576,4],[1048580,2]],"
+          "\"vu_uploads\":[],\"dyn_code\":[]}\n");
+}

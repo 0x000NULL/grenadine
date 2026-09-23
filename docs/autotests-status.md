@@ -9,11 +9,17 @@ historical M1.1 baseline.
 Measured trees: the interpreter section below is `87ddbc0` plus the M1.6 / M1.15 / ee/lsu
 changes (COP0 model incl. performance counters, EE-visible VU memory, the LWR upper-word rule;
 DECISIONS.md #16), linux-release in `build/t28`, ninja -j3, `recomp-build` container. The
-translated section is still the historical M1.12 run on `6beb670` (see there).
+translated section is the M1.9 run (DECISIONS.md #18): `474d399` plus the M1.9 working tree,
+linux-release in `build/t30`, ninja -j3, with the profile loop (`--rounds 5`).
 
 Regenerate:
 
-    recomp verify --autotests tests/elf/bin/autotests --mode interp|translated|both --out <dir> [--jobs 3]
+    recomp verify --autotests tests/elf/bin/autotests --mode interp|translated|both --out <dir> [--jobs 3] [--rounds 5]
+
+Translated mode builds every ELF with the same fixed-point profile loop as `recomp build`
+(src/profile/loop.h, at most `--rounds` rounds, default 5): coverage and pass/fail are those of
+the converged binary, and the `rounds` column lists the rounds run, `fp` when they reached a fixed
+point, and the coverage after each round.
 
 It writes `<dir>/autotests.json` and `<dir>/autotests.md` and prints the summary line. `make check`
 runs interp mode only, as ctest `autotests_interp_gate`, which fails when the interp pass count
@@ -23,6 +29,7 @@ progress in. Lowering it needs a DECISIONS.md entry (CONTRIBUTING.md rule 3).
 ## Summary
 
     autotests: interp 23/24
+    autotests: translated 23/24   (coverage 99.0%-99.9% per ELF, fixed point in 2 rounds on all 24)
 
 ## Interpreter (`--mode interp`)
 
@@ -66,38 +73,58 @@ ee/lsu (`lwr` keeps rt's bits 63..32 unless it loads the whole word), ee_cop0/pe
 
 ## Translated (`--mode translated`)
 
-Stopped after 2 of 24 tests. Until the M1.13 dispatcher-livelock fix lands,
-translated runs time out, and each build competes with other builds for the 16 GB VM. The
-full translated pass is rerun after M1.13 is committed.
+`recomp verify --autotests tests/elf/bin/autotests --mode translated --out build/t30/at --jobs 3
+--rounds 5`, 83 min wall for all 24 (cold ccache for the generated TUs after the runtime header
+change, and a concurrent fuzzer build in the same VM). Build s is the whole loop (both rounds).
 
-| group | test | mode | exit | pass | first diff (line: expected / got) | coverage | build s | run s |
-|---|---|---|---|---|---|---|---|---|
-| ee | alu | translated | 124 (timeout) | **no** | L1: stdout empty (`<end of output>`) | n/a (killed before the trace was written) | 36.1 | 60.0 |
-| ee | branch | translated | 124 (timeout) | **no** | L1: stdout empty (`<end of output>`) | n/a (killed before the trace was written) | 44.5 | 60.0 |
-| ee | branchdelay | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee | lsu | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee | lsudelay | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee | muldiv | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_cop0 | performance | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | arithmetic | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | branch | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | branchdelay | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | compare | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | convert | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | fcr | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | muldiv | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | sqrt | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_fpu | transfer | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_simd | arithmetic | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_simd | compare | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_simd | funnel | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_simd | logic | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_simd | muldiv | translated | not run (pending M1.13) | - | - | - | - | - |
-| ee_simd | shuffle | translated | not run (pending M1.13) | - | - | - | - | - |
-| vu0_macro | integer | translated | not run (pending M1.13) | - | - | - | - | - |
-| vu0_macro | transfer | translated | not run (pending M1.13) | - | - | - | - | - |
+| group | test | mode | exit | pass | first diff (line: expected / got) | coverage | build s | run s | rounds |
+|---|---|---|---|---|---|---|---|---|---|
+| ee | alu | translated | 0 | yes |  | 99.7% | 146.2 | 0.0 | 2 fp (93.3% > 99.7%) |
+| ee | branch | translated | 0 | yes |  | 99.1% | 318.8 | 0.0 | 2 fp (88.6% > 99.1%) |
+| ee | branchdelay | translated | 0 | yes |  | 99.2% | 173.8 | 0.0 | 2 fp (93.6% > 99.2%) |
+| ee | lsu | translated | 0 | yes |  | 99.7% | 235.4 | 0.0 | 2 fp (95.6% > 99.7%) |
+| ee | lsudelay | translated | 0 | yes |  | 99.1% | 137.9 | 0.0 | 2 fp (98.7% > 99.1%) |
+| ee | muldiv | translated | 0 | yes |  | 99.8% | 366.8 | 0.0 | 2 fp (96.3% > 99.8%) |
+| ee_cop0 | performance | translated | 0 | yes |  | 99.1% | 494.3 | 0.0 | 2 fp (93.9% > 99.1%) |
+| ee_fpu | arithmetic | translated | 0 | yes |  | 99.8% | 271.4 | 0.2 | 2 fp (98.2% > 99.8%) |
+| ee_fpu | branch | translated | 0 | yes |  | 99.0% | 156.6 | 0.0 | 2 fp (91.4% > 99.0%) |
+| ee_fpu | branchdelay | translated | 0 | yes |  | 99.0% | 144.3 | 0.0 | 2 fp (97.3% > 99.0%) |
+| ee_fpu | compare | translated | 0 | yes |  | 99.7% | 231.2 | 0.0 | 2 fp (97.7% > 99.7%) |
+| ee_fpu | convert | translated | 0 | yes |  | 99.8% | 121.5 | 0.0 | 2 fp (97.9% > 99.8%) |
+| ee_fpu | fcr | translated | 0 | yes |  | 99.7% | 137.7 | 0.0 | 2 fp (95.4% > 99.7%) |
+| ee_fpu | muldiv | translated | 0 | yes |  | 99.8% | 153.1 | 0.0 | 2 fp (98.2% > 99.8%) |
+| ee_fpu | sqrt | translated | 0 | yes |  | 99.8% | 137.2 | 0.0 | 2 fp (98.1% > 99.8%) |
+| ee_fpu | transfer | translated | 0 | yes |  | 99.6% | 173.3 | 0.0 | 2 fp (97.0% > 99.6%) |
+| ee_simd | arithmetic | translated | 0 | yes |  | 99.7% | 292.5 | 0.0 | 2 fp (93.3% > 99.7%) |
+| ee_simd | compare | translated | 0 | yes |  | 99.7% | 192.9 | 0.0 | 2 fp (93.3% > 99.7%) |
+| ee_simd | funnel | translated | 0 | yes |  | 99.6% | 284.5 | 0.0 | 2 fp (95.2% > 99.6%) |
+| ee_simd | logic | translated | 0 | yes |  | 99.7% | 126.6 | 0.0 | 2 fp (93.2% > 99.7%) |
+| ee_simd | muldiv | translated | 0 | yes |  | 99.9% | 159.7 | 0.0 | 2 fp (96.0% > 99.9%) |
+| ee_simd | shuffle | translated | 0 | yes |  | 99.7% | 127.3 | 0.0 | 2 fp (93.8% > 99.7%) |
+| vu0_macro | integer | translated | 0 | yes |  | 99.3% | 200.3 | 0.0 | 2 fp (91.0% > 99.3%) |
+| vu0_macro | transfer | translated | 253 | **no** | L15: `TPC's value after executing VU subroutine: 0000001f` / `<end of output>` | 99.5% | 211.2 | 0.0 | 2 fp (96.6% > 99.5%) |
 
-Both translated runs produced no stdout. Their last stderr lines were
-`recomp: unhandled mmio write 0x10000800`, preceded by
-`kernel: AddIntcHandler (16) HLE: recorded; ...`. The guest then spun until the timeout. Build
-times are with a warm ccache (a cold translated build is ~5-6 min, per docs/autotests-baseline.md).
+autotests: translated 23/24
+
+Failures, triage:
+- vu0_macro/transfer: exit 253 at VCALLMS (M5, DECISIONS.md #13), as in interp mode. Its
+  coverage still counts: 99.5%.
+
+Coverage (M1.9): every ELF reaches >= 95% at a fixed point in 2 rounds; 23 of 24 are >= 99.0%
+(ee_fpu/branch is 98.95%, rounded to 99.0% above). Round 1 is static discovery alone (88.6%-98.7%);
+round 2 adds the code the trace found (function pointers, indirect-jump targets and the resume
+points after hand-overs). What is left is, on every ELF, only kernel-HLE plumbing, measured with
+the trace's `interp_cycles` histogram (DECISIONS.md #18):
+- SYSCALL instructions: 1 interpreted cycle per syscall (the HLE work itself costs 0 cycles),
+  0.11%-0.84% of all cycles;
+- the interrupt-return trampoline in the EE kernel area (0x7E000, not part of the image),
+  0.03%-0.27%.
+Nothing else is interpreted: no non-liftable function (ee/branchdelay's and ee_fpu/branchdelay's
+branch-in-delay-slot functions contribute 0 interpreted cycles in these runs) and no untranslated code
+reached through a function pointer or jump table after round 2.
+
+Before the M1.9 change the same loop (tool at `474d399`) also converged in 2 rounds but left
+98.84%-99.64% (ee/muldiv, ee_simd/muldiv and 6 others below 99%): gcc's divide-by-zero guard
+`beql $div, $zero, +8; break 7` handed every division over to the interpreter, because the BREAK
+in the likely slot made the whole pair untranslated. The emitter now keeps the not-taken path
+native (ee/muldiv 98.84% -> 99.84%).
