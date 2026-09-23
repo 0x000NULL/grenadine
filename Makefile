@@ -25,7 +25,11 @@ shell:
 	$(COMPOSE) run --rm build bash
 else
 # ----------------------------------------------------------- container side
+# JOBS caps ninja so several agents can build concurrently inside the 6-CPU / 16 GB Docker VM
+# (two unbounded builds at once have already OOM-restarted the VM, DECISIONS #9).
 BUILD_DIR ?= build
+JOBS ?= 3
+NINJA := ninja -j$(JOBS)
 REL := $(BUILD_DIR)/linux-release
 CHK := $(BUILD_DIR)/linux-check
 WIN := $(BUILD_DIR)/win-release
@@ -42,12 +46,12 @@ $(WIN)/build.ninja: CMakeLists.txt CMakePresets.json cmake/toolchain-x86_64-wind
 	cmake --preset win-release -B $(WIN)
 
 build: $(REL)/build.ninja
-	ninja -C $(REL)
+	$(NINJA) -C $(REL)
 
 check: configure
-	ninja -C $(CHK)
-	ninja -C $(REL)
-	ninja -C $(WIN)
+	$(NINJA) -C $(CHK)
+	$(NINJA) -C $(REL)
+	$(NINJA) -C $(WIN)
 	mkdir -p runs
 	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 	  ctest --test-dir $(CHK) --output-on-failure 2>&1 | tee runs/check.log
