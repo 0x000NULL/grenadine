@@ -177,16 +177,26 @@ bool is_recomp_root(const fs::path& dir) {
 }
 
 fs::path find_recomp_root() {
-    const fs::path exe_dir = executable_dir();
-    if (!exe_dir.empty()) {
-        const fs::path r = root_above(exe_dir);
-        if (!r.empty()) return r;
-    }
+    // 1. Explicit override.
     if (const char* env = std::getenv("RECOMP_ROOT")) {
         std::error_code ec;
         const fs::path r = fs::weakly_canonical(fs::path(env), ec);
         if (!ec && is_recomp_root(r)) return r;
         if (is_recomp_root(fs::path(env))) return fs::path(env);
+    }
+    // 2. The checkout this tool was compiled from (dev builds; may be gone for a shipped tool,
+    //    in which case the walk from the executable below takes over).
+#ifdef RECOMP_BUILD_SOURCE_DIR
+    {
+        const fs::path r(RECOMP_BUILD_SOURCE_DIR);
+        if (is_recomp_root(r)) return r;
+    }
+#endif
+    // 3. Walk up from the executable (build/<preset>/recomp inside a checkout).
+    const fs::path exe_dir = executable_dir();
+    if (!exe_dir.empty()) {
+        const fs::path r = root_above(exe_dir);
+        if (!r.empty()) return r;
     }
     std::error_code ec;
     const fs::path cwd = fs::current_path(ec);

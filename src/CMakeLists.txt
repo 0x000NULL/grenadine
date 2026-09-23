@@ -19,6 +19,9 @@ add_library(recomp_core STATIC ${RECOMP_CORE_SOURCES} common/version.cpp)
 target_include_directories(recomp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(recomp_core PUBLIC recomp_ps2)
 recomp_strict(recomp_core)
+# The checkout this tool was built from: a candidate for link::find_recomp_root() so a build tree
+# outside the source tree (tools/verify-head.sh) still resolves cmake/game.cmake correctly.
+target_compile_definitions(recomp_core PRIVATE RECOMP_BUILD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if(RECOMP_DISC)
   # ISO/CUE/CHD ingest (src/ingest/disc, vendored libchdr). RECOMP_DISC is the compile-time
   # switch the disc sources and their tests key on; it is defined only when the option is ON.
