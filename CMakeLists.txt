@@ -22,11 +22,11 @@ add_subdirectory(src)
 if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
   enable_testing()
   add_subdirectory(tests/unit)
-  # End to end (STATUS.md 14): hello.elf -> `recomp build` -> native binary -> stdout == expected,
-  # translated and 100%-interpreter. The game is built by stage 5 with the plain gcc toolchain
-  # file, never with this tree's sanitizer flags. ${CMAKE_BINARY_DIR}/e2e keeps every artifact
-  # on the build volume.
-  foreach(mode default notranslate)
+  # End to end (STATUS.md 14-16): hello.elf -> `recomp build` -> native binary -> stdout == expected,
+  # translated, 100%-interpreter, and through the profile loop to a fixed point (+ verify +
+  # package). The game is built by stage 5 with the plain gcc toolchain file, never with this
+  # tree's sanitizer flags. ${CMAKE_BINARY_DIR}/e2e keeps every artifact on the build volume.
+  foreach(mode default notranslate loop)
     set(_e2e_name e2e_hello_linux)
     if(NOT mode STREQUAL "default")
       string(APPEND _e2e_name "_${mode}")

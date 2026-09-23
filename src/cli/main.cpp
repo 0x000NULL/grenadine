@@ -18,7 +18,10 @@
 #include "ingest/ingest.h"
 #include "lift/r5900/lift.h"
 #include "link/link.h"
+#include "package/package.h"
+#include "profile/profile.h"
 #include "recomp/trace.h"
+#include "verify/verify.h"
 
 namespace {
 
@@ -131,11 +134,22 @@ int cmd_lift(int argc, char** argv) {
 }
 
 // `recomp build <rom|elf> --platform ps2 --target <triple> [--out out] [--rounds N]
-// [--no-translate] [--strict] [--jobs N] [--build-dir <dir>]`: the whole pipeline. At M0 that is
-// one round: ingest -> discover (seeded by <out>/<title>/inventory.json when present) -> lift
-// every function -> emit into <out>/<title>/gen -> link for the target -> inventory.json +
-// build.json. `--no-translate` lifts nothing, so the binary runs 100% in the interpreter
-// (CONTRIBUTING.md rule 5). Stage 6 (profile) will fill build.json's coverage and rounds later.
+// [--no-translate] [--strict] [--jobs N] [--build-dir <dir>] [--expect <file>] [--dist <dir>]
+// [--no-package]`: the whole pipeline.
+//
+// Round r (r <= --rounds, default and cap 5): ingest once, then discover (seeded by
+// <out>/<title>/inventory.json when present, plus everything earlier rounds learned) -> lift
+// every function -> emit into <out>/<title>/gen -> link an x86_64-linux binary -> profile it
+// headless (stage 6) -> merge its trace back into the inventory. The loop stops at a fixed point
+// (the trace taught discover nothing) or when coverage is >= 99.9% with no new interpreter
+// entries. Profiling always runs the Linux build: for --target x86_64-windows the .exe is
+// cross-linked once from the converged emit (DECISIONS.md #10). `--no-translate` lifts nothing,
+// so the binary runs 100% in the interpreter (CONTRIBUTING.md rule 5) and there is one round.
+//
+// Then stage 7 (`--expect <file>`: the last profile round's stdout must equal the file byte for
+// byte; the build exits 1 when it does not) and stage 8 (dist/<triple>/<title>/ under --dist,
+// default <recomp root>/dist; `--no-package` skips it). Artifacts under <out>/<title>/:
+// inventory.json (final), trace.json (last round), build.json, profile/round<r>.*.
 namespace build_detail {
 
 namespace fs = std::filesystem;
@@ -185,6 +199,53 @@ bool path_within(const fs::path& p, const fs::path& base) {
     return *rel.begin() != "..";
 }
 
+/// Interpreter entries of `trace` that are not already a block start of some function in
+/// `inv`: the code the profile round found that the inventory did not know.
+size_t new_entries(const recomp::Inventory& inv, const recomp::rt::Trace& trace) {
+    size_t n = 0;
+    for (const recomp::u32 pc : trace.interp_entries) {
+        bool known = false;
+        for (const recomp::Function& f : inv.functions) {
+            if (pc < f.entry || pc >= f.end) continue;
+            known = std::binary_search(f.blocks.begin(), f.blocks.end(), pc);
+            break;
+        }
+        if (!known) ++n;
+    }
+    return n;
+}
+
+/// Lifts every function of `inv` (none with --no-translate); non-liftable ones are skipped with
+/// a note (they run in the interpreter) unless `strict`, which returns false.
+bool lift_all(const recomp::Image& image, const recomp::Inventory& inv, bool no_translate, bool strict,
+              std::vector<recomp::ir::IrFunction>& fns, size_t& lifted) {
+    fns.clear();
+    lifted = 0;
+    if (no_translate) return true;
+    recomp::ir::LiftOptions lopts;
+    lopts.strict = strict;
+    for (const recomp::Function& f : inv.functions) {
+        recomp::ir::LiftInput in;
+        in.entry = f.entry;
+        in.end = f.end;
+        in.name = f.name;
+        in.blocks = f.blocks;
+        recomp::ir::IrFunction fn = recomp::r5900::lift(image, in, lopts);
+        if (!fn.liftable) {
+            if (strict) {
+                std::fprintf(stderr, "recomp: %s @0x%08x is not liftable: %s\n", f.name.c_str(), f.entry, fn.reason.c_str());
+                return false;
+            }
+            std::fprintf(stderr, "lift: skipping %s @0x%08x (%s); it runs in the interpreter\n", f.name.c_str(), f.entry,
+                         fn.reason.c_str());
+            continue;
+        }
+        ++lifted;
+        fns.push_back(std::move(fn));
+    }
+    return true;
+}
+
 }  // namespace build_detail
 
 int cmd_build(int argc, char** argv) {
@@ -194,9 +255,12 @@ int cmd_build(int argc, char** argv) {
     std::string target_triple;
     std::string out_root = "out";
     std::string build_dir_arg;
-    int rounds = 1;
+    std::string expect_arg;
+    std::string dist_arg;
+    int rounds = 5;
     int jobs = 3;
     bool no_translate = false;
+    bool no_package = false;
     bool strict = false;
     bool bad = false;
     for (int i = 2; i < argc; ++i) {
@@ -206,9 +270,12 @@ int cmd_build(int argc, char** argv) {
         else if (std::strcmp(a, "--target") == 0 && has_value) target_triple = argv[++i];
         else if (std::strcmp(a, "--out") == 0 && has_value) out_root = argv[++i];
         else if (std::strcmp(a, "--build-dir") == 0 && has_value) build_dir_arg = argv[++i];
+        else if (std::strcmp(a, "--expect") == 0 && has_value) expect_arg = argv[++i];
+        else if (std::strcmp(a, "--dist") == 0 && has_value) dist_arg = argv[++i];
         else if (std::strcmp(a, "--rounds") == 0 && has_value) rounds = std::atoi(argv[++i]);
         else if (std::strcmp(a, "--jobs") == 0 && has_value) jobs = std::atoi(argv[++i]);
         else if (std::strcmp(a, "--no-translate") == 0) no_translate = true;
+        else if (std::strcmp(a, "--no-package") == 0) no_package = true;
         else if (std::strcmp(a, "--strict") == 0) strict = true;
         else if (a[0] == '-' || input) bad = true;
         else input = a;
@@ -217,6 +284,7 @@ int cmd_build(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: recomp build <rom|elf> --platform ps2 --target <triple> [--out out] [--rounds N]\n"
                      "                    [--no-translate] [--strict] [--jobs N] [--build-dir <dir>]\n"
+                     "                    [--expect <file>] [--dist <dir>] [--no-package]\n"
                      "targets:");
         for (const std::string& t : recomp::link::known_triples()) std::fprintf(stderr, " %s", t.c_str());
         std::fprintf(stderr, "\n");
@@ -236,6 +304,17 @@ int cmd_build(int argc, char** argv) {
         std::fprintf(stderr, "recomp: unknown target '%s' (x86_64-linux, x86_64-windows)\n", target_triple.c_str());
         return 1;
     }
+    // Profiling runs the Linux build inside the container whatever the target is.
+    recomp::link::Target linux_target;
+    if (!recomp::link::target_from_triple("x86_64-linux", root, linux_target)) {
+        std::fprintf(stderr, "recomp: no x86_64-linux target for profiling\n");
+        return 1;
+    }
+    const bool cross = target.triple != linux_target.triple;
+    // The fixed-point loop is capped at 5 rounds (PLAN.md stage 6); --no-translate has nothing
+    // to converge.
+    rounds = std::min(rounds, 5);
+    if (no_translate) rounds = 1;
 
     // Stage 1.
     const recomp::IngestResult ing = recomp::ingest(input);
@@ -247,107 +326,256 @@ int cmd_build(int argc, char** argv) {
     const std::string& title = image.title;
     const fs::path out_dir = fs::path(out_root) / title;
     std::error_code ec;
-    fs::create_directories(out_dir, ec);
+    fs::create_directories(out_dir / "profile", ec);
     if (ec) {
-        std::fprintf(stderr, "recomp: cannot create %s: %s\n", slashes(out_dir).c_str(), ec.message().c_str());
+        std::fprintf(stderr, "recomp: cannot create %s: %s\n", slashes(out_dir / "profile").c_str(), ec.message().c_str());
         return 1;
     }
 
-    // Stage 2, seeded by the previous round's inventory when there is one.
+    // Stage 2 is seeded by the previous build's inventory when there is one.
     const fs::path inventory_path = out_dir / "inventory.json";
     recomp::Inventory prior;
-    const bool have_prior = fs::is_regular_file(inventory_path, ec);
+    bool have_prior = fs::is_regular_file(inventory_path, ec);
     if (have_prior && !recomp::inventory_load(inventory_path, prior)) {
         std::fprintf(stderr, "recomp: cannot read prior inventory %s\n", slashes(inventory_path).c_str());
         return 1;
     }
-    const recomp::Inventory inv = recomp::discover(image, have_prior ? &prior : nullptr, nullptr);
-    std::fprintf(stderr, "discover: %s\n", recomp::discover_summary(inv).c_str());
 
-    // Stage 3: every discovered function, unless --no-translate.
-    std::vector<recomp::ir::IrFunction> fns;
-    size_t lifted = 0;
-    if (!no_translate) {
-        recomp::ir::LiftOptions lopts;
-        lopts.strict = strict;
-        for (const recomp::Function& f : inv.functions) {
-            recomp::ir::LiftInput in;
-            in.entry = f.entry;
-            in.end = f.end;
-            in.name = f.name;
-            in.blocks = f.blocks;
-            recomp::ir::IrFunction fn = recomp::r5900::lift(image, in, lopts);
-            if (!fn.liftable) {
-                if (strict) {
-                    std::fprintf(stderr, "recomp: %s @0x%08x is not liftable: %s\n", f.name.c_str(), f.entry, fn.reason.c_str());
-                    return 1;
-                }
-                std::fprintf(stderr, "lift: skipping %s @0x%08x (%s); it runs in the interpreter\n", f.name.c_str(),
-                             f.entry, fn.reason.c_str());
-                continue;
-            }
-            ++lifted;
-            fns.push_back(std::move(fn));
+    // Stage 5 build directories. Object files stay on the build volume (<root>/build) unless
+    // out_dir already is there (the e2e tests' case), in which case link's default
+    // <out_dir>/build/<triple> is used. The Linux profiling build gets its own directory when
+    // the target is Windows: the triple is part of the path in both default cases, and an
+    // explicit --build-dir gets a "-profile" sibling.
+    auto build_dir_for = [&](const recomp::link::Target& t, bool profiling) -> fs::path {
+        if (!build_dir_arg.empty()) {
+            return profiling && cross ? fs::path(build_dir_arg + "-profile") : fs::path(build_dir_arg);
         }
-    }
-
-    // Stage 4.
-    recomp::emit::EmitOptions eopts;
-    eopts.out_dir = out_dir;
-    eopts.title = title;
-    const recomp::emit::EmitResult emitted = recomp::emit::emit(image, fns, eopts);
-    if (!emitted.ok) {
-        std::fprintf(stderr, "recomp: %s\n", emitted.error.c_str());
-        return 1;
-    }
-
-    // Stage 5. Object files stay on the build volume (<root>/build) unless out_dir already is
-    // there (the e2e test's case), in which case link's default <out_dir>/build/<triple> is used.
+        if (path_within(out_dir, root / "build")) return {};
+        // Keyed by the absolute output directory so two builds of the same title in different
+        // --out dirs never share a CMake cache (the e2e tests build hello several ways).
+        char tag[24];
+        std::snprintf(tag, sizeof tag, "%016llx",
+                      static_cast<unsigned long long>(std::hash<std::string>{}(out_dir.generic_string())));
+        return root / "build" / "out" / (title + "-" + tag) / t.triple;
+    };
     recomp::link::LinkOptions lopts;
     lopts.recomp_root = root;
     lopts.out_dir = out_dir;
     lopts.title = title;
     lopts.jobs = jobs;
-    if (!build_dir_arg.empty()) lopts.build_dir = build_dir_arg;
-    else if (!path_within(out_dir, root / "build")) {
-        // Object files stay on the (fast, named-volume) build tree, keyed by the absolute output
-        // directory so two builds of the same title in different --out dirs never share a CMake
-        // cache (the e2e tests build hello twice, translated and --no-translate).
-        char tag[24];
-        std::snprintf(tag, sizeof tag, "%016llx",
-                      static_cast<unsigned long long>(std::hash<std::string>{}(out_dir.generic_string())));
-        lopts.build_dir = root / "build" / "out" / (title + "-" + tag) / target.triple;
-    }
-    const recomp::link::LinkResult linked = recomp::link::link(emitted, target, lopts);
-    if (!linked.ok) {
-        std::fprintf(stderr, "recomp: %s\n", linked.error.c_str());
-        return 1;
+
+    // Stages 2-6, to a fixed point.
+    recomp::Inventory inv;              // what the current round built from
+    recomp::Inventory merged;           // inv + the current round's trace
+    bool have_merged = false;
+    recomp::rt::Trace last_trace;
+    bool have_trace = false;
+    std::vector<recomp::ir::IrFunction> fns;
+    size_t lifted = 0;
+    recomp::emit::EmitResult emitted;
+    recomp::link::LinkResult linked_linux;
+    recomp::profile::ProfileResult prof;
+    fs::path last_stdout;
+    fs::path last_trace_path;
+    int rounds_run = 0;
+    bool fixed_point = false;
+    for (int r = 1; r <= rounds; ++r) {
+        // Stage 2.
+        inv = recomp::discover(image, have_prior ? &prior : nullptr, have_trace ? &last_trace : nullptr);
+        std::fprintf(stderr, "discover: %s\n", recomp::discover_summary(inv).c_str());
+
+        // Stage 3.
+        if (!lift_all(image, inv, no_translate, strict, fns, lifted)) return 1;
+
+        // Stage 4.
+        recomp::emit::EmitOptions eopts;
+        eopts.out_dir = out_dir;
+        eopts.title = title;
+        emitted = recomp::emit::emit(image, fns, eopts);
+        if (!emitted.ok) {
+            std::fprintf(stderr, "recomp: %s\n", emitted.error.c_str());
+            return 1;
+        }
+
+        // Stage 5 (Linux, for profiling; it is also the deliverable for --target x86_64-linux).
+        lopts.build_dir = build_dir_for(linux_target, true);
+        linked_linux = recomp::link::link(emitted, linux_target, lopts);
+        if (!linked_linux.ok) {
+            std::fprintf(stderr, "recomp: %s\n", linked_linux.error.c_str());
+            return 1;
+        }
+
+        // Stage 6.
+        recomp::profile::ProfileOptions popts;
+        popts.binary = linked_linux.binary;
+        popts.trace_path = out_dir / "profile" / ("round" + std::to_string(r) + ".trace.json");
+        popts.stdout_capture = out_dir / "profile" / ("round" + std::to_string(r) + ".stdout");
+        prof = recomp::profile::profile(popts);
+        if (!prof.ok) {
+            std::fprintf(stderr, "recomp: %s\n", prof.error.c_str());
+            return 1;
+        }
+        if (prof.exit_code != 0) {
+            std::fprintf(stderr, "recomp: profile round %d: %s exited %d (stderr in %s)\n", r,
+                         slashes(linked_linux.binary).c_str(), prof.exit_code, slashes(popts.stdout_capture.string() + ".err").c_str());
+            return 1;
+        }
+        last_stdout = popts.stdout_capture;
+        last_trace_path = popts.trace_path;
+        rounds_run = r;
+        const size_t fresh = new_entries(inv, prof.trace);
+        std::fprintf(stderr, "round %d: functions=%zu lifted=%zu coverage=%.2f%% new_entries=%zu\n", r, inv.functions.size(),
+                     lifted, prof.coverage * 100.0, fresh);
+        if (no_translate) break;
+
+        // Feed the trace back. A fixed point is a trace that teaches discover nothing.
+        merged = recomp::discover(image, &inv, &prof.trace);
+        have_merged = true;
+        fixed_point = recomp::inventory_diff(inv, merged).empty();
+        if (fixed_point) break;
+        if (prof.coverage >= 0.999 && fresh == 0) break;
+        prior = merged;
+        have_prior = true;
+        last_trace = prof.trace;
+        have_trace = true;
     }
 
-    // Artifacts: inventory.json (next round's prior) and build.json.
-    if (!recomp::inventory_save(inv, inventory_path)) {
+    // Stage 5 for the real target when it is not the Linux build already in hand: the .exe is
+    // cross-linked once from the converged emit.
+    recomp::link::LinkResult linked = linked_linux;
+    if (cross) {
+        lopts.build_dir = build_dir_for(target, false);
+        linked = recomp::link::link(emitted, target, lopts);
+        if (!linked.ok) {
+            std::fprintf(stderr, "recomp: %s\n", linked.error.c_str());
+            return 1;
+        }
+    }
+
+    // Stage 7: the last profile round's stdout against --expect.
+    std::string verify_mode = "none";
+    bool verify_pass = true;
+    std::string verify_detail;
+    if (!expect_arg.empty()) {
+        verify_mode = "stdout";
+        const recomp::verify::VerifyReport rep = recomp::verify::verify_stdout(last_stdout, expect_arg);
+        verify_pass = rep.pass;
+        verify_detail = rep.detail;
+    }
+
+    // Artifacts: inventory.json (everything known: next build's prior), trace.json (last
+    // round), build.json.
+    const recomp::Inventory& final_inv = have_merged ? merged : inv;
+    if (!recomp::inventory_save(final_inv, inventory_path)) {
         std::fprintf(stderr, "recomp: cannot write %s\n", slashes(inventory_path).c_str());
         return 1;
     }
+    fs::copy_file(last_trace_path, out_dir / "trace.json", fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        std::fprintf(stderr, "recomp: cannot write %s: %s\n", slashes(out_dir / "trace.json").c_str(), ec.message().c_str());
+        return 1;
+    }
+    const fs::path dist_root = dist_arg.empty() ? root / "dist" : fs::path(dist_arg);
+    const fs::path dist_dir = dist_root / target.triple / title;
+    const bool will_package = !no_package && verify_pass;
+    char coverage_buf[32];
+    std::snprintf(coverage_buf, sizeof coverage_buf, "%.6f", prof.coverage);
     std::string bj;
     bj += "{\n";
     bj += "  \"title\": \"" + json_escape(title) + "\",\n";
     bj += "  \"target\": \"" + json_escape(target.triple) + "\",\n";
+    bj += "  \"rounds_run\": " + std::to_string(rounds_run) + ",\n";
+    bj += std::string("  \"fixed_point\": ") + (fixed_point ? "true" : "false") + ",\n";
+    bj += std::string("  \"coverage\": ") + coverage_buf + ",\n";
+    bj += "  \"cycles_total\": " + std::to_string(prof.trace.cycles_total) + ",\n";
+    bj += "  \"cycles_translated\": " + std::to_string(prof.trace.cycles_translated) + ",\n";
     bj += "  \"functions_total\": " + std::to_string(inv.functions.size()) + ",\n";
     bj += "  \"functions_lifted\": " + std::to_string(lifted) + ",\n";
     bj += "  \"tus\": " + std::to_string(emitted.tus.size()) + ",\n";
     bj += "  \"binary\": \"" + json_escape(slashes(linked.binary)) + "\",\n";
-    bj += "  \"rounds\": 1,\n";
-    bj += "  \"coverage\": null\n";
+    bj += "  \"verify\": {\"mode\": \"" + verify_mode + "\", \"pass\": " + (verify_pass ? "true" : "false") +
+          ", \"expected\": \"" + json_escape(expect_arg.empty() ? "" : slashes(expect_arg)) + "\"},\n";
+    bj += "  \"package\": \"" + json_escape(will_package ? slashes(dist_dir) : "") + "\"\n";
     bj += "}\n";
     const fs::path build_json = out_dir / "build.json";
     if (!write_text(build_json, bj)) {
         std::fprintf(stderr, "recomp: cannot write %s\n", slashes(build_json).c_str());
         return 1;
     }
-    std::printf("build: %s %s functions=%zu lifted=%zu tus=%zu binary=%s\n", title.c_str(), target.triple.c_str(),
-                inv.functions.size(), lifted, emitted.tus.size(), slashes(linked.binary).c_str());
+    std::printf("build: %s %s functions=%zu lifted=%zu tus=%zu rounds=%d fixed_point=%s coverage=%.2f%% binary=%s\n",
+                title.c_str(), target.triple.c_str(), inv.functions.size(), lifted, emitted.tus.size(), rounds_run,
+                fixed_point ? "yes" : "no", prof.coverage * 100.0, slashes(linked.binary).c_str());
+    if (verify_mode != "none") {
+        std::printf("verify: stdout %s (%s)\n", verify_pass ? "pass" : "FAIL", slashes(expect_arg).c_str());
+        if (!verify_pass) {
+            std::fprintf(stderr, "recomp: %s\n", verify_detail.c_str());
+            return 1;
+        }
+    }
+
+    // Stage 8.
+    if (will_package) {
+        std::string perr;
+        const fs::path packaged =
+            recomp::package::package(linked.binary, title, target, dist_root, image, bj, &perr);
+        if (packaged.empty()) {
+            std::fprintf(stderr, "recomp: %s\n", perr.c_str());
+            return 1;
+        }
+        std::printf("package: %s\n", slashes(packaged).c_str());
+    }
     return 0;
+}
+
+// `recomp verify <binary> [--expect <file>] [--work <dir>]`: stage 7 on an already built binary.
+// Runs it once headless and compares stdout with --expect (when given), then checks determinism
+// (two runs, identical stdout and trace.json). Exit 0 iff every check passes. --work defaults to
+// <binary>.verify/ next to the binary.
+int cmd_verify(int argc, char** argv) {
+    using namespace build_detail;
+    const char* binary = nullptr;
+    std::string expect_arg;
+    std::string work_arg;
+    bool bad = false;
+    for (int i = 2; i < argc; ++i) {
+        const char* a = argv[i];
+        const bool has_value = i + 1 < argc;
+        if (std::strcmp(a, "--expect") == 0 && has_value) expect_arg = argv[++i];
+        else if (std::strcmp(a, "--work") == 0 && has_value) work_arg = argv[++i];
+        else if (a[0] == '-' || binary) bad = true;
+        else binary = a;
+    }
+    if (bad || !binary) {
+        std::fprintf(stderr, "usage: recomp verify <binary> [--expect <file>] [--work <dir>]\n");
+        return 2;
+    }
+    const fs::path work = work_arg.empty() ? fs::path(std::string(binary) + ".verify") : fs::path(work_arg);
+    bool all_pass = true;
+    if (!expect_arg.empty()) {
+        recomp::profile::ProfileOptions popts;
+        popts.binary = binary;
+        popts.trace_path = work / "expect.trace.json";
+        popts.stdout_capture = work / "expect.stdout";
+        const recomp::profile::ProfileResult prof = recomp::profile::profile(popts);
+        if (!prof.ok) {
+            std::fprintf(stderr, "recomp: %s\n", prof.error.c_str());
+            return 1;
+        }
+        const recomp::verify::VerifyReport rep = recomp::verify::verify_stdout(popts.stdout_capture, expect_arg);
+        std::printf("verify: stdout %s (exit %d, coverage %.2f%%)\n", rep.pass ? "pass" : "FAIL", prof.exit_code,
+                    prof.coverage * 100.0);
+        if (!rep.pass) {
+            std::fprintf(stderr, "recomp: %s\n", rep.detail.c_str());
+            all_pass = false;
+        }
+    }
+    const recomp::verify::VerifyReport det = recomp::verify::verify_determinism(binary, work / "determinism");
+    std::printf("verify: determinism %s\n", det.pass ? "pass" : "FAIL");
+    if (!det.pass) {
+        std::fprintf(stderr, "recomp: %s\n", det.detail.c_str());
+        all_pass = false;
+    }
+    return all_pass ? 0 : 1;
 }
 
 // `recomp emit <elf> [--out <dir>]`: stages 1-4 in a row (ingest, discover, lift every
@@ -407,8 +635,10 @@ int usage(std::FILE* to) {
     std::fprintf(to,
                  "%s\n"
                  "usage: recomp build <rom|elf> --platform ps2 --target <triple> [--out out/]\n"
-                 "                    [--rounds 5] [--no-translate] [--strict]\n"
-                 "       recomp ingest|discover|lift|emit|link|profile|verify|package ...\n"
+                 "                    [--rounds 5] [--no-translate] [--strict] [--expect <file>]\n"
+                 "                    [--dist <dir>] [--no-package]\n"
+                 "       recomp verify <binary> [--expect <file>] [--work <dir>]\n"
+                 "       recomp ingest|discover|lift|emit|link|profile|package ...\n"
                  "targets: x86_64-linux, x86_64-windows\n",
                  recomp::version_string());
     return to == stdout ? 0 : 2;
@@ -431,6 +661,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(cmd, "lift") == 0) return cmd_lift(argc, argv);
     if (std::strcmp(cmd, "emit") == 0) return cmd_emit(argc, argv);
     if (std::strcmp(cmd, "build") == 0) return cmd_build(argc, argv);
+    if (std::strcmp(cmd, "verify") == 0) return cmd_verify(argc, argv);
     std::fprintf(stderr, "recomp: subcommand '%s' is not implemented yet\n", cmd);
     return 2;
 }
