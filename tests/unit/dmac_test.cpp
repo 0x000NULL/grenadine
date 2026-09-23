@@ -200,6 +200,40 @@ TEST_CASE("dmac: MADR bit 31 selects the scratchpad; RAM mirrors every 32 MB; SA
     CHECK(mem_read32(c, kD9 + kSadr) == 0x0010);
 }
 
+TEST_CASE("dmac: MADR/TADR bits 29-30 are not decoded: 0x2xxxxxxx is RAM, UCAB 0x3xxxxxxx is not") {
+    Guest g;
+    Ctx* c = g.ctx;
+    // toSPR from the uncached alias of kSrc.
+    mark(c, kSrc, 0x31);
+    mem_write32(c, kD9 + kSadr, 0x200);
+    mem_write32(c, kD9 + kMadr, 0x20000000u | kSrc);
+    mem_write32(c, kD9 + kQwc, 1);
+    mem_write32(c, kD9 + kChcr, kStr);
+    CHECK(spr_word(c, 0x200) == 0xD0000031u);
+    // A chain whose TADR and REF address use the uncached alias.
+    c->cycles += 100;
+    mark(c, kSrc + 0x100, 0x32);
+    qw(c, kSrc + 0x40, tag(ps2::dmac::kTagRef, 1, 0x20000000u | (kSrc + 0x100)), 0);
+    qw(c, kSrc + 0x50, tag(ps2::dmac::kTagEnd, 0), 0);
+    mem_write32(c, kD9 + kSadr, 0x300);
+    mem_write32(c, kD9 + kTadr, 0x20000000u | (kSrc + 0x40));
+    mem_write32(c, kD9 + kQwc, 0);
+    mem_write32(c, kD9 + kChcr, kStr | kChain);
+    CHECK(spr_word(c, 0x300) == 0xD0000032u);
+    // A UCAB virtual address is 0x1xxxxxxx on the DMAC bus: not RAM, reads zeros (logged once).
+    // gsKit's dmaKit_send_ucab subtracts 0x30000000 before writing MADR for this reason.
+    c->cycles += 100;
+    mark(c, kSrc + 0x200, 0x33);
+    mem_write32(c, 0x70000000u + 0x400, 0xFFFFFFFFu);
+    mem_write32(c, kD9 + kSadr, 0x400);
+    mem_write32(c, kD9 + kMadr, 0x30000000u | (kSrc + 0x200));
+    mem_write32(c, kD9 + kQwc, 1);
+    mem_write32(c, kD9 + kChcr, kStr);
+    CHECK(spr_word(c, 0x400) == 0);
+    // The CPU side sees the same RAM through all three segments (recomp/mem.h).
+    CHECK(mem_read32(c, 0x30000000u | (kSrc + 0x200)) == 0xD0000033u);
+}
+
 // ---------------------------------------------------------------------------- source chain
 TEST_CASE("dmac: source chain CNT/NEXT/REF/REFS/CALL/RET/END with ASR stack, timing counts tags") {
     Guest g;

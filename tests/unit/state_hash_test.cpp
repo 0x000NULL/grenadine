@@ -13,6 +13,8 @@
 #include "ps2/clock.h"
 #include "ps2/events.h"
 #include "ps2/gs.h"
+#include "ps2/gs/local_memory.h"
+#include "ps2/gs/transfer.h"
 #include "ps2/interp.h"
 #include "ps2/kernel.h"
 #include "ps2/mmio.h"
@@ -178,7 +180,8 @@ TEST_CASE("state hash: RAM, scratchpad, GS and VU memories are in the hash; the 
     std::size_t total = 0;
     ps2::state_serialize(a, count_feed, &total);
     const std::size_t ctx_len = ctx_bytes(a).size();
-    CHECK(total == ctx_len + 4 + kRamSize + 4 + kSprSize + 4 + 16 * 8 * 2 + 0x80 * 8 + 4 + 4 + 4096 + 4096 + 16384 + 16384);
+    CHECK(total == ctx_len + 4 + kRamSize + 4 + kSprSize + 4 + 16 * 8 * 2 + 0x80 * 8 + 4 + 4 + 4096 + 4096 + 16384 + 16384 +
+                    4 + ps2::gs::kVramBytes + 4 * ps2::gs::transfer::kStateWords);
 
     // Same guest content in a different allocation: same hash.
     Ctx* b = ctx_create();
@@ -205,6 +208,17 @@ TEST_CASE("state hash: RAM, scratchpad, GS and VU memories are in the hash; the 
     CHECK(state_hash64(a) == h0);
     ps2::gs::set_imr(0xFF00);
     CHECK(state_hash64(a) != h0);
+    ps2::gs::reset();
+    // GS local memory (M3.4): the last byte of VRAM and the transfer state are in the hash.
+    ps2::gs::vram_write32(ps2::gs::kVramWords - 1, 0x01000000u);
+    CHECK(state_hash64(a) != h0);
+    ps2::gs::reset();
+    CHECK(state_hash64(a) == h0);
+    (void)ps2::gs::gp_write(ps2::gs::kRegTrxreg, 1ull << 32 | 1u);
+    (void)ps2::gs::gp_write(ps2::gs::kRegTrxdir, 0);  // host->local transfer now running
+    (void)ps2::gs::gp_write(ps2::gs::kRegTrxreg, 0);
+    const u64 h_trx = state_hash64(a);
+    CHECK(h_trx != h0);
     ps2::gs::reset();
     // CSR's clock bits are read at ctx->cycles without syncing anything: two reads agree.
     a->cycles = clk::vblank_start_cycle(1);

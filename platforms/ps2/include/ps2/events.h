@@ -48,6 +48,10 @@ u64 events_frame_limit();
 /// Must not change guest state. nullptr (the default) turns it off.
 using FrameHook = void (*)(recomp::rt::Ctx* ctx, u64 first, u64 last, void* user);
 void events_set_frame_hook(FrameHook hook, void* user);
+/// A second observer with the same contract, called right after the frame hook for the same
+/// VBLANK starts: the frame dump (`--dump-dir`, M3.4) reads the display circuits there, so the
+/// state hash and the dumped picture describe the same instant.
+void events_set_display_hook(FrameHook hook, void* user);
 
 /// Forgets the frame limit and the frame hook's position (the devices are reset by
 /// kernel_reset()).

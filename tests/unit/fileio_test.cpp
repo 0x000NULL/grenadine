@@ -118,7 +118,11 @@ TEST_CASE("fileio: paths that would leave the root, or are not portable names, a
     CHECK(fio::map_path("mc0:/save", &p) == -fio::kENODEV);
     CHECK(fio::map_path("hostx:foo", &p) == -fio::kENODEV);
     CHECK(fio::map_path("foo", &p) == -fio::kENODEV);
-    CHECK(fio::open("rom0:ROMVER", fio::kORdonly) == -fio::kENODEV);
+    // rom0: exists but is empty (no BIOS): a missing file, as ps2sdk callers expect (M3.3).
+    CHECK(fio::open("rom0:ROMVER", fio::kORdonly) == -fio::kENOENT);
+    CHECK(fio::open("rom0:FONTM", fio::kORdonly) == -fio::kENOENT);
+    CHECK(fio::map_path("rom:FONTM", &p) == -fio::kENOENT);
+    CHECK(fio::dopen("rom0:") == -fio::kENOENT);
     // Nothing was created anywhere.
     std::error_code ec;
     CHECK(fs::is_empty(h.root(), ec));

@@ -7,6 +7,7 @@
 #include "ps2/dmac.h"
 #include "ps2/kernel.h"
 #include "ps2/mmio.h"
+#include "ps2/sif.h"
 #include "ps2/timer.h"
 #include "recomp/trace.h"
 
@@ -19,17 +20,20 @@ using recomp::rt::Ctx;
 u64 g_frame_limit = 0;
 FrameHook g_frame_hook = nullptr;
 void* g_frame_hook_user = nullptr;
+FrameHook g_display_hook = nullptr;
+void* g_display_hook_user = nullptr;
 u64 g_frames_observed = 0;  // VBLANK starts already reported to the frame hook
 
 /// Reports the VBLANK starts since the last report to the frame hook (M2.5).
 void observe_frames(Ctx* ctx) {
-    if (!g_frame_hook) return;
+    if (!g_frame_hook && !g_display_hook) return;
     const u64 k = clock::vblank_starts(ctx->cycles);
     if (k < g_frames_observed) g_frames_observed = k;  // the Ctx was reset (tests)
     if (k == g_frames_observed) return;
     const u64 first = g_frames_observed + 1;
     g_frames_observed = k;
-    g_frame_hook(ctx, first, k, g_frame_hook_user);
+    if (g_frame_hook) g_frame_hook(ctx, first, k, g_frame_hook_user);
+    if (g_display_hook) g_display_hook(ctx, first, k, g_display_hook_user);
 }
 
 u64 frame_stop_cycle() {
@@ -56,6 +60,7 @@ u64 min_u64(u64 a, u64 b) { return a < b ? a : b; }
 void events_service(Ctx* ctx) {
     hw::sync(ctx->cycles);
     dmac::sync(ctx->cycles);  // DMA completions (CIS, STR, GS events) due by now
+    sif::iop_sync(ctx);       // padman's per-field pad-area DMA (M3.3)
     observe_frames(ctx);
     if (check_frames(ctx)) return;
     kernel_deliver_interrupt(ctx);
@@ -90,6 +95,7 @@ void events_idle_advance(Ctx* ctx, u64 cycle) {
     }
     hw::sync(ctx->cycles);
     dmac::sync(ctx->cycles);
+    sif::iop_sync(ctx);
     observe_frames(ctx);
     check_frames(ctx);
     ctx->next_event = 0;
@@ -101,6 +107,10 @@ void events_set_frame_hook(FrameHook hook, void* user) {
     g_frame_hook = hook;
     g_frame_hook_user = user;
     g_frames_observed = 0;
+}
+void events_set_display_hook(FrameHook hook, void* user) {
+    g_display_hook = hook;
+    g_display_hook_user = user;
 }
 void events_reset() {
     g_frame_limit = 0;

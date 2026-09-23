@@ -25,9 +25,12 @@
 // `handover` (offsets from cop0_regs on shift by 8), the generated-code poll RECOMP_POLL
 // (recomp/gen_support.h) at back-edges, ps2::ops::cop0_ei for EI, Trace::cycles_idle appended.
 // Offsets up to `handover` unchanged.
+// 7 = memory decode (M3.3, DECISIONS #30): the UCAB alias 0x3xxxxxxx is RAM (addr & 0x0FFFFFFF),
+// no longer the MMIO window; only segments 0x1/0x9/0xB reach MMIO (0x5/0xD/0xF and the non-spr
+// part of 0x7 are unmapped). Ctx unchanged.
 #pragma once
 
 namespace recomp::rt {
-inline constexpr unsigned kAbiVersion = 6;
+inline constexpr unsigned kAbiVersion = 7;
 unsigned abi_version();
 }  // namespace recomp::rt

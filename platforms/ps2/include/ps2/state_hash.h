@@ -20,6 +20,12 @@
 //      slot 8 SIGLBLID), each u64; then general registers 0x00..0x7F (u64 each, gs::gp_read);
 //      then the internal PACKED Q (u32).
 //   5. "VU01" then VU0 micro (4 KB), VU0 data (4 KB), VU1 micro (16 KB), VU1 data (16 KB).
+//   6. "GSM1" then the GS local memory, 4 MB as stored (32-bit words little-endian; M3.4,
+//      ps2/gs/local_memory.h), then the transfer state, gs::transfer::kStateWords (20) u32:
+//      running direction (3 = none), the latched SBP, SBW, SPSM, DBP, DBW, DPSM, SSAX, SSAY,
+//      DSAX, DSAY, DIR, RRW, RRH, the rectangle cursor i, j, the stream bit accumulator (low
+//      word, high word), its bit count, and the local->host "not fully read" flag
+//      (ps2/gs/transfer.h). Rasterizer state joins this item at M3.5.
 // The 4-byte tags keep a component from sliding into its neighbour.
 //
 // Reading the state has no side effects (CSR is computed with gs::csr_read, which does not sync
@@ -35,7 +41,7 @@ namespace ps2 {
 /// Receives the serialized state in pieces (any sizes). `user` is the caller's pointer.
 using StateFeed = void (*)(void* user, const u8* data, std::size_t len);
 
-/// Feeds items 1-5 above, in order, to `feed`.
+/// Feeds items 1-6 above, in order, to `feed`.
 void state_serialize(const recomp::rt::Ctx* ctx, StateFeed feed, void* user);
 
 /// Item 1 alone (the architectural Ctx fields), for tests and the field list's own checks.

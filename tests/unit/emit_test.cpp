@@ -511,7 +511,7 @@ TEST_CASE("emit: a function that is not liftable is skipped, not an error") {
     CHECK(table.find("g_recomp_entries = {nullptr, 0u};") != std::string::npos);
     const std::string manifest = read_file(dir / "gen" / "manifest.json");
     CHECK(manifest.find("\"skipped\": [\n    {\"name\": \"bad\"") != std::string::npos);
-    CHECK(manifest.find("\"abi_version\": 6") != std::string::npos);  // ABI 6: Ctx::next_event, RECOMP_POLL (M2.2)
+    CHECK(manifest.find("\"abi_version\": 7") != std::string::npos);  // ABI 7: UCAB decode (M3.3)
     fs::remove_all(dir);
 }
 

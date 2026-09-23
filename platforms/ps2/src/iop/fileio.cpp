@@ -226,6 +226,13 @@ s32 map_path(std::string_view guest, fs::path* out) {
     const std::size_t colon = guest.find(':');
     if (colon == std::string_view::npos) return -kENODEV;
     const std::string_view device = guest.substr(0, colon);
+    // The ROM device exists on every PS2 (romdrv), but there is no BIOS image and never will be:
+    // it is an empty device, so every rom0:/rom: name is a missing file (-ENOENT), which is how
+    // ps2sdk callers expect an absent ROM file to fail (gsKit's rom0:FONTM, M3.3).
+    if (device == "rom0" || device == "rom") {
+        log_once("fileio: rom0: has no files (no BIOS)", 0, "returns -ENOENT");
+        return -kENOENT;
+    }
     if (device != "host" && device != "host0") return -kENODEV;
     const fs::path& root = S().root;
     if (root.empty()) {

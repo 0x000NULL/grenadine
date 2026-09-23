@@ -3,8 +3,9 @@
 PLAN.md stage 7c: "oracle comparison: Play! (built-in HLE BIOS, `--elf`/`--disc`) under xvfb —
 frames SSIM >= 0.97, stdout exact". This page covers the headless Play! runner that produces the
 oracle's frames and stdout, how its frame numbers line up with recomp's `--frames N`, and the
-SSIM definition the M3 gate uses. The recomp side (software-GS frame dumps via `--dump-dir`) is
-not built yet; the comparison itself is a later task.
+SSIM definition the M3 gate uses. The recomp side is `--dump-dir <dir> [--dump-frames a,b,c]`
+(M3.4, DECISIONS "GS local memory"): `frame_NNNN.png`, 640x448 RGB, written at the same instant
+`--frames N` stops at. The comparison itself is a later task (M3.6).
 
 Legal: Play! (https://github.com/jpd002/Play-) is BSD-2-Clause and boots bare ELFs with its own
 HLE BIOS. There is no Sony BIOS in the image, the repo, or any run, and none may be added. Inputs
@@ -155,9 +156,10 @@ entry point on cycle 0. Compare recomp's dump at N with `frame_{N+1:04d}.png`. T
 measured on the bare-ELF boot only. The disc boot (`--disc`, M4 Doom) must be measured again.
 
 Resolution: Play! presents the display circuit at CRT size, 640x448 for NTSC (graph's 512x512
-framebuffer is stretched horizontally). recomp's frame dump must produce the same CRT-sized
-image for SSIM to compare like with like. `ssim.py --crop WxH` exists for small size
-differences.
+framebuffer is stretched horizontally). recomp's frame dump produces the same CRT-sized image
+(ps2/gs/display.h: Play!'s display-rectangle rule, then an exact-integer bilinear stretch to
+640x448, which leaves a 640x448 picture unchanged), so recomp `frame_N.png` is compared with
+Play! `frame_{N+1}.png` directly. `ssim.py --crop WxH` exists for small size differences.
 
 ## SSIM (`tools/oracle/ssim.py`)
 

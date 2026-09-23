@@ -81,12 +81,16 @@ u32 merge32(u32 old, u32 byte, u32 width, u64 value) {
 /// address is neither RAM nor scratchpad.
 u8* qword_ptr(Ctx* ctx, u32 addr) {
     if (addr & 0x80000000u) return ctx->spr + (addr & (kSprSize - 1) & ~0xFu);
-    const u32 phys = addr & 0x7FFFFFF0u;
+    // Bits 29-30 are not decoded (PCSX2's dmaGetAddr masks with 0x1FFFFFF0): 0x2xxxxxxx is RAM,
+    // 0x3xxxxxxx (a UCAB virtual address) lands on 0x1xxxxxxx, which is not RAM.
+    const u32 phys = addr & 0x1FFFFFF0u;
     if (phys < 0x10000000u) return ctx->ram + (phys & (kRamSize - 1));
     if (!D().addr_logged) {
         D().addr_logged = true;
-        std::fprintf(stderr, "dmac: address 0x%08x is neither RAM nor scratchpad (reads 0, writes dropped; logged once)\n",
-                     addr);
+        std::fprintf(stderr,
+                     "dmac: address 0x%08x is neither RAM nor scratchpad (reads 0, writes dropped; logged once)%s\n",
+                     addr,
+                     (addr >> 28) == 3u ? "; UCAB virtual address: the DMAC takes physical ones" : "");
     }
     return nullptr;
 }

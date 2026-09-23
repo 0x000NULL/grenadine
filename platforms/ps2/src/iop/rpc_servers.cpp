@@ -36,28 +36,6 @@ ServerState& st() {
     return s;
 }
 
-std::string read_iop_string(u32 addr, u32 max) {
-    std::string s;
-    for (u32 i = 0; i < max; ++i) {
-        const char c = static_cast<char>(ram_read8(addr + i));
-        if (c == 0) break;
-        s.push_back(c);
-    }
-    return s;
-}
-
-/// Replies with one int at the start of the server's buffer.
-u32 reply_int(u32 buf, s32 value) {
-    ram_write32(buf, static_cast<u32>(value));
-    return buf;
-}
-
-/// What the real server sends with SIF DMA straight into EE memory (dread's io_dirent_t,
-/// getstat's io_stat_t, read's payload and its _fio_read_data).
-void ee_write(Ctx* ctx, u32 addr, const u8* bytes, std::size_t n) {
-    for (std::size_t i = 0; i < n; ++i) recomp::rt::mem_write8(ctx, addr + static_cast<u32>(i), bytes[i]);
-}
-
 // ------------------------------------------------------------------ fileio 0x80000001
 // Argument layouts: fileio-common.h (struct _fio_*_arg); reply = one int (the EE client reads 4
 // bytes back). The file operations themselves are ps2/iop/fileio.h.
@@ -175,28 +153,94 @@ u32 iopheap_call(Ctx*, u32 fno, u32 buf, u32) {
     }
 }
 
+constexpr Server server(u32 index, u32 sid, const char* name, ServerCall call) {
+    return {sid, name, call, kServerDataBase + index * 0x100u, kServerBufBase + index * kServerBufSize};
+}
+
+// Every HLE server. `kBoot` of them run on a booted IOP (the rest belong to modules that
+// loadfile "loads", loadfile.cpp). The receive buffers must stay below kHeapBase.
 constexpr Server kServers[] = {
-    {sif::kServerFileio, "fileio", fileio_call, kServerDataBase + 0x000, kServerBufBase + 0 * kServerBufSize},
-    {sif::kServerIopHeap, "iopheap", iopheap_call, kServerDataBase + 0x100, kServerBufBase + 1 * kServerBufSize},
+    server(0, sif::kServerFileio, "fileio", fileio_call),
+    server(1, sif::kServerIopHeap, "iopheap", iopheap_call),
+    server(2, sif::kServerLoadfile, "loadfile", loadfile_call),
+    server(3, sif::kServerCdvdScmd, "cdvdfsv S-command", cdvd_scmd_call),
+    server(4, sif::kServerPadOld1, "padman (rom0:PADMAN) 1", pad_call),
+    server(5, sif::kServerPadOld2, "padman (rom0:PADMAN) 2", pad_call_aux),
+    server(6, sif::kServerPadNew1, "padman (XPADMAN) 1", pad_call),
+    server(7, sif::kServerPadNew2, "padman (XPADMAN) 2", pad_call_aux),
 };
+constexpr std::size_t kServerCount = sizeof kServers / sizeof kServers[0];
+constexpr std::size_t kBoot = 4;
+static_assert(kServerBufBase + kServerCount * kServerBufSize <= kHeapBase, "server buffers overlap the IOP heap");
+
+bool g_registered[kServerCount] = {};
+bool g_registered_init = false;
+
+bool registered(std::size_t i) {
+    if (!g_registered_init) {
+        for (std::size_t k = 0; k < kServerCount; ++k) g_registered[k] = k < kBoot;
+        g_registered_init = true;
+    }
+    return g_registered[i];
+}
 
 }  // namespace
 
+std::string read_iop_string(u32 addr, u32 max) {
+    std::string s;
+    for (u32 i = 0; i < max; ++i) {
+        const char c = static_cast<char>(ram_read8(addr + i));
+        if (c == 0) break;
+        s.push_back(c);
+    }
+    return s;
+}
+
+u32 reply_int(u32 buf, s32 value) {
+    ram_write32(buf, static_cast<u32>(value));
+    return buf;
+}
+
+/// What a real server sends with SIF DMA straight into EE memory (dread's io_dirent_t,
+/// getstat's io_stat_t, read's payload and its _fio_read_data, padman's pad areas).
+void ee_write(Ctx* ctx, u32 addr, const u8* bytes, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) recomp::rt::mem_write8(ctx, addr + static_cast<u32>(i), bytes[i]);
+}
+
 const Server* find_server(u32 sid) {
-    for (const Server& s : kServers)
-        if (s.sid == sid) return &s;
+    for (std::size_t i = 0; i < kServerCount; ++i)
+        if (kServers[i].sid == sid) return registered(i) ? &kServers[i] : nullptr;
     return nullptr;
 }
 
 const Server* find_server_by_sd(u32 sd) {
-    for (const Server& s : kServers)
-        if (s.sd == sd) return &s;
+    for (std::size_t i = 0; i < kServerCount; ++i)
+        if (kServers[i].sd == sd) return registered(i) ? &kServers[i] : nullptr;
     return nullptr;
+}
+
+const char* server_name(u32 sid) {
+    for (const Server& s : kServers)
+        if (s.sid == sid) return s.name;
+    return nullptr;
+}
+
+bool register_server(u32 sid) {
+    for (std::size_t i = 0; i < kServerCount; ++i) {
+        if (kServers[i].sid != sid) continue;
+        (void)registered(i);
+        g_registered[i] = true;
+        return true;
+    }
+    return false;
 }
 
 void servers_reset() {
     st() = ServerState{};
+    g_registered_init = false;
     fileio::reset();
+    loadfile_reset();
+    pad_reset();
 }
 
 }  // namespace ps2::iop

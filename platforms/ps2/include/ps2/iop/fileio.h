@@ -14,7 +14,8 @@
 // Host root and path rules (a security boundary; tests/unit/fileio_test.cpp):
 //   * Devices `host:` and `host0:` map into one host directory, the root (set_host_root; the
 //     runtime's `--host-dir`, runtime/src/main_stub.cpp). `host:foo`, `host:/foo`, `host0:\foo`
-//     all name <root>/foo. Every other device (cdrom0:, mc0:, rom0:, ...) is -ENODEV.
+//     all name <root>/foo. `rom0:`/`rom:` is an empty device (no BIOS): every name is -ENOENT.
+//     Every other device (cdrom0:, mc0:, ...) is -ENODEV.
 //   * The part after the colon is split on '/' and '\'; empty and "." components are dropped,
 //     ".." removes the previous component and is -EACCES when there is none (it would leave the
 //     root). Nothing else is ever resolved against the host: an absolute host path such as
@@ -115,8 +116,8 @@ bool set_host_root(const std::filesystem::path& dir, std::string* error);
 /// The canonical host root, empty when unset.
 const std::filesystem::path& host_root();
 
-/// Maps a guest path to a host path under the root (rules above). Returns 0, -ENODEV (not a
-/// host: path or no root set) or -EACCES (escapes the root / not portable / a symlink).
+/// Maps a guest path to a host path under the root (rules above). Returns 0, -ENOENT (rom0:),
+/// -ENODEV (not a host: path or no root set) or -EACCES (escapes the root / not portable / a symlink).
 s32 map_path(std::string_view guest, std::filesystem::path* out);
 
 // ioman operations. Each returns >= 0 on success and a negated guest errno on failure.

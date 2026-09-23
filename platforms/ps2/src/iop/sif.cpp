@@ -193,7 +193,11 @@ void rpc_bind(Ctx* ctx, const u8* pkt) {
         sd = srv->sd;
         buf = srv->buf;
     } else {
-        log_unknown("unknown RPC server id", sid, "bind answered with sd = NULL");
+        if (const char* name = iop::server_name(sid))
+            log_unknown("RPC server of a module that is not loaded", sid,
+                        (std::string(name) + ": bind answered with sd = NULL").c_str());
+        else
+            log_unknown("unknown RPC server id", sid, "bind answered with sd = NULL");
         State& s = S();
         u32* count = nullptr;
         for (auto& [k, n] : s.bind_misses)
@@ -487,6 +491,8 @@ bool dmac_set_mask(int channel, bool enabled) {
 u8* iop_ram() { return iop::ram_data(); }
 
 std::size_t pending_packets() { return S().to_ee.size(); }
+
+void iop_sync(Ctx* ctx) { iop::pad_sync(ctx); }
 
 void reset() {
     S() = State{};

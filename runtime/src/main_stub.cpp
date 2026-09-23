@@ -4,7 +4,12 @@
 //
 // Options: --headless (accepted), --frames N (stop cleanly, exit 0 with stdout flushed, at the
 // N-th virtual VBLANK start: cycle ceil(N * 24600576 / 5), ps2/clock.h; M2.2), --trace <path>,
-// --dump-dir <dir> (accepted, ignored at M0), --no-translate (run everything in the interpreter),
+// --dump-dir <dir> (M3.4: at the first safe point after the N-th VBLANK start - the instant
+// `--frames N` stops at and the state hash records - writes <dir>/frame_NNNN.png, the display
+// circuits' picture at 640x448 (ps2/gs/display.h), N 1-based, printed %04llu; per
+// docs/oracle.md it corresponds to Play!'s frame N+1; the directory is created if missing),
+// --dump-frames a,b,c (only those frame numbers; needs --dump-dir; default: every frame),
+// --no-translate (run everything in the interpreter),
 // --host-dir <dir> (the directory the guest's `host:` / `host0:` device maps to; M2.4,
 // ps2/iop/fileio.h). Default host root: `<dir of this executable>/data` when that directory
 // exists (the layout `recomp build` packages into dist/<triple>/<title>/, src/package), else the
@@ -19,11 +24,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include "ps2/events.h"
+#include "ps2/gs/display.h"
 #include "ps2/iop/fileio.h"
 #include "ps2/mmio.h"
 #include "recomp/abi.h"
@@ -31,6 +39,7 @@
 #include "recomp/dispatch.h"
 #include "recomp/image.h"
 #include "recomp/mem.h"
+#include "recomp/png.h"
 #include "recomp/state_hash.h"
 #include "recomp/trace.h"
 
@@ -56,7 +65,7 @@ constexpr recomp::u32 kInitialSp = 0x02000000u - 16;
 void usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s [--headless] [--frames N] [--trace <path>] [--dump-dir <dir>] "
-                 "[--host-dir <dir>] [--no-translate] [--deterministic] [--hash-out <path>]\n",
+                 "[--dump-frames a,b,c] [--host-dir <dir>] [--no-translate] [--deterministic] [--hash-out <path>]\n",
                  argv0);
 }
 
@@ -86,6 +95,55 @@ std::filesystem::path exe_dir(const char* argv0) {
     return ec ? fs::path() : abs.parent_path();
 }
 
+/// `--dump-dir`: the display hook (ps2/events.h) writes one PNG per selected VBLANK start.
+struct FrameDump {
+    std::filesystem::path dir;
+    std::vector<unsigned long long> only;  // sorted; empty = every frame
+    bool failed = false;
+};
+
+void dump_frames(Ctx*, recomp::u64 first, recomp::u64 last, void* user) {
+    FrameDump& d = *static_cast<FrameDump*>(user);
+    bool have = false;
+    ps2::gs::Image img;
+    for (recomp::u64 k = first; k <= last; ++k) {
+        if (!d.only.empty() && !std::binary_search(d.only.begin(), d.only.end(), static_cast<unsigned long long>(k)))
+            continue;
+        if (!have) {  // an idle jump over several fields shows the same picture in each
+            img = ps2::gs::display_frame();
+            have = true;
+        }
+        char name[40];
+        std::snprintf(name, sizeof name, "frame_%04llu.png", static_cast<unsigned long long>(k));
+        const std::string path = (d.dir / name).string();
+        if (!png_write_rgb(path, img.width, img.height, img.rgb.data()) && !d.failed) {
+            d.failed = true;
+            std::fprintf(stderr, "recomp: could not write %s\n", path.c_str());
+        }
+    }
+}
+
+/// "a,b,c" -> sorted positive integers. False on anything else.
+bool parse_frame_list(const char* s, std::vector<unsigned long long>& out) {
+    out.clear();
+    while (*s) {
+        if (*s < '0' || *s > '9') return false;
+        char* end = nullptr;
+        const unsigned long long n = std::strtoull(s, &end, 10);
+        if (!end || end == s || n == 0) return false;
+        out.push_back(n);
+        s = end;
+        if (*s == ',') {
+            ++s;
+            if (!*s) return false;
+        } else if (*s) {
+            return false;
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return !out.empty();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -98,6 +156,8 @@ int main(int argc, char** argv) {
     const char* trace_path = nullptr;
     const char* host_dir = nullptr;
     const char* hash_out = nullptr;
+    const char* dump_dir = nullptr;
+    const char* dump_frames_arg = nullptr;
     bool deterministic = false;
     bool translate = true;
     for (int i = 1; i < argc; ++i) {
@@ -110,7 +170,7 @@ int main(int argc, char** argv) {
             deterministic = true;
         } else if (std::strcmp(a, "--frames") == 0 || std::strcmp(a, "--dump-dir") == 0 ||
                    std::strcmp(a, "--trace") == 0 || std::strcmp(a, "--host-dir") == 0 ||
-                   std::strcmp(a, "--hash-out") == 0) {
+                   std::strcmp(a, "--hash-out") == 0 || std::strcmp(a, "--dump-frames") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "recomp: %s needs an argument\n", a);
                 usage(argv[0]);
@@ -119,7 +179,7 @@ int main(int argc, char** argv) {
             const char* value = argv[++i];
             if (std::strcmp(a, "--trace") == 0) trace_path = value;
             if (std::strcmp(a, "--host-dir") == 0) host_dir = value;
-            if (std::strcmp(a, "--hash-out") == 0) {
+            if (std::strcmp(a, "--hash-out") == 0 || std::strcmp(a, "--dump-frames") == 0) {
                 hash_out = value;
                 deterministic = true;
             }
@@ -133,7 +193,8 @@ int main(int argc, char** argv) {
                 }
                 ps2::events_set_frame_limit(n);
             }
-            // --dump-dir: accepted and ignored until there is something to dump (M3).
+            if (std::strcmp(a, "--dump-dir") == 0) dump_dir = value;
+            if (std::strcmp(a, "--dump-frames") == 0) dump_frames_arg = value;
         } else {
             std::fprintf(stderr, "recomp: unknown option %s\n", a);
             usage(argv[0]);
@@ -158,6 +219,26 @@ int main(int argc, char** argv) {
         }
     }
 
+    FrameDump dump;
+    if (dump_frames_arg && !dump_dir) {
+        std::fprintf(stderr, "recomp: --dump-frames needs --dump-dir\n");
+        return 2;
+    }
+    if (dump_frames_arg && !parse_frame_list(dump_frames_arg, dump.only)) {
+        std::fprintf(stderr, "recomp: --dump-frames needs positive integers separated by commas, got '%s'\n",
+                     dump_frames_arg);
+        return 2;
+    }
+    if (dump_dir) {
+        dump.dir = std::filesystem::path(dump_dir);
+        std::error_code ec;
+        std::filesystem::create_directories(dump.dir, ec);
+        if (!std::filesystem::is_directory(dump.dir, ec)) {
+            std::fprintf(stderr, "recomp: --dump-dir: cannot create directory %s\n", dump_dir);
+            return 2;
+        }
+    }
+
     const EmbeddedImage& image = g_recomp_image;
     if (image.abi_version != kAbiVersion) {
         std::fprintf(stderr, "recomp: image ABI version %u does not match runtime ABI version %u\n",
@@ -178,6 +259,7 @@ int main(int argc, char** argv) {
     ctx->gpr[29].d[0] = kInitialSp;
 
     StateRecorder recorder(translate ? "translated" : "interp");
+    if (dump_dir) ps2::events_set_display_hook(dump_frames, &dump);
     if (deterministic) recorder.attach();
 
     const int exit_code = run(ctx, g_recomp_entries, translate);
@@ -185,6 +267,10 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
 
     int rc = exit_code;
+    if (dump_dir) {
+        ps2::events_set_display_hook(nullptr, nullptr);
+        if (dump.failed && rc == 0) rc = 3;
+    }
     if (deterministic) {
         recorder.finish(ctx);
         recorder.detach();

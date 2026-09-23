@@ -30,6 +30,12 @@
 // it; here it is applied at once (logged once). FINISH (0x61): CSR.FINISH (drawing is instant).
 // LABEL (0x62): LBLID = (LBLID & ~IDMSK) | (ID & IDMSK), no event. NOP (0x7F) is dropped
 // silently; any address ps2sdk's gs_gp.h does not name is dropped and logged once.
+//
+// M3.4 attaches the software GS here: TRXDIR starts a transfer and HWREG feeds it
+// (ps2/gs/transfer.h, VRAM in ps2/gs/local_memory.h); XYZ2/XYZF2/XYZ3/XYZF3 call the rasterizer
+// entry point gs::draw_kick (ps2/gs/draw.h; a no-op until M3.5); the display circuits read the
+// privileged registers through priv_reg (ps2/gs/display.h). reset() also clears VRAM and the
+// transfer state.
 #pragma once
 #include "common/types.h"
 #include "recomp/ctx.h"
@@ -49,6 +55,7 @@ inline constexpr u32 kCsrField = 1u << 13;
 // General register addresses (ps2sdk gs_gp.h names).
 inline constexpr u32 kRegPrim = 0x00, kRegRgbaq = 0x01, kRegSt = 0x02, kRegUv = 0x03, kRegXyzf2 = 0x04,
                      kRegXyz2 = 0x05, kRegTex0_1 = 0x06, kRegFog = 0x0A, kRegXyzf3 = 0x0C, kRegXyz3 = 0x0D,
+                     kRegBitbltbuf = 0x50, kRegTrxpos = 0x51, kRegTrxreg = 0x52, kRegTrxdir = 0x53,
                      kRegHwreg = 0x54, kRegSignal = 0x60, kRegFinish = 0x61, kRegLabel = 0x62, kRegNop = 0x7F;
 inline constexpr u32 kGpRegs = 0x80;
 
@@ -68,6 +75,9 @@ u64 imr();
 void set_imr(u64 value);
 /// SIGLBLID.
 u64 siglblid();
+/// Privileged register `index` of bank 0 (0x12000000 + 16 * index: 0 PMODE, 1 SMODE1, 2 SMODE2,
+/// 7 DISPFB1, 8 DISPLAY1, 9 DISPFB2, 10 DISPLAY2, 14 BGCOLOR, ...), as stored; 0 for index > 15.
+u64 priv_reg(u32 index);
 
 /// Writes general register `addr` (0x00..0x7F). Returns the CSR event bits the write raises
 /// (kCsrSignal / kCsrFinish); the caller applies them with raise_events when they take effect.

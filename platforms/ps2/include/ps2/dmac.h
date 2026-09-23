@@ -19,9 +19,11 @@
 // suspend bit is not modelled.
 //
 // Addressing: bit 31 selects the scratchpad (offset & 0x3FF0, so a transfer wraps inside the
-// 16 KB); otherwise bits 0-30 are a physical address and anything below 0x10000000 is main RAM
-// modulo 32 MB (the retail decode; every qword is masked on its own, so a transfer that runs
-// off the end wraps). Other addresses (e.g. VU memory) read zeros and drop writes, logged once.
+// 16 KB); otherwise bits 0-28 are a physical address (bits 29-30 are not decoded, as PCSX2's
+// dmaGetAddr: 0x2xxxxxxx reaches RAM, a UCAB 0x3xxxxxxx address does not - gsKit subtracts
+// 0x30000000 itself) and anything below 0x10000000 is main RAM modulo 32 MB (the retail decode;
+// every qword is masked on its own, so a transfer that runs off the end wraps). Other addresses
+// (e.g. VU memory) read zeros and drop writes, logged once.
 //
 // Transfers (source = memory -> device):
 //   * normal mode: QWC qwords from MADR; MADR advances, QWC ends 0.

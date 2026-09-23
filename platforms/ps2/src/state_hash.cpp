@@ -2,6 +2,8 @@
 #include "ps2/state_hash.h"
 
 #include "ps2/gs.h"
+#include "ps2/gs/local_memory.h"
+#include "ps2/gs/transfer.h"
 
 namespace ps2 {
 
@@ -108,6 +110,12 @@ void state_serialize(const Ctx* ctx, StateFeed feed, void* user) {
     w.bytes(ctx->vu0_mem, sizeof ctx->vu0_mem);
     w.bytes(ctx->vu1_micro, sizeof ctx->vu1_micro);
     w.bytes(ctx->vu1_mem, sizeof ctx->vu1_mem);
+
+    w.tag("GSM1");
+    w.bytes(gs::vram_bytes(), gs::kVramBytes);
+    u32 trx[gs::transfer::kStateWords];
+    gs::transfer::serialize(trx);
+    for (const u32 v : trx) w.u32le(v);
 }
 
 }  // namespace ps2

@@ -5,6 +5,9 @@
 
 #include "ps2/clock.h"
 #include "ps2/dmac.h"
+#include "ps2/gs/draw.h"
+#include "ps2/gs/local_memory.h"
+#include "ps2/gs/transfer.h"
 #include "ps2/timer.h"
 
 namespace ps2::gs {
@@ -100,6 +103,7 @@ void raise_events(u32 bits) {
 u64 imr() { return G().imr; }
 void set_imr(u64 value) { G().imr = value; }
 u64 siglblid() { return G().siglblid; }
+u64 priv_reg(u32 index) { return index < 16 ? G().regs[0][index] : 0; }
 
 u32 gp_write(u32 addr, u64 value) {
     Gs& g = G();
@@ -117,9 +121,18 @@ u32 gp_write(u32 addr, u64 value) {
     case kRegXyz2:
     case kRegXyzf2:
         ++g.kicks;
+        draw_kick(addr, value);
+        return 0;
+    case kRegXyz3:
+    case kRegXyzf3:
+        draw_kick(addr, value);
+        return 0;
+    case kRegTrxdir:
+        transfer::start(value);
         return 0;
     case kRegHwreg:
         ++g.hwregs;
+        transfer::hwreg(value);
         return 0;
     case kRegSignal: {
         if ((g.events & kCsrSignal) && !g.signal_stall_logged) {
@@ -181,6 +194,11 @@ void mmio_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
     *p = (*p & ~mask) | ((value << (8 * byte)) & mask);
 }
 
-void reset() { G() = Gs{}; }
+void reset() {
+    G() = Gs{};
+    vram_reset();
+    transfer::reset();
+    draw_reset();
+}
 
 }  // namespace ps2::gs

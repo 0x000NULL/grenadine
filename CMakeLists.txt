@@ -67,6 +67,12 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
             -DMODE=notranslate -DOUT=${CMAKE_BINARY_DIR}/e2e/samples/regress
             -P ${CMAKE_SOURCE_DIR}/tests/e2e/regress.cmake)
   set_tests_properties(e2e_samples_regress PROPERTIES LABELS e2e TIMEOUT 900)
+  # Frame dump (STATUS.md M3.4): graph.elf to --frames 4 with --dump-dir writes frame_0001..4.png,
+  # byte-identical run to run; --dump-frames selects (tests/e2e/frame_dump.cmake).
+  add_test(NAME e2e_frame_dump
+    COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
+            -DOUT=${CMAKE_BINARY_DIR}/e2e/frame_dump -P ${CMAKE_SOURCE_DIR}/tests/e2e/frame_dump.cmake)
+  set_tests_properties(e2e_frame_dump PROPERTIES LABELS e2e TIMEOUT 900)
   # Samples floor (STATUS.md M2.5/M2.6): `recomp verify --samples` in interp mode over every
   # tests/elf/bin/samples/<name>.elf with a .run spec: 3 --deterministic runs with identical
   # hash.json, stdout == .expected where one is frozen; fails below tests/elf/bin/samples/FLOOR.

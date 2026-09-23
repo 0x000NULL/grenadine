@@ -15,7 +15,13 @@
 // sifrpc protocols (system commands CHANGE_SADDR / SET_SREG / INIT_CMD / RESET_CMD and the RPC
 // commands BIND / CALL / RDATA answered with RPC_END), and RPC servers implemented in C++:
 //   0x80000001 fileio (ioman-compatible "FILEIO" server; fd 1/2 writes go to the console sink),
-//   0x80000003 iopheap (bump allocator in IOP RAM; loads fail with -ENOENT: no ROM, no host fs).
+//   0x80000003 iopheap (bump allocator in IOP RAM; loads fail with -ENOENT: no ROM, no host fs),
+//   0x80000006 loadfile (SifLoadModule resolves rom0:/host:/... names against an HLE module
+//              table; loading an HLE module registers its servers; anything else is KE_NOFILE),
+//   0x80000593 cdvdfsv S-commands (sceCdReadClock answers a fixed clock, 2000-01-01 00:00:00),
+//   0x8000010F/0x8000011F padman (rom0:PADMAN protocol) and 0x80000100/0x80000101 (XPADMAN /
+//              ps2sdk padman.irx protocol), registered by loadfile; one DualShock 2 on port 0,
+//              state STABLE, buttons from ps2/iop/pad.h (none pressed by default).
 // IOP->EE packets queue until SIF0 is armed (SifSetDChain), are then "DMAed" into EE memory
 // (extra data first, then the packet into the EE command buffer) and raise DMAC channel 5.
 // Every unknown command id, server id or function number is logged once (the backlog).
@@ -58,6 +64,12 @@ inline constexpr u32 kDmaErt = 0x40u;
 
 inline constexpr u32 kServerFileio = 0x80000001u;
 inline constexpr u32 kServerIopHeap = 0x80000003u;
+inline constexpr u32 kServerLoadfile = 0x80000006u;
+inline constexpr u32 kServerCdvdScmd = 0x80000593u;
+inline constexpr u32 kServerPadOld1 = 0x8000010Fu;  // rom0:PADMAN
+inline constexpr u32 kServerPadOld2 = 0x8000011Fu;
+inline constexpr u32 kServerPadNew1 = 0x80000100u;  // rom0:XPADMAN, ps2sdk padman.irx
+inline constexpr u32 kServerPadNew2 = 0x80000101u;
 
 inline constexpr u32 kIopRamSize = 2u << 20;
 /// IOP address of the IOP sifcmd receive buffer (published in SMCOM).
@@ -111,6 +123,10 @@ bool dmac_set_mask(int channel, bool enabled);
 u8* iop_ram();
 /// Number of IOP->EE packets waiting for SIF0 to be armed.
 std::size_t pending_packets();
+/// Brings the HLE IOP's own periodic work up to ctx->cycles: once per VBLANK start, padman DMAs
+/// the state of every open pad into its EE pad area. Called by events_service and
+/// events_idle_advance (every VBLANK start is a scheduled event, ps2/timer.h).
+void iop_sync(Ctx* ctx);
 /// Forgets everything (registers, IOP RAM, queues, servers' state, logged-once sets).
 void reset();
 

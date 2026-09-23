@@ -247,3 +247,73 @@ Ordering for M3 (the 5 simplest examples reach the gate first):
 - vsync and fb print or draw frame- or cycle-count-dependent content (vsync's frame counts,
   fb's `rand()` fire, which depends only on the call count per frame). Their frames compare
   only once per-frame work matches.
+
+## Status after M3.3 (2026-09-23)
+
+M3.3 landed the four prerequisites of work-list group 0 that do not depend on the GS (DECISIONS
+#30):
+
+- the UCAB alias (`recomp/mem.h` decodes 0x3xxxxxxx as RAM, ABI 7),
+- the cdvdfsv S-command server with a fixed RTC (2000-01-01 00:00:00),
+- LOADFILE against an HLE module table, and
+- padman in both libpad protocols with one DualShock 2 on port 0 and no buttons pressed.
+
+`rom0:` is now an empty device: `rom0:FONTM` fails with -ENOENT.
+
+**Method.** The same as above, but built from `build/t39` (after `make check`) with
+`runs/m33/gskit.sh`. Each example got a fresh copy of its host directory, then:
+
+```
+recomp build <elf> ... --rounds 1 --no-translate --no-package --profile-frames 120
+<bin> --headless --no-translate --frames 120 --deterministic --host-dir <copy> --hash-out ...
+```
+
+This baseline was taken while M3.4 (GS local memory) was being built concurrently, so the GS
+side is whatever the tree held at 12:22-12:37 PT. "Frames drawn" counts entries into
+`gsKit_sync_flip`, or `gsKit_queue_exec(_real)` where LTO inlined the flip, taken from the
+profile run's `trace.json`. A 120-frame run that submitted and flipped 119-120 times has had
+every queue reach FINISH, because each `gsKit_queue_exec` waits for the previous FINISH first.
+
+**Result.** All 20 build and exit 0. 19 stop at `--frames 120`; vsync returns from main at
+frame 112, as in the scratch experiment. **Not one example logs an unhandled MMIO access, an
+unknown RPC server or an unknown syscall.** The only IOP lines are the pre-existing
+`iopheap load ... rom:ROMVER` probe and, in fontm/pixelperfect, `fileio: rom0: has no files`.
+
+In modetest*, libpad binds the XPADMAN id (0x80000100) before falling back to rom0:PADMAN's
+0x8000010F. That miss is now logged as "RPC server of a module that is not loaded" (the table
+knows it), not as an unknown server. Real hardware gives the same answer.
+
+| name | frames drawn / 120 | stdout (guest) | what remains |
+|---|---|---|---|
+| alpha | 1 | - (alpha.tiff loads: no "Loading Failed!") | the cdvd clock blocker is gone. After the first frame it spins in gsKit's VRAM allocator (`_blockAlloc`, inlined in `_main`, pc 0x102f88): its weight loop only ends when a free block fits, i.e. gsKit sees a texture larger than all free VRAM. **Cause not identified yet** (texture size/PSM as decoded, or the VRAM pointer); follow-up |
+| atlas | 1 | `Failed to load PNG file`, `unsupported PSM 5` | missing asset. The failed load leaves PSM 5, `gsKit_texture_size` returns -1 and `_blockAlloc(0xFFFFFFFF)` spins forever. That is gsKit's own behaviour and would hang on hardware too. Needs the stand-in asset (group 0) |
+| basic | 120 | - | GS rendering (M3.4/M3.5) |
+| bigtex | 120 | `Failed to load bitmap: bigtex.bmp` | stand-in asset; GS. `gs: HWREG data without a running host->local transfer` (the failed BMP's upload) |
+| clut | 120 | VRAM range | GS |
+| clutcsm | 120 | VRAM range + CLUT dump (matches the source) | GS |
+| coverflow | 2 (queue_exec_real) | 5x `Failed to load bitmap`, `unsupported PSM 192/182` | missing covers, so the same `_blockAlloc` spin as atlas (pc 0x103930); then hires HSINT (GS item 15) |
+| cube | 120 | - | GS |
+| fb | 120 | `Failed ... bsdgirl.bmp`, CLUT/VRAM report | stand-in asset; GS |
+| fhdbg | 2 (queue_exec_real) | HIRES banner, 3x `jpeg: error opening FILE` | the cdvd clock blocker is gone (libjpeg reached). Waits in WaitSema for the hires pass driven by GS HSINT (GS item 15, not raised: DECISIONS #23); stand-in assets |
+| font | 120 | `Failed ... dejavu.bmp`, `Error uploading font bmp!` | stand-in asset; GS |
+| fontm | 120 | `Failed to open FONTM from ROM0` | GS; **gate decision at M3.6** (below) |
+| hires | 2 (queue_exec_real) | HIRES banner, `jpeg: error opening FILE`, VRAM used/free | the cdvd clock blocker is gone. Waits for HSINT (GS item 15), 0.56 G of 0.59 G cycles idle; stand-in asset |
+| modetest | 116 | pad init: `PortMax: 2`, `SlotMax: 1`, `The device has 2 modes ( 4 7 )`, `It is currently using mode 4`, `Enabling dual shock functions`, 3x `Please wait ... EXECCMD` / `Pad OK!`, `infoPressMode: 1`, `enterPressMode: 1`, `# of actuators: 2`, `padSetActAlign: 1`, then `Mode: 480i 704x452 GS_FIELD ...` | LOADFILE + padman work. The mode list does not change without input: scripted pad input is M4. GS; the other video modes (GS item 16) |
+| modetesthires | 120 | as modetest, `Mode: 720p 1280x720 GS_FRAME`, VRAM used/free | as modetest + HSINT |
+| pixelperfect | 1 | `Failed to open FONTM from ROM0` (the PNGs load) | the same unexplained `_blockAlloc` spin as alpha (in `gsKit_TexManager_bind`, pc 0x102bf8); follow-up. **Gate decision at M3.6** (below). `gs: HWREG data without a running host->local transfer` once |
+| png-texture | 120 | `alpha`, texture 320x240, VRAM range | GS |
+| texstream | 120 | - | GS |
+| textures | 120 | `Failed to load texture: bitmap.raw`, `Failed ... bsdgirl.bmp`, ps2dev.jpg 128x24 loaded | the cdvd clock blocker is gone (libjpeg loads ps2dev.jpg). Stand-in assets; GS |
+| vsync | returns at frame 112 | `callback_id = 3`, `263708 frames in 50 vsyncs` (PAL), `316454 frames in 60 vsyncs` (NTSC) | drawing takes no GS time, so its frame counts differ from hardware and Play! (see the UCAB experiment above) |
+
+**rom0:FONTM needs a gate decision at M3.6 (fontm, pixelperfect).** FONTM is BIOS data and will
+never be available (no BIOS, CONTRIBUTING.md rule 2). The failure is now the one ps2sdk expects for a
+missing file: `open("rom0:FONTM")` returns -ENOENT, the rom0: device exists but is empty.
+gsKit prints `Failed to open FONTM from ROM0`, `gsKit_fontm_upload` returns -1, and the example
+carries on without the ROM font. Play!'s HLE BIOS has no FONTM either (its run prints the same
+line), so both sides of the SSIM comparison lack the text. M3.6 must record whether the gate
+accepts "everything but the FONTM text" for these two, or excludes them.
+
+**Order for M3.4/M3.5 (unchanged, minus the blockers).** basic, vsync and cube; then clut and
+clutcsm; then png-texture and texstream. alpha and pixelperfect need the allocator spin
+explained first. atlas and coverflow need stand-in assets before they get past the first frame.

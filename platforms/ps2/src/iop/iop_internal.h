@@ -2,6 +2,7 @@
 // Not part of any public interface.
 #pragma once
 #include <cstddef>
+#include <string>
 
 #include "common/types.h"
 #include "recomp/ctx.h"
@@ -35,10 +36,34 @@ struct Server {
     u32 buf;  // IOP address of its receive buffer (client send data lands here)
 };
 
-/// The HLE server table. find_* return nullptr for unknown ids / addresses.
+/// The HLE server table. find_* return nullptr for unknown ids / addresses and for servers whose
+/// module is not loaded yet (register_server).
 const Server* find_server(u32 sid);
 const Server* find_server_by_sd(u32 sd);
-/// Forgets per-server state (open fds, IOP heap).
+/// Name of a server in the table whether or not its module is loaded; nullptr if unknown.
+const char* server_name(u32 sid);
+/// Makes a server of the table bindable (an HLE module was "loaded", loadfile.cpp). Servers of
+/// the modules a booted IOP already runs (fileio, iopheap, loadfile, cdvdfsv) start registered.
+/// Returns false if `sid` is not in the table.
+bool register_server(u32 sid);
+/// Forgets per-server state (open fds, IOP heap, loaded modules, open pads) and registrations.
 void servers_reset();
+
+/// Replies with one int at the start of the server's buffer; returns `buf`.
+u32 reply_int(u32 buf, s32 value);
+/// Reads a NUL-terminated string of at most `max` bytes from IOP RAM.
+std::string read_iop_string(u32 addr, u32 max);
+/// Writes `n` bytes to EE memory, as the IOP's SIF DMA does.
+void ee_write(Ctx* ctx, u32 addr, const u8* bytes, std::size_t n);
+
+// Servers implemented in their own files (function numbers and layouts in each file).
+u32 loadfile_call(Ctx* ctx, u32 fno, u32 buf, u32 size);  // loadfile.cpp, 0x80000006
+u32 cdvd_scmd_call(Ctx* ctx, u32 fno, u32 buf, u32 size); // cdvd.cpp, 0x80000593
+u32 pad_call(Ctx* ctx, u32 fno, u32 buf, u32 size);       // padman.cpp, 0x8000010F / 0x80000100
+u32 pad_call_aux(Ctx* ctx, u32 fno, u32 buf, u32 size);   // padman.cpp, 0x8000011F / 0x80000101
+void loadfile_reset();
+void pad_reset();
+/// padman's per-field work: DMAs the state of every open pad into its EE area (padman.cpp).
+void pad_sync(Ctx* ctx);
 
 }  // namespace ps2::iop
