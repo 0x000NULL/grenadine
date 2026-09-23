@@ -1,0 +1,21 @@
+# recomp_fuzz case (tools/fuzz, DECISIONS.md #17). Replayed by the fuzz_regress ctest:
+#   recomp_fuzz --replay tests/unit/fuzz_regress --out <dir>
+# origin: hand-written (fix 1, src/emit/emit.cpp trap_cond)
+# TGEU with rt = $zero always traps (unsigned >= 0). Rendered as `x >= 0ull` before the fix
+# (-Wtype-limits in generated code); now folded to true. Expected: exit 252 at the TGEU in both
+# modes, the preceding ADDIU executed.
+#
+# lifted at 0x00100000:
+#   function case_0 entry=0x00100000 end=0x0010000c blocks=2 cycles=3 liftable=yes
+#   block 0x00100000..0x00100008 term=Trap target=0x00100008 fallthrough=0x00100008 delay_slot=no
+#     0x00100000: 25080001  addiu $t0, $t0, 1
+#     0x00100004: 01000031  tgeu $t0, $zero, 0x0
+#   block 0x00100008..0x0010000c term=Syscall target=0x00000000 fallthrough=0x0010000c delay_slot=no
+#     0x00100008: 0000000d  break 0x0
+code
+P 0 25080001
+P 1 01000031
+P end 0000000d
+state
+gpr 8 ffffffffffffffff 0000000000000000
+end

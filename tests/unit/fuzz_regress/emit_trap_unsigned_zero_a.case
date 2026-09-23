@@ -1,0 +1,27 @@
+# recomp_fuzz case (tools/fuzz, DECISIONS.md #17). Replayed by the fuzz_regress ctest:
+#   recomp_fuzz --replay tests/unit/fuzz_regress --out <dir>
+# origin: hand-written (fix 1, src/emit/emit.cpp trap_cond)
+# TLTIU with immediate 0 and TLTU with rt = $zero never trap; TGEIU with immediate 0 always traps.
+# The emitter rendered them as `x < 0ull` / `x >= 0ull`, which game.cmake's -Wextra reports as
+# -Wtype-limits (a warning in generated code is an emitter bug; the fuzzer fails on it). They are
+# now folded to false / true. Expected: both modes stop at the TGEIU with exit 252.
+#
+# lifted at 0x00100000:
+#   function case_0 entry=0x00100000 end=0x00100010 blocks=4 cycles=4 liftable=yes
+#   block 0x00100000..0x00100004 term=Trap target=0x00100004 fallthrough=0x00100004 delay_slot=no
+#     0x00100000: 050b0000  tltiu $t0, 0
+#   block 0x00100004..0x00100008 term=Trap target=0x00100008 fallthrough=0x00100008 delay_slot=no
+#     0x00100004: 01000033  tltu $t0, $zero, 0x0
+#   block 0x00100008..0x0010000c term=Trap target=0x0010000c fallthrough=0x0010000c delay_slot=no
+#     0x00100008: 05090000  tgeiu $t0, 0
+#   block 0x0010000c..0x00100010 term=Syscall target=0x00000000 fallthrough=0x00100010 delay_slot=no
+#     0x0010000c: 0000000d  break 0x0
+code
+P 0 050b0000
+P 1 01000033
+P 2 05090000
+P end 0000000d
+state
+gpr 8 8000000000000000 0000000000000001
+cycles 1000
+end

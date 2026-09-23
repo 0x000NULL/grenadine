@@ -18,6 +18,7 @@ add_subdirectory(third_party)
 add_subdirectory(platforms/ps2)
 add_subdirectory(runtime)
 add_subdirectory(src)
+add_subdirectory(tools/fuzz)
 
 if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
   enable_testing()
@@ -66,4 +67,16 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
             -DMODE=notranslate -DOUT=${CMAKE_BINARY_DIR}/e2e/samples/regress
             -P ${CMAKE_SOURCE_DIR}/tests/e2e/regress.cmake)
   set_tests_properties(e2e_samples_regress PROPERTIES LABELS e2e TIMEOUT 900)
+  # Translator-vs-interpreter differential fuzzer (STATUS.md M1.8, DECISIONS.md #17): replay every
+  # minimized regression case, then a fixed-seed smoke run, so every commit keeps parity.
+  if(TARGET recomp_fuzz)
+    add_test(NAME fuzz_regress
+      COMMAND ${CMAKE_COMMAND} -DFUZZ=$<TARGET_FILE:recomp_fuzz> -DMODE=replay
+              -DCASES=${CMAKE_SOURCE_DIR}/tests/unit/fuzz_regress
+              -DOUT=${CMAKE_BINARY_DIR}/e2e/fuzz_regress -P ${CMAKE_SOURCE_DIR}/tests/e2e/fuzz_regress.cmake)
+    add_test(NAME fuzz_smoke
+      COMMAND ${CMAKE_COMMAND} -DFUZZ=$<TARGET_FILE:recomp_fuzz> -DMODE=smoke -DSEED=20260922 -DPER_BATCH=500
+              -DOUT=${CMAKE_BINARY_DIR}/e2e/fuzz_smoke -P ${CMAKE_SOURCE_DIR}/tests/e2e/fuzz_regress.cmake)
+    set_tests_properties(fuzz_regress fuzz_smoke PROPERTIES LABELS e2e TIMEOUT 1200)
+  endif()
 endif()
