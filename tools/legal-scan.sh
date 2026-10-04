@@ -37,7 +37,7 @@ ref=$(git grep -nE 'ps2emu[/\\]+roms' -- . ':!tools/legal-scan.sh' ':!CONTRIBUTI
 #    as their ledger line (DECISIONS.md #11). Likewise the ps2sdk samples and own ps2sdk programs
 #    under tests/elf/bin/samples/ are listed in tests/elf/bin/samples/SHA256SUMS, the TARGETS.md #2
 #    row (DECISIONS.md #19), and the gsKit examples under tests/elf/bin/gskit/ in
-#    tests/elf/bin/gskit/SHA256SUMS, the TARGETS.md #2 gsKit row (DECISIONS.md #27).
+#    tests/elf/bin/gskit/SHA256SUMS, the TARGETS.md #3 gsKit row (DECISIONS.md #27).
 for e in $(git ls-files '*.elf'); do
   b=$(basename "$e")
   if grep -q "$b" TARGETS.md LICENSES.md; then continue; fi

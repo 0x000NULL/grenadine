@@ -1,6 +1,6 @@
 # gsKit examples baseline (M3.1, 2026-09-23)
 
-This baseline records where the recompiler stops on the gsKit example programs (TARGETS.md #2,
+This baseline records where the recompiler stops on the gsKit example programs (TARGETS.md #3,
 AFL-2.0), the M3 gate set: "every gsKit example renders; SSIM >= 0.97 vs Play! over 120
 frames". It measures a starting point, not a pass rate, and ends with the M3 work list, grouped
 and ordered by how many examples need each item. It follows docs/samples-baseline.md (M2.1). No

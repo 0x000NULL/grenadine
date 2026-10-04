@@ -1,4 +1,4 @@
-# gsKit examples (TARGETS.md #2, AFL-2.0), built inside the recomp-ps2dev container into
+# gsKit examples (TARGETS.md #3, AFL-2.0), built inside the recomp-ps2dev container into
 # bin/gskit/<name>.elf (manifest bin/gskit/SHA256SUMS). Included by tests/elf/Makefile;
 # `make elf` at the repo root. docs/gskit-baseline.md has the survey of every example, the
 # choice, the asset policy and where the pipeline stops today (DECISIONS.md #27).
@@ -136,7 +136,7 @@ $(addprefix $(GSKIT_OUT)/,$(GSKIT_HOSTDATA)): $(GSKIT_OUT)/host/%: $(GSKIT_BUILD
 	@mkdir -p $(dir $@)
 	cp $(GSKIT_SRC)/examples/$* $@
 
-# Deterministic manifest (LC_ALL=C sort on the path); its sha256 is the TARGETS.md #2 gsKit row
+# Deterministic manifest (LC_ALL=C sort on the path); its sha256 is the TARGETS.md #3 gsKit row
 # and tools/legal-scan.sh check 5 accepts any ELF under bin/gskit/ named in it.
 $(GSKIT_MANIFEST): $(GSKIT_ELFS) $(addprefix $(GSKIT_OUT)/,$(GSKIT_HOSTDATA))
 	cd $(GSKIT_OUT) && sha256sum $(addsuffix .elf,$(GSKIT_NAMES)) $(GSKIT_HOSTDATA) \

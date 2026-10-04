@@ -7,7 +7,7 @@
 # LICENSES.md and TARGETS.md (oracle row) and written into every run's meta.json.
 
 # ------------------------------------------------------------------ build stage
-FROM ubuntu:24.04 AS build
+FROM ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3 AS build
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build git ca-certificates python3 \
@@ -39,7 +39,7 @@ RUN cmake -S /src/Play- -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     && strip /src/build/Source/ui_libretro/play_libretro.so
 
 # ---------------------------------------------------------------- runtime stage
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         retroarch xvfb xauth libgl1-mesa-dri libglx-mesa0 libopengl0 libglew2.2 libcurl4t64 \
