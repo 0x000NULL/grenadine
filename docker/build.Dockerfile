@@ -1,6 +1,6 @@
 # Linux build environment for recomp. Every build, `make check`, and the cross-build of Windows
 # binaries run here; the Windows host only drives docker compose and runs the produced .exe.
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential g++-13 clang-18 lld-18 libclang-rt-18-dev \
