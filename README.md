@@ -1,8 +1,7 @@
 # recomp (Grenadine)
 
-> **PAUSED 2026-10-03** after M3.4. M0, M1 and M2 passed; M3.1-M3.4 are done, M3.5 and M3.6 are
-> open. No feature work while paused. Resume point: **M3.5a** (primitive assembly + untextured
-> raster), the first item of STATUS.md "Next 3".
+> M0, M1 and M2 passed; M3.1-M3.4 are done. Resumed 2026-10-13 to finish M3 (M3.5 rasterizer,
+> M3.6 SSIM gate) after a pause from 2026-10-03.
 
 ROM → native binary pipeline, PS2 first. `recomp build <rom|elf> --platform ps2 --target
 x86_64-windows` produces a standalone binary of an open-source PS2 homebrew title: statically

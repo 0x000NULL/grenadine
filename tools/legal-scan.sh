@@ -27,7 +27,7 @@ big=$(git ls-files -z | xargs -0 -I{} sh -c 'test -d "{}" || test $(wc -c < "{}"
 [ -z "$big" ] || fail "tracked file > 8 MB: $big"
 
 # 4. never reference the sibling emulator's ROM folder
-ref=$(git grep -nE 'ps2emu[/\\]+roms' -- . ':!tools/legal-scan.sh' ':!CONTRIBUTING.md' ':!DECISIONS.md' ':!PLAN.md' ':!QUESTIONS.md' || true)
+ref=$(git grep -nE '(ps2emu|pomegranate)[/\\]+roms' -- . ':!tools/legal-scan.sh' ':!CONTRIBUTING.md' ':!DECISIONS.md' ':!PLAN.md' ':!QUESTIONS.md' || true)
 [ -z "$ref" ] || fail "reference to ../ps2emu/roms: $ref"
 
 # 5. every tracked ELF has a ledger line. The ps2autotests conformance ELFs (upstream's prebuilt
