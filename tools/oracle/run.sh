@@ -2,7 +2,7 @@
 # Play! oracle runner (M3.2). Runs inside the recomp-oracle container (compose service `oracle`):
 #
 #   tools/oracle/run.sh <elf> --frames N[,N2,...] --out <dir> [--host-dir <dir>] [--timeout S]
-#                       [--keep-home]
+#                       [--keep-home] [--all-frames]
 #
 # For every requested frame F (ascending) it boots <elf> in a fresh Play! instance (libretro core,
 # retroarch, xvfb, Mesa llvmpipe) and lets retroarch stop after F frames with a screenshot:
@@ -14,6 +14,12 @@
 #   <out>/retroarch_FFFF.log  retroarch + core log of each run
 #   <out>/meta.json        Play! commit, submodules digest, resolution, frames, runtime per run
 #
+# --all-frames (oracle v2, docs/oracle.md): ONE boot to the largest F. The patched core
+# (docker/oracle/play-dump-frames.patch, PLAY_DUMP_DIR) dumps every presented frame, which become
+# <out>/frame_0001.png .. frame_FFFF.png; frame F itself is retroarch's screenshot as in v1, and the
+# run fails unless the core's dump of frame F has the same pixels. Smaller requested frames add
+# nothing (all are written). Without the flag: v1, one boot per requested frame, unchanged.
+#
 # Frame semantics (docs/oracle.md "Frame alignment"): retroarch frame F is the F-th retro_run;
 # Play!'s libretro core returns from retro_run after exactly one GS flip, and Play! flips at every
 # VBLANK start (CGSHandler::SetVBlank). So frame F = the picture Play! presents at its F-th VBLANK
@@ -24,7 +30,7 @@
 set -eu
 
 usage() {
-    echo "usage: $0 <elf> --frames N[,N2,...] --out <dir> [--host-dir <dir>] [--timeout S] [--keep-home]" >&2
+    echo "usage: $0 <elf> --frames N[,N2,...] --out <dir> [--host-dir <dir>] [--timeout S] [--keep-home] [--all-frames]" >&2
     exit 2
 }
 
@@ -35,6 +41,7 @@ OUT=""
 HOSTDIR=""
 TIMEOUT=300
 KEEP=0
+ALL=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --frames) FRAMES=$2; shift 2 ;;
@@ -42,6 +49,7 @@ while [ $# -gt 0 ]; do
         --host-dir) HOSTDIR=$2; shift 2 ;;
         --timeout) TIMEOUT=$2; shift 2 ;;
         --keep-home) KEEP=1; shift ;;
+        --all-frames) ALL=1; shift ;;
         -*) usage ;;
         *) [ -z "$ELF" ] || usage; ELF=$1; shift ;;
     esac
@@ -63,6 +71,7 @@ fi
 FLIST=$(echo "$FRAMES" | tr ',' '\n' | grep -E '^[0-9]+$' | awk '$1 > 0' | sort -n | uniq)
 [ -n "$FLIST" ] || usage
 LAST=$(echo "$FLIST" | tail -n 1)
+[ "$ALL" = 0 ] || FLIST=$LAST
 
 PLAY_COMMIT=$(cat /opt/play/PLAY_COMMIT 2>/dev/null || echo unknown)
 SUBMOD_SHA=$(sha256sum /opt/play/PLAY_SUBMODULES 2>/dev/null | cut -d' ' -f1 || echo unknown)
@@ -78,6 +87,8 @@ for F in $FLIST; do
     H=$(mktemp -d /tmp/oracle-home.XXXXXX)
     PDATA="$H/.local/share/Play Data Files"
     mkdir -p "$PDATA" "$H/ra/system" "$H/ra/saves" "$H/ra/states" "$H/ra/shots"
+    DUMP=""
+    if [ "$ALL" = 1 ]; then DUMP="$H/dump"; mkdir -p "$DUMP"; fi
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
         echo '<Config>'
@@ -137,7 +148,7 @@ EOF
     RC=0
     # XDG_CONFIG_HOME must be unset: Play! puts its data there instead of $HOME/.local/share.
     env -u XDG_CONFIG_HOME HOME="$H" XDG_DATA_HOME="$H/.local/share" XDG_CACHE_HOME="$H/.cache" \
-        timeout --kill-after=10 "$TIMEOUT" \
+        ${DUMP:+PLAY_DUMP_DIR=$DUMP} timeout --kill-after=10 "$TIMEOUT" \
         xvfb-run -a -s "-screen 0 1280x1024x24 -nolisten tcp" \
         retroarch --config "$H/ra/retroarch.cfg" --verbose -L "$CORE" \
             --max-frames="$F" --max-frames-ss --max-frames-ss-path="$SHOT" \
@@ -156,6 +167,36 @@ EOF
         STATUS=1
     fi
     [ "$RC" = 0 ] || { echo "run.sh: frame $F: retroarch exit $RC" >&2; STATUS=1; }
+    if [ -n "$DUMP" ] && [ -f "$SHOT" ]; then
+        # v2: dumps 1..F-1 -> PNG; dump F must equal retroarch's own screenshot of frame F.
+        python3 - "$(dirname "$0")" "$DUMP" "$OUT" "$F" <<'PYEOF' || STATUS=1
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import ssim as S
+dump, out, last = sys.argv[2], sys.argv[3], int(sys.argv[4])
+
+def pam(n):
+    d = open("%s/frame_%04d.pam" % (dump, n), "rb").read()
+    end = d.index(b"ENDHDR\n") + 7
+    hdr = dict(l.split(b" ", 1) for l in d[:end].split(b"\n")[1:-2])
+    w, h = int(hdr[b"WIDTH"]), int(hdr[b"HEIGHT"])
+    assert hdr[b"DEPTH"] == b"4" and len(d) - end == w * h * 4, "bad dump frame %d" % n
+    rows = []
+    for y in range(h):
+        px = d[end + y * w * 4:end + (y + 1) * w * 4]
+        r = bytearray(w * 3)
+        r[0::3], r[1::3], r[2::3] = px[0::4], px[1::4], px[2::4]
+        rows.append(r)
+    return w, h, rows
+
+for n in range(1, last):
+    S.write_png("%s/frame_%04d.png" % (out, n), *pam(n))
+if pam(last) != S.read_png("%s/frame_%04d.png" % (out, last)):
+    sys.exit("run.sh: --all-frames: core dump of frame %d != retroarch screenshot" % last)
+print("run.sh: --all-frames: wrote frames 1..%d; dump of frame %d == retroarch screenshot" % (last, last))
+PYEOF
+    fi
     [ -n "$RUNS_JSON" ] && RUNS_JSON="$RUNS_JSON,"
     RUNS_JSON="$RUNS_JSON
     {\"frame\": $F, \"png\": \"frame_$TAG.png\", \"size\": $SIZE, \"exit\": $RC, \"seconds\": $SECS}"
@@ -171,6 +212,7 @@ cat > "$OUT/meta.json" <<EOF
   "elf": "$(basename "$ELF")",
   "elf_sha256": "$ELF_SHA",
   "host_dir": $( [ -n "$HOSTDIR" ] && echo "\"$HOSTDIR\"" || echo null ),
+  "mode": "$( [ "$ALL" = 1 ] && echo "all-frames (v2, one boot)" || echo "per-frame boots (v1)" )",
   "frame_semantics": "frame F = picture presented at Play!'s F-th VBLANK start (one GS flip per retro_run); see docs/oracle.md",
   "res_multiplier": 1,
   "stdout": "stdout.txt (run of frame $LAST)",

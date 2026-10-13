@@ -1,0 +1,57 @@
+Oracle patch 2 of 2 (M3.6a, docs/oracle.md "v2: one boot, every frame"). Applied at image build
+time after play-force-vblank-flip.patch, on top of Play! 83700b2c31e593bc94e845b4b31b797be84dda59.
+
+Problem: retroarch can only screenshot once, at the end of --max-frames, so the oracle (v1) boots
+Play! once per wanted frame. The M3 gate wants 120 frames x 20 examples: 2400 boots.
+
+Fix: when the environment variable PLAY_DUMP_DIR is set, the libretro GS handler reads back the
+640x448 picture it is about to hand to the frontend (the present framebuffer, the very pixels
+retroarch draws 1:1 and screenshots at video_scale 1 / Original Size / no filtering) and writes it
+to $PLAY_DUMP_DIR/frame_NNNN.pam (netpbm PAM, RGBA, top row first). N counts video callbacks from
+1, which is what retroarch's --max-frames counts, so frame_N.pam == v1's frame N screenshot.
+tools/oracle/run.sh --all-frames converts them to PNG and checks the last one against retroarch's
+own screenshot of the same boot. With the variable unset nothing changes: no GL call, no file.
+Emulation is unaffected either way: this is a read of the host-side output only.
+
+diff --git a/Source/ui_libretro/GSH_OpenGL_Libretro.cpp b/Source/ui_libretro/GSH_OpenGL_Libretro.cpp
+--- a/Source/ui_libretro/GSH_OpenGL_Libretro.cpp
++++ b/Source/ui_libretro/GSH_OpenGL_Libretro.cpp
+@@ -1,6 +1,9 @@
+ #include "GSH_OpenGL_Libretro.h"
+ #include "ext/libretro.h"
+ #include "Log.h"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
+ 
+ #define LOG_NAME "LIBRETRO"
+ 
+@@ -111,6 +114,28 @@ void CGSH_OpenGL_Libretro::PresentBackbuffer()
+ {
+ 	CLog::GetInstance().Print(LOG_NAME, "%s\n", __FUNCTION__);
+ 
++	// recomp oracle v2: with PLAY_DUMP_DIR set, write the frame handed to the frontend, so one boot
++	// yields every frame (frame_NNNN.pam, N = 1-based count of video callbacks, like retroarch's
++	// --max-frames). Off (no GL calls at all) when the variable is unset.
++	static const char* dumpDir = getenv("PLAY_DUMP_DIR");
++	static unsigned int dumpFrame = 0;
++	if(dumpDir && g_video_cb)
++	{
++		unsigned int w = GetCrtWidth() * g_res_factor, h = GetCrtHeight() * g_res_factor;
++		std::vector<uint8_t> px(w * h * 4);
++		glBindFramebuffer(GL_READ_FRAMEBUFFER, m_presentFramebuffer);
++		glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
++		char path[4096];
++		snprintf(path, sizeof(path), "%s/frame_%04u.pam", dumpDir, ++dumpFrame);
++		if(FILE* f = fopen(path, "wb"))
++		{
++			fprintf(f, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", w, h);
++			for(unsigned int y = h; y-- > 0;) // GL rows are bottom-up (bottom_left_origin)
++				fwrite(&px[y * w * 4], 1, w * 4, f);
++			fclose(f);
++		}
++	}
++
+ 	if(g_video_cb)
+ 		g_video_cb(RETRO_HW_FRAME_BUFFER_VALID, GetCrtWidth() * g_res_factor, GetCrtHeight() * g_res_factor, 0);
+ }

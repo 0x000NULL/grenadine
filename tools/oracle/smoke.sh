@@ -54,6 +54,21 @@ assert v == 1.0, "SSIM(frame 10, rerun) = %r" % v
 print("oracle-smoke: graph frame 10 deterministic across runs, SSIM 1.000000")
 EOF
 
+# 4. oracle v2 (--all-frames): one boot writes frames 1..23, pixel-identical to the v1 boots.
+sh tools/oracle/run.sh tests/elf/bin/samples/graph.elf --frames 23 --all-frames --out "$O/graph-v2" --timeout 120
+python3 - "$O" <<'EOF' || fail "graph v2 != v1"
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, "tools/oracle")
+import ssim as S
+o = sys.argv[1]
+for n in (2, 3, 10, 22, 23):
+    a = S.read_png("%s/graph/frame_%04d.png" % (o, n))
+    b = S.read_png("%s/graph-v2/frame_%04d.png" % (o, n))
+    assert a == b, "graph frame %d: v2 pixels != v1" % n
+print("oracle-smoke: graph v2 (one boot) == v1 (one boot each) at frames 2, 3, 10, 22, 23")
+EOF
+
 t1=$(date +%s)
 echo "oracle-smoke: $((t1 - t0)) s"
 echo ORACLE_SMOKE_OK

@@ -25,11 +25,12 @@ RUN git init /src/Play- && cd /src/Play- \
     && git rev-parse HEAD > /src/PLAY_COMMIT \
     && git submodule status --recursive > /src/PLAY_SUBMODULES
 
-# One patch, explained in the file itself and in docs/oracle.md: present a frame at every VBLANK
-# (FLIP_FLAG_FORCE) so retroarch frame F == Play!'s F-th VBLANK and idle programs keep producing
-# frames. Kept as a .patch so the pinned upstream tree stays verifiable.
-COPY oracle/play-force-vblank-flip.patch /src/patches/
-RUN cd /src/Play- && git apply -v /src/patches/play-force-vblank-flip.patch
+# Two patches, each explained in the file itself and in docs/oracle.md. 1: present a frame at every
+# VBLANK (FLIP_FLAG_FORCE) so retroarch frame F == Play!'s F-th VBLANK and idle programs keep
+# producing frames. 2: with PLAY_DUMP_DIR set, dump every presented frame (oracle v2, one boot for
+# all frames; inert when unset). Kept as .patch files so the pinned upstream tree stays verifiable.
+COPY oracle/play-force-vblank-flip.patch oracle/play-dump-frames.patch /src/patches/
+RUN cd /src/Play- && git apply -v /src/patches/play-force-vblank-flip.patch     && git apply -v /src/patches/play-dump-frames.patch
 
 # Build parallelism is capped (DECISIONS #9: 6-CPU / 16 GB VM shared by several agents).
 ARG JOBS=3

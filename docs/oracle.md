@@ -23,7 +23,7 @@ it needs only python3, which the build image already has.
 Run one ELF (inside the container; paths are relative to the repo root):
 
     docker compose run --rm oracle sh tools/oracle/run.sh <elf> --frames 30,60,90,120 \
-        --out runs/oracle/<name> [--host-dir <dir>] [--timeout S] [--keep-home]
+        --out runs/oracle/<name> [--host-dir <dir>] [--timeout S] [--keep-home] [--all-frames]
 
 Outputs in `<out>/`:
 
@@ -40,15 +40,16 @@ Each requested frame is a separate boot of a fresh Play! instance (fresh `$HOME`
 because Play! appends to `ps2_stdout.txt`). retroarch can only screenshot at the end of
 `--max-frames`, so one run per frame is the patch-free way to get several frames. The results
 are byte-identical from run to run: graph.elf frames 10 and 22 have the same sha256 over three
-boots, and `smoke.sh` checks this.
+boots, and `smoke.sh` checks this. For many frames per ELF use `--all-frames` (oracle v2, below):
+one boot writes every frame up to the largest requested one.
 
 ## Image
 
 `docker/oracle.Dockerfile` is a two-stage build on ubuntu:24.04.
 
 - **build stage.** Clones Play! at the pinned commit **83700b2c31e593bc94e845b4b31b797be84dda59**
-  (2026-09-03, the commit the M1/M2 reference reads used) with its submodules, applies the one
-  patch below, and builds the libretro core only:
+  (2026-09-03, the commit the M1/M2 reference reads used) with its submodules, applies the two
+  patches below, and builds the libretro core only:
   `cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO_CORE=ON -DBUILD_PLAY=OFF
   -DBUILD_TESTS=OFF -DBUILD_PSFPLAYER=OFF`, then `ninja -j3 play_libretro` (DECISIONS #9).
 - **runtime stage.** Ubuntu's `retroarch` 1.18.0, `xvfb`, Mesa `libgl1-mesa-dri` (llvmpipe,
@@ -56,7 +57,7 @@ boots, and `smoke.sh` checks this.
   `/opt/play/play_libretro.so`, with `PLAY_COMMIT`, `PLAY_SUBMODULES`, `License.txt` and the
   patch copied next to it.
 
-Final image: 1.57 GB. Cold build: 3 min 25 s (apt, clone, 414 ninja steps at -j3); a rebuild
+Final image: 1.58 GB. Cold build: 3 min 25 s (apt, clone, 414 ninja steps at -j3); a rebuild
 after a patch change takes about 2 min.
 
 ### Boot path: the libretro core boots a bare .elf
@@ -66,7 +67,7 @@ after a patch change takes about 2 min.
 was needed. retroarch loads it with `-L play_libretro.so <elf>` under
 `xvfb-run -s "-screen 0 1280x1024x24"`.
 
-### The one patch (`docker/oracle/play-force-vblank-flip.patch`)
+### Patch 1 (`docker/oracle/play-force-vblank-flip.patch`)
 
 Without it the core hangs. `CGSHandler::SetVBlank()` calls `Flip()`, and that only presents when
 a GS general register was written since the last flip (`m_regsDirty`). The core's `retro_run()`
@@ -81,6 +82,10 @@ defines that flag as "force presenting even if nothing was drawn this frame". It
 whether the host-side present runs, not the emulation. The patch file explains itself and is
 applied with `git apply` at build time, so the pinned upstream tree stays verifiable.
 
+### Patch 2 (`docker/oracle/play-dump-frames.patch`): oracle v2, see below
+
+Inert unless `PLAY_DUMP_DIR` is set (then no GL call and no file, so v1 runs are unchanged).
+
 ### retroarch settings that matter (written per run by `run.sh`)
 
 - `video_scale = 1.0` and `aspect_ratio_index = 21` (square pixels): the viewport equals the
@@ -94,6 +99,40 @@ applied with `git apply` at build time, so the pinned upstream tree stays verifi
   `$HOME/.local/share`, and when it was set, Play! never read our `config.xml`.
 - Play! `config.xml` sets `iop.fileio.stdlogging = true` (below) and, with `--host-dir`,
   `ps2.host.directory`.
+
+## v2: one boot, every frame (`--all-frames`, M3.6a)
+
+The M3 gate compares 120 frames x 20 examples; at one boot per frame (v1) that is 2400 boots.
+`run.sh <elf> --frames K --all-frames --out <dir>` boots once to frame K and writes
+`frame_0001.png` .. `frame_KKKK.png`, the same files v1 would write for each of those frames.
+The other outputs are as in v1 for a single run of frame K (`stdout.txt`, `retroarch_KKKK.log`,
+`meta.json` with `"mode": "all-frames (v2, one boot)"`). Default (no flag) stays v1.
+
+How: patch 2 adds 22 lines to `CGSH_OpenGL_Libretro::PresentBackbuffer()`, the function that hands
+each finished picture to retroarch (`video_cb(RETRO_HW_FRAME_BUFFER_VALID, 640, 448)`). Right
+before that call, with `PLAY_DUMP_DIR` set, it binds the present framebuffer for reading,
+`glReadPixels` the 640x448 RGBA image (exactly what retroarch then draws 1:1 and screenshots), and
+writes `frame_NNNN.pam` (netpbm PAM, top row first). N counts the core's video callbacks from 1,
+the same count retroarch's `--max-frames` uses. `run.sh` then converts dumps 1..K-1 to RGB PNGs
+with `ssim.write_png` (alpha dropped) and keeps retroarch's own screenshot as frame K. Every v2 run
+checks itself: it fails unless the core's dump of frame K has the same pixels as retroarch's
+screenshot of frame K from the same boot.
+
+Validated (2026-10-13, image built with both patches; v1 = the default path of that image):
+
+| check | result |
+|---|---|
+| graph.elf, v2 one boot to 30 vs v1 frames 1..30 (30 boots) | all 30 frames pixel-identical |
+| graph.elf frame 10 / 22, sha256 of decoded RGB pixels | ac325820... / 04695a8d..., v1 == v2 |
+| gskit/basic.elf, v2 one boot to 121 vs v1 frames 31, 61, 121 | 876f1391... / 50ae0aef... / e834b0c7..., v1 == v2 |
+| `smoke.sh` step 4 | graph v2 to 23 == v1 at frames 2, 3, 10, 22, 23 |
+
+The PNG files themselves differ in bytes (retroarch's encoder vs `write_png`), never in pixels;
+compare frames with `ssim.read_png`, not by file hash.
+
+Cost on this host: basic.elf to frame 121 takes 5.6 s wall in v2 (3.8 s boot + 1.8 s PNG
+conversion of 120 frames) against 3.4 s for one v1 boot of frame 121, and against 7.5 s for the
+three v1 boots 31, 61, 121. 120 frames in v1 would be 120 boots (several minutes per example).
 
 ## Stdout capture
 
@@ -207,7 +246,8 @@ SSIM. For the record, frame 10 vs frame 20 is 0.915 (rgb).
 | hello.elf, `--frames 5` | 2.3 s |
 | graph.elf, one frame (<= 30) | ~1.9 s per requested frame (30 frames: 57 s) |
 | each ps2autotests ELF, `--frames 120` | 3.4-8.0 s |
-| `gmake oracle-smoke` (hello, alu, graph x 6 boots) | 15 s |
+| `gmake oracle-smoke` (hello, alu, graph x 6 boots, graph v2 x 1 boot) | 16 s |
+| basic.elf, `--frames 121 --all-frames` (v2, frames 1..121) | 5.6 s |
 
 ## What Play! gets right and wrong on current targets
 
