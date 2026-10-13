@@ -118,6 +118,9 @@ u32 gp_write(u32 addr, u64 value) {
     }
     g.gp[addr] = value;
     switch (addr) {
+    case kRegPrim:  // restarts primitive assembly
+        draw_kick(addr, value);
+        return 0;
     case kRegXyz2:
     case kRegXyzf2:
         ++g.kicks;

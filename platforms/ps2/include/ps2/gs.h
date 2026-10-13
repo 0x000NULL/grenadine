@@ -33,7 +33,7 @@
 //
 // M3.4 attaches the software GS here: TRXDIR starts a transfer and HWREG feeds it
 // (ps2/gs/transfer.h, VRAM in ps2/gs/local_memory.h); XYZ2/XYZF2/XYZ3/XYZF3 call the rasterizer
-// entry point gs::draw_kick (ps2/gs/draw.h; a no-op until M3.5); the display circuits read the
+// entry point gs::draw_kick (ps2/gs/draw.h; M3.5a, untextured); the display circuits read the
 // privileged registers through priv_reg (ps2/gs/display.h). reset() also clears VRAM and the
 // transfer state.
 #pragma once
