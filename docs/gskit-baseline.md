@@ -67,6 +67,12 @@ Not copied (the examples run without them and print their own "failed to load" l
   `arial.fnt`, `lucida.fnt`.
 - **The IJG test image:** textures `bitmap.raw`.
 
+**Own stand-ins (M3.5d).** Every file in the two lists above, except arial.fnt/lucida.fnt
+(font.c never loads them), now exists as our own procedural test card or own 5x7 bitmap font,
+with the upstream name, format and dimensions, under `host/<example>/`. They are generated
+byte-for-byte by `tools/gskit-assets.py` (stdlib python3 in the build container) and ledgered in
+LICENSES.md. All 8 examples load them without a loader error.
+
 **linuz-texture is not built.** Its `sample.c` embeds a drawing of a third-party commercial
 character as a T8 image, so its ELF would carry it.
 
