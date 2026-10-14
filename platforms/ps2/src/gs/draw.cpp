@@ -4,6 +4,8 @@
 // M3.5b: PRIM.TME textures the fragment colour (ps2/gs/texture.h) before the alpha test; the
 // vertex ST/Q/UV are latched at the kick and interpolated perspective-correct in screen space.
 // Drawing is synchronous, so FINISH/SIGNAL ordering in gs.cpp is unchanged (timing is M3.5c).
+// M3.5e (speed, same pixels): fragments go through the pipeline a span (row run) at a time, with
+// the per-span decisions hoisted, row addressing, and a blend table; see plot_span().
 //
 // Pixel (px, py) is sampled at its centre, (16 px + 8, 16 py + 8) in 12.4 units; this is the
 // convention of Play!'s GL renderer (the oracle), where a vertex at an integer coordinate is a
@@ -63,7 +65,41 @@ struct State {
     u32 ba = 0, bb = 0, bc = 0, bd = 0, fix = 0;
     bool pabe = false, colclamp = false, dthe = false, fba = false;
     u64 dimx = 0;
+    // Derived once per primitive, not per fragment:
+    u32 fbits = 32, zmax = 0xFFFFFFFFu;
+    u32 fmask = 0, fmask_rgb = 0;  // FBMSK in the frame buffer's layout; _rgb also keeps the alpha
+    const detail::Format* ff = nullptr;  // null for an unknown PSM: pixel_address(psm) logs it
+    const detail::Format* zf = nullptr;
 };
+
+/// Format of a known PSM, else null (see State::ff).
+const detail::Format* known_format(u32 psm) { return psm_valid(psm) ? &detail::format(psm) : nullptr; }
+
+struct Rgba {
+    int r, g, b, a;
+};
+
+[[gnu::always_inline]] inline Rgba decode(u32 bits, u32 v) {
+    switch (bits) {
+    case 24:
+        return {static_cast<int>(v & 0xFF), static_cast<int>((v >> 8) & 0xFF), static_cast<int>((v >> 16) & 0xFF), 0x80};
+    case 16:
+        return {static_cast<int>((v & 0x1F) << 3), static_cast<int>(((v >> 5) & 0x1F) << 3),
+                static_cast<int>(((v >> 10) & 0x1F) << 3), (v & 0x8000u) ? 0x80 : 0};
+    default:
+        return {static_cast<int>(v & 0xFF), static_cast<int>((v >> 8) & 0xFF), static_cast<int>((v >> 16) & 0xFF),
+                static_cast<int>(v >> 24)};
+    }
+}
+
+/// The 32-bit FBMSK (RGBA8 positions) in the layout of the frame buffer's pixel.
+u32 mask_for(u32 psm, u32 m) {
+    switch (psm_transfer_bits(psm)) {
+    case 24: return m & 0xFFFFFFu;
+    case 16: return ((m >> 3) & 0x1Fu) | ((m >> 6) & 0x3E0u) | ((m >> 9) & 0x7C00u) | ((m >> 16) & 0x8000u);
+    default: return m;
+    }
+}
 
 State load_state() {
     State s;
@@ -117,33 +153,14 @@ State load_state() {
     s.fba = gp_read(kRegFba1 + c) & 1u;
     s.dimx = gp_read(kRegDimx);
     if (s.tme) s.tex = texture_load(c);
+    s.fbits = psm_transfer_bits(s.fpsm);
+    const u32 zbits = psm_transfer_bits(s.zpsm);
+    s.zmax = zbits == 32 ? 0xFFFFFFFFu : (1u << zbits) - 1u;
+    s.fmask = mask_for(s.fpsm, s.fbmask);
+    s.fmask_rgb = mask_for(s.fpsm, s.fbmask | 0xFF000000u);
+    s.ff = known_format(s.fpsm);
+    s.zf = known_format(s.zpsm);
     return s;
-}
-
-struct Rgba {
-    int r, g, b, a;
-};
-
-Rgba decode(u32 psm, u32 v) {
-    switch (psm_transfer_bits(psm)) {
-    case 24:
-        return {static_cast<int>(v & 0xFF), static_cast<int>((v >> 8) & 0xFF), static_cast<int>((v >> 16) & 0xFF), 0x80};
-    case 16:
-        return {static_cast<int>((v & 0x1F) << 3), static_cast<int>(((v >> 5) & 0x1F) << 3),
-                static_cast<int>(((v >> 10) & 0x1F) << 3), (v & 0x8000u) ? 0x80 : 0};
-    default:
-        return {static_cast<int>(v & 0xFF), static_cast<int>((v >> 8) & 0xFF), static_cast<int>((v >> 16) & 0xFF),
-                static_cast<int>(v >> 24)};
-    }
-}
-
-/// The 32-bit FBMSK (RGBA8 positions) in the layout of the frame buffer's pixel.
-u32 mask_for(u32 psm, u32 m) {
-    switch (psm_transfer_bits(psm)) {
-    case 24: return m & 0xFFFFFFu;
-    case 16: return ((m >> 3) & 0x1Fu) | ((m >> 6) & 0x3E0u) | ((m >> 9) & 0x7C00u) | ((m >> 16) & 0x8000u);
-    default: return m;
-    }
 }
 
 bool alpha_test(const State& s, u32 a) {
@@ -160,18 +177,146 @@ bool alpha_test(const State& s, u32 a) {
 }
 
 /// DIMX entry (x mod 4, y mod 4): signed 3 bits.
-int dither_at(const State& s, u32 x, u32 y) {
-    const int v = static_cast<int>((s.dimx >> (16 * (y & 3u) + 4 * (x & 3u))) & 7u);
+int dither_at(u64 dimx, u32 x, u32 y) {
+    const int v = static_cast<int>((dimx >> (16 * (y & 3u) + 4 * (x & 3u))) & 7u);
     return v >= 4 ? v - 8 : v;
 }
 
-int fold(const State& s, int v) { return s.colclamp ? std::clamp(v, 0, 255) : (v & 0xFF); }
+int fold(bool colclamp, int v) { return colclamp ? std::clamp(v, 0, 255) : (v & 0xFF); }
 
-/// One fragment through scissor, tests, blend, dither and the buffer writes.
-void plot(const State& s, int x, int y, u32 z, const int col[4]) {
-    if (x < s.sx0 || x > s.sx1 || y < s.sy0 || y > s.sy1) return;
-    ++g_pixels;  // M3.5c: GS fill cost, see draw_pixels()
-    const u32 ux = static_cast<u32>(x), uy = static_cast<u32>(y);
+/// What the pixel pipeline needs for one span, decided once per span (M3.5e). A local of
+/// plot_span() (span_pixels() is inlined into it), so the VRAM stores cannot alias it.
+struct Span {
+    bool wfb, fread, faddr, ztest, zwrite, blend, date, datm, dither, colclamp;
+    u32 zmax, a, fbits, fmask, ztst;
+    int cs[4];
+    // Blend inputs as masks (all ones or zero), so the per-fragment blend has no branches:
+    // A = (Cs & a_s) | (Cd & a_d), likewise B and D; C = (As & c_s) | (Ad & c_d) | (FIX & c_f).
+    int a_s, a_d, b_s, b_d, d_s, d_d, c_s, c_d, c_f, fix;
+    u64 dimx;
+    u32 fpsm, fbp, fbw, zpsm, zbp;
+    const detail::Format* ff;  // null for an unknown PSM: pixel_address(psm) logs it
+    const detail::Format* zf;
+};
+
+/// The blend result per channel for every Cd, when C does not depend on Cd's alpha (C = As or
+/// FIX): Cs and C are constant over a span, so the blend is a table lookup. Kept across spans
+/// with the same inputs (all rows of a sprite or a flat triangle).
+struct BlendLut {
+    bool valid = false;
+    int key[11] = {};
+    u8 c[3][256] = {};
+};
+
+BlendLut g_lut;
+
+constexpr int kLutMinSpan = 64;  // shorter spans compute the blend directly
+
+/// The table for span `p`, built (or reused) when it pays off; null when the blend reads Ad.
+const BlendLut* blend_lut(const Span& p, int n) {
+    if (!p.blend || p.c_d || n < kLutMinSpan) return nullptr;
+    const int cc = (p.cs[3] & p.c_s) | (p.fix & p.c_f);
+    const int key[11] = {p.cs[0], p.cs[1], p.cs[2], cc, p.a_s, p.a_d, p.b_s, p.b_d, p.d_s, p.d_d, p.colclamp};
+    if (g_lut.valid && std::equal(key, key + 11, g_lut.key)) return &g_lut;
+    for (int i = 0; i < 3; ++i)
+        for (int cd = 0; cd < 256; ++cd) {
+            const int va = (p.cs[i] & p.a_s) | (cd & p.a_d);
+            const int vb = (p.cs[i] & p.b_s) | (cd & p.b_d);
+            const int vd = (p.cs[i] & p.d_s) | (cd & p.d_d);
+            g_lut.c[i][cd] = static_cast<u8>(fold(p.colclamp, (((va - vb) * cc) >> 7) + vd));
+        }
+    std::copy(key, key + 11, g_lut.key);
+    g_lut.valid = true;
+    return &g_lut;
+}
+
+/// The per-fragment part of plot_span(); `zat(x)` is the fragment's Z. kPlain: no DATE, no dither,
+/// no FBMSK, the frame buffer written and both buffers in separable layouts (row_pixel()); the
+/// compiler then drops those branches from the common loop.
+template <bool kPlain, class ZAt>
+[[gnu::always_inline]] inline void span_pixels(const Span& p, int x0, int x1, u32 uy, ZAt zat) {
+    const BlendLut* lut = blend_lut(p, x1 - x0 + 1);
+    const bool wfb = kPlain || p.wfb, date = !kPlain && p.date, dither = !kPlain && p.dither;
+    const u32 fmask = kPlain ? 0u : p.fmask;
+    const u32 frow = kPlain ? row_word(*p.ff, p.fbp, p.fbw, uy) : 0u;
+    const u32 zrow = kPlain ? row_word(*p.zf, p.zbp, p.fbw, uy) : 0u;
+    // Addresses only for a buffer that is touched: an unknown PSM logs at its first access.
+    auto faddr = [&](u32 x) {
+        if (kPlain) return row_pixel(*p.ff, frow, x);
+        return p.ff ? pixel_address(*p.ff, p.fbp, p.fbw, x, uy) : pixel_address(p.fpsm, p.fbp, p.fbw, x, uy);
+    };
+    auto zaddr = [&](u32 x) {
+        if (kPlain) return row_pixel(*p.zf, zrow, x);
+        return p.zf ? pixel_address(*p.zf, p.zbp, p.fbw, x, uy) : pixel_address(p.zpsm, p.zbp, p.fbw, x, uy);
+    };
+    for (int x = x0; x <= x1; ++x) {
+        const u32 ux = static_cast<u32>(x);
+        PixelAddr fa{};
+        if (p.faddr) fa = faddr(ux);
+        u32 old = 0;
+        Rgba d{};
+        if (p.fread) {
+            old = read_pixel_at(fa);
+            d = decode(p.fbits, old);
+        }
+        if (date) {
+            const u32 bit = p.fbits == 32 ? (old >> 31) & 1u : p.fbits == 16 ? (old >> 15) & 1u : 0u;
+            if (bit != static_cast<u32>(p.datm)) continue;
+        }
+
+        const u32 z = zat(x) & p.zmax;
+        PixelAddr za{};
+        if (p.ztest || p.zwrite) za = zaddr(ux);
+        if (p.ztest) {
+            const u32 zold = read_pixel_at(za);
+            if (p.ztst == 0 || (p.ztst == 2 && z < zold) || (p.ztst == 3 && z <= zold)) continue;
+        }
+
+        if (wfb) {
+            int c[3] = {p.cs[0], p.cs[1], p.cs[2]};
+            if (lut) {
+                c[0] = lut->c[0][d.r], c[1] = lut->c[1][d.g], c[2] = lut->c[2][d.b];
+            } else if (p.blend) {  // Cv = ((A - B) * C >> 7) + D
+                const int cd[3] = {d.r, d.g, d.b};
+                const int cc = (p.cs[3] & p.c_s) | (d.a & p.c_d) | (p.fix & p.c_f);
+                for (int i = 0; i < 3; ++i) {
+                    const int va = (p.cs[i] & p.a_s) | (cd[i] & p.a_d);
+                    const int vb = (p.cs[i] & p.b_s) | (cd[i] & p.b_d);
+                    const int vd = (p.cs[i] & p.d_s) | (cd[i] & p.d_d);
+                    c[i] = fold(p.colclamp, (((va - vb) * cc) >> 7) + vd);
+                }
+            }
+            if (dither) {
+                const int dm = dither_at(p.dimx, ux, uy);
+                for (int& v : c) v = fold(p.colclamp, v + dm);
+            }
+            u32 px;
+            switch (p.fbits) {
+            case 24: px = static_cast<u32>(c[0]) | static_cast<u32>(c[1]) << 8 | static_cast<u32>(c[2]) << 16; break;
+            case 16:
+                px = static_cast<u32>(c[0] >> 3) | static_cast<u32>(c[1] >> 3) << 5 | static_cast<u32>(c[2] >> 3) << 10 |
+                     ((p.a >> 7) & 1u) << 15;
+                break;
+            default:
+                px = static_cast<u32>(c[0]) | static_cast<u32>(c[1]) << 8 | static_cast<u32>(c[2]) << 16 | p.a << 24;
+                break;
+            }
+            if (fmask) px = (old & fmask) | (px & ~fmask);
+            write_pixel_at(fa, px);
+        }
+        if (p.zwrite) write_pixel_at(za, z);
+    }
+}
+
+/// Fragments (x0..x1, y), all of colour `col`, fragment x at depth `zat(x)`, through scissor,
+/// tests, blend, dither and the buffer writes; one fragment is the span x..x.
+template <class ZAt>
+void plot_span(const State& s, int x0, int x1, int y, ZAt zat, const int col[4]) {
+    if (y < s.sy0 || y > s.sy1) return;
+    x0 = std::max(x0, s.sx0);
+    x1 = std::min(x1, s.sx1);
+    if (x0 > x1) return;
+    g_pixels += static_cast<u64>(x1 - x0 + 1);  // M3.5c: GS fill cost, see draw_pixels()
 
     const bool apass = !s.ate || alpha_test(s, static_cast<u32>(col[3]));
     bool wfb = true, wz = true, walpha = true;
@@ -182,57 +327,40 @@ void plot(const State& s, int x, int y, u32 z, const int col[4]) {
         if (!wfb && !wz) return;
     }
 
-    const bool blend = s.abe && !(s.pabe && !(col[3] & 0x80));
-    const u32 fmask = mask_for(s.fpsm, s.fbmask | (walpha ? 0u : 0xFF000000u));
-    const u32 fbits = psm_transfer_bits(s.fpsm);
-    u32 old = 0;
-    if (s.date || (wfb && (blend || fmask))) old = read_pixel(s.fpsm, s.fbp, s.fbw, ux, uy);
-    const Rgba d = decode(s.fpsm, old);
-    if (s.date) {
-        const u32 bit = fbits == 32 ? (old >> 31) & 1u : fbits == 16 ? (old >> 15) & 1u : 0u;
-        if (bit != static_cast<u32>(s.datm)) return;
-    }
+    Span p{};
+    p.wfb = wfb;
+    p.blend = s.abe && !(s.pabe && !(col[3] & 0x80));
+    p.fmask = walpha ? s.fmask : s.fmask_rgb;
+    p.fbits = s.fbits;
+    p.date = s.date;
+    p.datm = s.datm;
+    p.fread = s.date || (wfb && (p.blend || p.fmask));
+    p.faddr = s.date || wfb;
+    p.ztest = s.zte && s.ztst != 1;
+    p.ztst = s.ztst;
+    p.zwrite = wz && !s.zmsk;
+    p.zmax = s.zmax;
+    p.dither = s.dthe && s.fbits == 16;
+    p.dimx = s.dimx;
+    p.colclamp = s.colclamp;
+    auto m = [](bool b) { return b ? -1 : 0; };  // A, B, D: 0 Cs, 1 Cd, 2 zero; C: 0 As, 1 Ad, 2 FIX
+    p.a_s = m(s.ba == 0), p.a_d = m(s.ba == 1), p.b_s = m(s.bb == 0), p.b_d = m(s.bb == 1);
+    p.d_s = m(s.bd == 0), p.d_d = m(s.bd == 1), p.c_s = m(s.bc == 0), p.c_d = m(s.bc == 1), p.c_f = m(s.bc >= 2);
+    p.fix = static_cast<int>(s.fix);
+    for (int i = 0; i < 4; ++i) p.cs[i] = col[i];
+    p.a = static_cast<u32>(col[3]) | (s.fba ? 0x80u : 0u);
+    p.fpsm = s.fpsm, p.fbp = s.fbp, p.fbw = s.fbw, p.zpsm = s.zpsm, p.zbp = s.zbp;
+    p.ff = s.ff, p.zf = s.zf;
 
-    const u32 zbits = psm_transfer_bits(s.zpsm);
-    const u32 zmax = zbits == 32 ? 0xFFFFFFFFu : (1u << zbits) - 1u;
-    z &= zmax;
-    if (s.zte && s.ztst != 1) {
-        const u32 zold = read_pixel(s.zpsm, s.zbp, s.fbw, ux, uy);
-        if (s.ztst == 0 || (s.ztst == 2 && z < zold) || (s.ztst == 3 && z <= zold)) return;
-    }
+    const u32 uy = static_cast<u32>(y);
+    if (!p.date && !p.dither && !p.fmask && p.wfb && p.ff && p.ff->separable && p.zf && p.zf->separable)
+        span_pixels<true>(p, x0, x1, uy, zat);
+    else
+        span_pixels<false>(p, x0, x1, uy, zat);
+}
 
-    if (wfb) {
-        int c[3] = {col[0], col[1], col[2]};
-        if (blend) {  // Cv = ((A - B) * C >> 7) + D; A, B, D: 0 Cs, 1 Cd, 2 zero; C: 0 As, 1 Ad, 2 FIX
-            const int cd[3] = {d.r, d.g, d.b};
-            const int cc = s.bc == 0 ? col[3] : s.bc == 1 ? d.a : static_cast<int>(s.fix);
-            for (int i = 0; i < 3; ++i) {
-                const int a = s.ba == 0 ? col[i] : s.ba == 1 ? cd[i] : 0;
-                const int b = s.bb == 0 ? col[i] : s.bb == 1 ? cd[i] : 0;
-                const int dd = s.bd == 0 ? col[i] : s.bd == 1 ? cd[i] : 0;
-                c[i] = fold(s, (((a - b) * cc) >> 7) + dd);
-            }
-        }
-        if (s.dthe && fbits == 16) {
-            const int dm = dither_at(s, ux, uy);
-            for (int& v : c) v = fold(s, v + dm);
-        }
-        const u32 a = static_cast<u32>(col[3]) | (s.fba ? 0x80u : 0u);
-        u32 px;
-        switch (fbits) {
-        case 24: px = static_cast<u32>(c[0]) | static_cast<u32>(c[1]) << 8 | static_cast<u32>(c[2]) << 16; break;
-        case 16:
-            px = static_cast<u32>(c[0] >> 3) | static_cast<u32>(c[1] >> 3) << 5 | static_cast<u32>(c[2] >> 3) << 10 |
-                 ((a >> 7) & 1u) << 15;
-            break;
-        default:
-            px = static_cast<u32>(c[0]) | static_cast<u32>(c[1]) << 8 | static_cast<u32>(c[2]) << 16 | a << 24;
-            break;
-        }
-        if (fmask) px = (old & fmask) | (px & ~fmask);
-        write_pixel(s.fpsm, s.fbp, s.fbw, ux, uy, px);
-    }
-    if (wz && !s.zmsk) write_pixel(s.zpsm, s.zbp, s.fbw, ux, uy, z);
+void plot(const State& s, int x, int y, u32 z, const int col[4]) {
+    plot_span(s, x, x, y, [z](int) { return z; }, col);
 }
 
 /// Texel coordinates of one vertex.
@@ -407,26 +535,48 @@ void draw_triangle(const State& s, Vertex v0, Vertex v1, Vertex v2) {
         }
         mag = magnified(X, Y, U, V);
     }
+    // The edge functions step exactly (integers) along a row: w_i(x + 1) = w_i(x) + step_i.
+    long long step[3];
+    for (int i = 0; i < 3; ++i) step[i] = -(ys[(i + 2) % 3] - ys[(i + 1) % 3]) * 16;
+    auto zof = [&](const double l[3]) { return clamp_z(p[0]->z * l[0] + p[1]->z * l[1] + p[2]->z * l[2]); };
+    // Flat and untextured: one colour, so each run of covered pixels in a row is one span.
+    const bool flat = !s.iip && !s.tme;
+    const int fcol[4] = {last.c[0], last.c[1], last.c[2], last.c[3]};
     for (int y = y0; y <= y1; ++y) {
-        for (int x = x0; x <= x1; ++x) {
-            const long long px = x * 16 + 8, py = y * 16 + 8;
-            long long w[3];
-            bool in = true;
-            for (int i = 0; i < 3 && in; ++i) {
-                w[i] = edge((i + 1) % 3, (i + 2) % 3, px, py);
-                in = w[i] > 0 || (w[i] == 0 && tl[i]);
+        const long long py = y * 16 + 8;
+        long long w[3];
+        for (int i = 0; i < 3; ++i) w[i] = edge((i + 1) % 3, (i + 2) % 3, x0 * 16 + 8, py);
+        int run = 0;  // covered pixels so far in the current run (flat)
+        long long wrun[3] = {};
+        for (int x = x0; x <= x1 + 1; ++x) {
+            bool in = x <= x1;
+            for (int i = 0; i < 3 && in; ++i) in = w[i] > 0 || (w[i] == 0 && tl[i]);
+            if (flat) {
+                if (in && run++ == 0) std::copy(w, w + 3, wrun);
+                if (!in && run) {
+                    const int xa = x - run;
+                    auto zat = [&](int px) {
+                        const long long d = px - xa;
+                        const double l[3] = {double(wrun[0] + d * step[0]) / area, double(wrun[1] + d * step[1]) / area,
+                                             double(wrun[2] + d * step[2]) / area};
+                        return zof(l);
+                    };
+                    plot_span(s, xa, x - 1, y, zat, fcol);
+                    run = 0;
+                }
+            } else if (in) {
+                const double l[3] = {double(w[0]) / area, double(w[1]) / area, double(w[2]) / area};
+                double c[4];
+                for (int i = 0; i < 4; ++i)
+                    c[i] = s.iip ? p[0]->c[i] * l[0] + p[1]->c[i] * l[1] + p[2]->c[i] * l[2] : last.c[i];
+                if (s.tme) {
+                    double tu, tv;
+                    pixel_uv(s, p, l, 3, tu, tv);
+                    texture_px(s, tu, tv, mag, c);
+                }
+                put(s, x, y, zof(l), c);
             }
-            if (!in) continue;
-            const double l[3] = {double(w[0]) / area, double(w[1]) / area, double(w[2]) / area};
-            double c[4];
-            for (int i = 0; i < 4; ++i)
-                c[i] = s.iip ? p[0]->c[i] * l[0] + p[1]->c[i] * l[1] + p[2]->c[i] * l[2] : last.c[i];
-            if (s.tme) {
-                double tu, tv;
-                pixel_uv(s, p, l, 3, tu, tv);
-                texture_px(s, tu, tv, mag, c);
-            }
-            put(s, x, y, clamp_z(p[0]->z * l[0] + p[1]->z * l[1] + p[2]->z * l[2]), c);
+            for (int i = 0; i < 3; ++i) w[i] += step[i];
         }
     }
 }
@@ -449,11 +599,11 @@ void draw_sprite(const State& s, const Vertex& a, const Vertex& b) {
         mag = std::fabs((ub - ua) * dx) <= 1.0 && std::fabs((wb - wa) * dy) <= 1.0;
     }
     for (int y = y0; y <= y1; ++y) {
+        if (!s.tme) {
+            plot_span(s, x0, x1, y, [&](int) { return b.z; }, col);
+            continue;
+        }
         for (int x = x0; x <= x1; ++x) {
-            if (!s.tme) {
-                plot(s, x, y, b.z, col);
-                continue;
-            }
             double c[4] = {double(col[0]), double(col[1]), double(col[2]), double(col[3])};
             const double fx = (x * 16 + 8 - ax) / 16.0 * dx, fy = (y * 16 + 8 - ay) / 16.0 * dy;
             texture_px(s, ua + (ub - ua) * fx, wa + (wb - wa) * fy, mag, c);

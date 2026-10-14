@@ -324,3 +324,29 @@ TEST_CASE("gs memory: gs::reset clears VRAM") {
     gs::reset();
     CHECK(gs::vram_read32(1234) == 0);
 }
+
+TEST_CASE("gs memory: row addressing (rasterizer fast path) matches pixel_address") {
+    const u32 psms[] = {gs::PSMCT32, gs::PSMCT24, gs::PSMT8H, gs::PSMT4HL, gs::PSMT4HH, gs::PSMZ32,
+                        gs::PSMZ24,  gs::PSMCT16, gs::PSMCT16S, gs::PSMZ16, gs::PSMZ16S};
+    int bad = 0, n = 0;
+    for (u32 psm : psms) {
+        const gs::detail::Format& f = gs::detail::format(psm);
+        CHECK(f.separable);
+        for (u32 bp : {0u, 37u, gs::kBlocks - 3}) {
+            for (u32 bw : {1u, 3u, 10u}) {
+                for (u32 y = 0; y < 140; y += 5) {
+                    const u32 row = gs::row_word(f, bp, bw, y);
+                    for (u32 x = 0; x < 300; ++x) {
+                        const gs::PixelAddr a = gs::row_pixel(f, row, x), b = gs::pixel_address(psm, bp, bw, x, y);
+                        bad += a.word != b.word || a.shift != b.shift || a.mask != b.mask;
+                        ++n;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(n > 0);
+    CHECK(bad == 0);
+    CHECK_FALSE(gs::detail::format(gs::PSMT8).separable);
+    CHECK_FALSE(gs::detail::format(gs::PSMT4).separable);
+}

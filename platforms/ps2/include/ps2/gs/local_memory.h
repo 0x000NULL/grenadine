@@ -92,14 +92,18 @@ struct PixelAddr {
 
 /// Pixel (x, y) of the buffer at block `bp` with width `bw` (x64 pixels) in storage mode `psm`.
 /// x and y are not limited to the buffer width; the page grid simply continues (and wraps at
-/// 4 MB). An unknown PSM is addressed as PSMCT32.
-PixelAddr pixel_address(u32 psm, u32 bp, u32 bw, u32 x, u32 y);
+/// 4 MB). An unknown PSM is addressed as PSMCT32. Defined inline below: it is the rasterizer's
+/// per-fragment hot path.
+inline PixelAddr pixel_address(u32 psm, u32 bp, u32 bw, u32 x, u32 y);
 
 /// Reads a pixel right-aligned (CT24/Z24: 24 bits; T8H: 8; T4*: 4).
-u32 read_pixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y);
+inline u32 read_pixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y);
 /// Writes the pixel's field only; the other bits of the word are kept (CT24/Z24 keep bits
 /// 24-31, T8H keeps 0-23, and so on).
-void write_pixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 value);
+inline void write_pixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 value);
+/// The same at an address from pixel_address(), so a read-modify-write computes it once.
+inline u32 read_pixel_at(const PixelAddr& a);
+inline void write_pixel_at(const PixelAddr& a, u32 value);
 
 /// VRAM words (little-endian storage; `vram_bytes()` is the guest byte order the hash uses).
 u32 vram_read32(u32 word);
@@ -165,5 +169,175 @@ constexpr u32 column_word(u32 x8, u32 y2) { return (x8 & 1u) | (y2 & 1u) << 1 | 
 static_assert(column_word(0, 0) == 0 && column_word(1, 0) == 1 && column_word(2, 0) == 4 && column_word(7, 0) == 13 &&
               column_word(0, 1) == 2 && column_word(7, 1) == 15);
 }  // namespace swizzle
+
+namespace detail {
+extern u8 g_vram[kVramBytes];
+void log_unknown_psm(u32 psm);
+
+enum class Layout : u8 { k32, k16, k8, k4 };
+
+/// Addressing of one PSM with the page/block geometry as log2, so an address is shifts and masks.
+struct Format {
+    bool known;
+    Layout layout;
+    u8 page_w, page_h, block_w, block_h, blocks_per_row;  // log2
+    const u8* blocks;  // [by][bx]
+    u32 shift;         // upper-bits modes (T8H/T4HL/T4HH): field position inside the 32-bit cell
+    u32 mask;          // field mask after the shift
+    // 32- and 16-bit layouts only (row_pixel()): word of in-page pixel (px, py) minus that of (0, py).
+    bool separable = false;
+    std::array<u32, 64> dx{};
+};
+
+/// Word offset of pixel (px, py) inside its page, 32- and 16-bit layouts (as in pixel_address()).
+constexpr u32 page_word(const Format& f, u32 px, u32 py) {
+    const u32 bx = px & ((1u << f.block_w) - 1u), by = py & ((1u << f.block_h) - 1u);
+    return f.blocks[((py >> f.block_h) << f.blocks_per_row) + (px >> f.block_w)] * 64u + (by >> 1) * 16u +
+           swizzle::column_word(bx & 7u, by);
+}
+
+constexpr Format make_format(u32 psm) {
+    using namespace swizzle;
+    constexpr Format k32{true, Layout::k32, 6, 5, 3, 3, 3, nullptr, 0, 0};
+    constexpr Format k16{true, Layout::k16, 6, 6, 4, 3, 2, nullptr, 0, 0xFFFFu};
+    auto with = [](Format f, const u8* blocks, u32 shift, u32 mask) {
+        f.blocks = blocks;
+        f.shift = shift;
+        f.mask = mask;
+        return f;
+    };
+    switch (psm) {
+    case PSMCT32: return with(k32, kBlockCT32.data(), 0, 0xFFFFFFFFu);
+    case PSMCT24: return with(k32, kBlockCT32.data(), 0, 0x00FFFFFFu);
+    case PSMT8H: return with(k32, kBlockCT32.data(), 24, 0xFFu);
+    case PSMT4HL: return with(k32, kBlockCT32.data(), 24, 0xFu);
+    case PSMT4HH: return with(k32, kBlockCT32.data(), 28, 0xFu);
+    case PSMZ32: return with(k32, kBlockZ32.data(), 0, 0xFFFFFFFFu);
+    case PSMZ24: return with(k32, kBlockZ32.data(), 0, 0x00FFFFFFu);
+    case PSMCT16: return with(k16, kBlockCT16.data(), 0, 0xFFFFu);
+    case PSMCT16S: return with(k16, kBlockCT16S.data(), 0, 0xFFFFu);
+    case PSMZ16: return with(k16, kBlockZ16.data(), 0, 0xFFFFu);
+    case PSMZ16S: return with(k16, kBlockZ16S.data(), 0, 0xFFFFu);
+    case PSMT8: return Format{true, Layout::k8, 7, 6, 4, 4, 3, kBlockCT32.data(), 0, 0xFFu};
+    case PSMT4: return Format{true, Layout::k4, 7, 7, 5, 4, 2, kBlockCT16.data(), 0, 0xFu};
+    default: return Format{false, Layout::k32, 6, 5, 3, 3, 3, kBlockCT32.data(), 0, 0xFFFFFFFFu};
+    }
+}
+
+constexpr std::array<Format, 64> make_formats() {
+    std::array<Format, 64> t{};
+    for (u32 i = 0; i < 64; ++i) {
+        t[i] = make_format(i);
+        if (t[i].known && (t[i].layout == Layout::k32 || t[i].layout == Layout::k16)) {
+            t[i].separable = true;
+            for (u32 px = 0; px < 64; ++px) t[i].dx[px] = page_word(t[i], px, 0) - page_word(t[i], 0, 0);
+        }
+    }
+    return t;
+}
+inline constexpr std::array<Format, 64> kFormats = make_formats();
+
+/// The 32- and 16-bit block/column arrangements are separable: a word offset is a part that
+/// depends on y plus one that depends on x, which is what lets row_pixel() step along a row.
+constexpr bool rows_separable() {
+    for (const Format& f : kFormats) {
+        if (!f.separable) continue;
+        for (u32 py = 0; py < (1u << f.page_h); ++py)
+            for (u32 px = 0; px < 64; ++px)
+                if (page_word(f, px, py) != page_word(f, 0, py) + f.dx[px]) return false;
+    }
+    return true;
+}
+static_assert(rows_separable());
+
+/// An unknown PSM is logged once and addressed as PSMCT32.
+inline const Format& format(u32 psm) {
+    if (psm > 63 || !kFormats[psm].known) {
+        log_unknown_psm(psm);
+        return kFormats[PSMCT32];
+    }
+    return kFormats[psm];
+}
+
+inline u32 load32(u32 word) {
+    const u8* p = g_vram + 4u * word;
+    return static_cast<u32>(p[0]) | static_cast<u32>(p[1]) << 8 | static_cast<u32>(p[2]) << 16 |
+           static_cast<u32>(p[3]) << 24;
+}
+inline void store32(u32 word, u32 v) {
+    u8* p = g_vram + 4u * word;
+    p[0] = static_cast<u8>(v);
+    p[1] = static_cast<u8>(v >> 8);
+    p[2] = static_cast<u8>(v >> 16);
+    p[3] = static_cast<u8>(v >> 24);
+}
+}  // namespace detail
+
+/// pixel_address() with the PSM already looked up (the rasterizer does it once per primitive).
+inline PixelAddr pixel_address(const detail::Format& f, u32 bp, u32 bw, u32 x, u32 y) {
+    const u32 pages_per_row = f.page_w == 6 ? bw : bw >> 1;
+    const u32 page = (y >> f.page_h) * pages_per_row + (x >> f.page_w);
+    const u32 px = x & ((1u << f.page_w) - 1u), py = y & ((1u << f.page_h) - 1u);
+    const u32 block = bp + 32u * page + f.blocks[((py >> f.block_h) << f.blocks_per_row) + (px >> f.block_w)];
+    const u32 bx = px & ((1u << f.block_w) - 1u), by = py & ((1u << f.block_h) - 1u);
+
+    PixelAddr a{};
+    switch (f.layout) {
+    case detail::Layout::k32:
+        a.word = block * 64u + (by >> 1) * 16u + swizzle::column_word(bx, by);
+        a.shift = f.shift;
+        a.mask = f.mask;
+        break;
+    case detail::Layout::k16:
+        a.word = block * 64u + (by >> 1) * 16u + swizzle::column_word(bx & 7u, by);
+        a.shift = 16u * (bx >> 3);
+        a.mask = 0xFFFFu;
+        break;
+    case detail::Layout::k8:
+    case detail::Layout::k4: {
+        const u32 column = by >> 2, cy = by & 3u;
+        const u32 swap = ((cy >> 1) ^ column) & 1u;
+        const u32 x8 = (bx & 7u) ^ (swap << 2);
+        const u32 sub = 2u * (bx >> 3) + ((cy >> 1) & 1u);  // byte (8-bit) or nibble (4-bit)
+        a.word = block * 64u + column * 16u + swizzle::column_word(x8, cy);
+        a.shift = (f.layout == detail::Layout::k8 ? 8u : 4u) * sub;
+        a.mask = f.mask;
+        break;
+    }
+    }
+    a.word &= kVramWords - 1;
+    return a;
+}
+
+inline PixelAddr pixel_address(u32 psm, u32 bp, u32 bw, u32 x, u32 y) {
+    return pixel_address(detail::format(psm), bp, bw, x, y);
+}
+
+inline u32 read_pixel_at(const PixelAddr& a) { return (detail::load32(a.word) >> a.shift) & a.mask; }
+
+inline void write_pixel_at(const PixelAddr& a, u32 value) {
+    const u32 field = a.mask << a.shift;
+    detail::store32(a.word, (detail::load32(a.word) & ~field) | ((value << a.shift) & field));
+}
+
+/// pixel_address() along row y of a separable (32- or 16-bit) layout: row_word() once per row,
+/// then row_pixel() per pixel, with the same result as pixel_address(f, bp, bw, x, y).
+inline u32 row_word(const detail::Format& f, u32 bp, u32 bw, u32 y) {
+    const u32 py = y & ((1u << f.page_h) - 1u);
+    return (bp + 32u * ((y >> f.page_h) * bw)) * 64u + detail::page_word(f, 0, py);
+}
+inline PixelAddr row_pixel(const detail::Format& f, u32 row, u32 x) {
+    PixelAddr a;
+    a.word = (row + ((x >> 6) << 11) + f.dx[x & 63u]) & (kVramWords - 1);
+    a.shift = f.layout == detail::Layout::k16 ? 16u * ((x >> 3) & 1u) : f.shift;
+    a.mask = f.mask;
+    return a;
+}
+
+inline u32 read_pixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y) { return read_pixel_at(pixel_address(psm, bp, bw, x, y)); }
+
+inline void write_pixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 value) {
+    write_pixel_at(pixel_address(psm, bp, bw, x, y), value);
+}
 
 }  // namespace ps2::gs
