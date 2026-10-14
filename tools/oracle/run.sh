@@ -17,8 +17,12 @@
 # --all-frames (oracle v2, docs/oracle.md): ONE boot to the largest F. The patched core
 # (docker/oracle/play-dump-frames.patch, PLAY_DUMP_DIR) dumps every presented frame, which become
 # <out>/frame_0001.png .. frame_FFFF.png; frame F itself is retroarch's screenshot as in v1, and the
-# run fails unless the core's dump of frame F has the same pixels. Smaller requested frames add
-# nothing (all are written). Without the flag: v1, one boot per requested frame, unchanged.
+# run fails unless the core's dump of frame F has the same pixels. After a CRT size change (PAL
+# 640x512, 480p 720x480) retroarch keeps its 640x448 window and nearest-scales the frame into it:
+# then the screenshot must be exactly that scaling of the dump, the native-size dump becomes
+# frame_FFFF.png (every frame keeps the size the core presented) and the screenshot is kept as
+# frame_FFFF.retroarch.png. Smaller requested frames add nothing (all are written). Without the
+# flag: v1, one boot per requested frame, unchanged.
 #
 # Frame semantics (docs/oracle.md "Frame alignment"): retroarch frame F is the F-th retro_run;
 # Play!'s libretro core returns from retro_run after exactly one GS flip, and Play! flips at every
@@ -194,11 +198,43 @@ def pam(n):
 
 for n in range(1, last):
     S.write_png("%s/frame_%04d.png" % (out, n), *pam(n))
-if pam(last) != S.read_png("%s/frame_%04d.png" % (out, last)):
-    sys.exit("run.sh: --all-frames: core dump of frame %d != retroarch screenshot" % last)
-print("run.sh: --all-frames: wrote frames 1..%d; dump of frame %d == retroarch screenshot" % (last, last))
+shot_path = "%s/frame_%04d.png" % (out, last)
+dimg, shot = pam(last), S.read_png(shot_path)
+if dimg == shot:
+    print("run.sh: --all-frames: wrote frames 1..%d; dump of frame %d == retroarch screenshot" % (last, last))
+    sys.exit(0)
+
+# The core never tells retroarch about a CRT size change (PAL 640x512, 480p 720x480), so retroarch
+# keeps its 640x448 window and scales the core's frame into it (nearest, video_smooth off). Then the
+# check is: the screenshot is exactly that scaling of the dump. The native-size dump becomes frame F,
+# like every other frame; retroarch's picture is kept next to it.
+def near(n, m, k):
+    return min(n - 1, ((2 * k + 1) * n) // (2 * m))
+
+def scaled(img, w, h):
+    sw, sh, rows = img
+    xs = [near(sw, w, x) for x in range(w)]
+    res = []
+    for y in range(h):
+        r = rows[near(sh, h, y)]
+        o = bytearray(3 * w)
+        for x, sx in enumerate(xs):
+            o[3 * x:3 * x + 3] = r[3 * sx:3 * sx + 3]
+        res.append(o)
+    return w, h, res
+
+if dimg[:2] == shot[:2] or scaled(dimg, shot[0], shot[1]) != shot:
+    sys.exit("run.sh: --all-frames: core dump of frame %d (%dx%d) != retroarch screenshot (%dx%d)" %
+             (last, dimg[0], dimg[1], shot[0], shot[1]))
+S.write_png("%s/frame_%04d.retroarch.png" % (out, last), *shot)
+S.write_png(shot_path, *dimg)
+print("run.sh: --all-frames: wrote frames 1..%d; dump of frame %d (%dx%d) == retroarch screenshot "
+      "(%dx%d, nearest-scaled by the frontend), kept as frame_%04d.retroarch.png" %
+      (last, last, dimg[0], dimg[1], shot[0], shot[1], last))
 PYEOF
     fi
+    # frame F may have been replaced by the native-size dump
+    [ ! -f "$SHOT" ] || SIZE=$(python3 -c 'import struct,sys; d=open(sys.argv[1],"rb").read(24); print("[%d, %d]" % struct.unpack(">II", d[16:24]))' "$SHOT")
     [ -n "$RUNS_JSON" ] && RUNS_JSON="$RUNS_JSON,"
     RUNS_JSON="$RUNS_JSON
     {\"frame\": $F, \"png\": \"frame_$TAG.png\", \"size\": $SIZE, \"exit\": $RC, \"seconds\": $SECS}"

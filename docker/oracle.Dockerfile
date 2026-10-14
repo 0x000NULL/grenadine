@@ -25,12 +25,18 @@ RUN git init /src/Play- && cd /src/Play- \
     && git rev-parse HEAD > /src/PLAY_COMMIT \
     && git submodule status --recursive > /src/PLAY_SUBMODULES
 
-# Two patches, each explained in the file itself and in docs/oracle.md. 1: present a frame at every
+# Four patches, each explained in the file itself and in docs/oracle.md. 1: present a frame at every
 # VBLANK (FLIP_FLAG_FORCE) so retroarch frame F == Play!'s F-th VBLANK and idle programs keep
 # producing frames. 2: with PLAY_DUMP_DIR set, dump every presented frame (oracle v2, one boot for
-# all frames; inert when unset). Kept as .patch files so the pinned upstream tree stays verifiable.
-COPY oracle/play-force-vblank-flip.patch oracle/play-dump-frames.patch /src/patches/
-RUN cd /src/Play- && git apply -v /src/patches/play-force-vblank-flip.patch     && git apply -v /src/patches/play-dump-frames.patch
+# all frames; inert when unset). 3: present at the CRT size the flip was queued with (PAL / 480p
+# frames were drawn off-centre into the initial 640x448 window). 4: keep the 3-byte PSMCT24 grouping
+# across IMAGE packets (gsKit's 0x7FFF-qword packets are not a multiple of 3 bytes). DECISIONS #35.
+# Kept as .patch files so the pinned upstream tree stays verifiable.
+COPY oracle/play-force-vblank-flip.patch oracle/play-dump-frames.patch oracle/play-crt-present.patch \
+     oracle/play-ct24-packet-carry.patch /src/patches/
+RUN cd /src/Play- && git apply -v /src/patches/play-force-vblank-flip.patch     && git apply -v /src/patches/play-dump-frames.patch \
+    && git apply -v /src/patches/play-crt-present.patch \
+    && git apply -v /src/patches/play-ct24-packet-carry.patch
 
 # Build parallelism is capped (DECISIONS #9: 6-CPU / 16 GB VM shared by several agents).
 ARG JOBS=3

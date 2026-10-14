@@ -14,7 +14,9 @@
 // Model (DECISIONS.md, the M3.4 entry):
 //   1. Display rectangle of a circuit, in buffer pixels (the rule Play!'s GSHandler applies, so
 //      both sides crop the same area): w = (DW + 1) / (MAGH + 1), h = (DH + 1) / (MAGV + 1),
-//      x = DX / (MAGH + 1), y = DY / (MAGV + 1); h > 640 is halved; with SMODE2 INT = 1 and
+//      x = DX / (MAGH + 1), y = DY / (MAGV + 1); h > max(640, frame lines of the video mode: active
+//      half lines, / 2 when progressive; 720p 720, 1080i 1080) is halved (Play! halves above 640
+//      in every mode, which cuts gsKit's 720p / 1080i pictures in half); with SMODE2 INT = 1 and
 //      FFMD = 1 (interlaced frame mode: one field shows every other line) h and y are halved.
 //      The picture is the w x h pixels at (DBX + i, DBY + j) of the DISPFB buffer (coordinates
 //      mod 2048). DISPFB PSM 0 CT32, 1 CT24, 2 CT16, 0x0A CT16S; any other value is read as CT32

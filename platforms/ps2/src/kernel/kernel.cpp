@@ -742,6 +742,12 @@ void sys_delete_sema(Ctx* ctx) {
 
 void sys_signal_sema(Ctx* ctx) {
     Kernel& k = K();
+    // SignalSema / iSignalSema zero the 0x2A0 bytes below $sp, as Play! does (sc_SignalSema: the
+    // kernel saves the caller's context on its stack; Tales of Destiny reads a zero left there).
+    // Guests that read uninitialised stack locals see Play!'s values (gsKit fontm's
+    // GSTEXTURE.ClutStorageMode, DECISIONS #38).
+    const u32 sp = ctx->gpr[29].w[0];
+    for (u32 a = sp - kStackReserve; a < sp; ++a) mem_write8(ctx, a, 0);
     Sema* s = sema_at(arg(ctx, 0));
     if (!s) return ret(ctx, -1);
     ret_u(ctx, arg(ctx, 0));

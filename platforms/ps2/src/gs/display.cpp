@@ -121,7 +121,11 @@ DisplayRect display_rect(u32 circuit) {
     r.y = dy / (magv + 1);
     r.w = (dw + 1) / (magh + 1);
     r.h = (dh + 1) / (magv + 1);
-    if (r.h > 640) r.h /= 2;
+    // Play!'s "huge DH" halving, but never below the mode's own frame lines (720p 720, 1080i 1080,
+    // VGA 1280x1024 1024): gsKit's hires modes set DH to exactly that (diag-c).
+    const clock::VideoMode& m = clock::video_mode();
+    const u32 frame_lines = (m.half_lines - m.vblank_half_lines) / ((m.half_lines & 1u) ? 1u : 2u);
+    if (r.h > std::max(640u, frame_lines)) r.h /= 2;
     const u64 smode2 = priv_reg(kSmode2);
     if ((smode2 & 1u) && (smode2 & 2u)) {
         r.y /= 2;

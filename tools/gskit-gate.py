@@ -5,14 +5,15 @@ Driven by tools/gskit-gate.sh, which runs each step in the right container:
 
   gskit-gate.py recomp  <mode> [--jobs N] [--timeout S] NAME...   (build container)
       build each example with recomp (mode interp: --rounds 1 --no-translate; translated: the
-      normal profile loop) and run it headless --frames 120 --deterministic with a fresh copy of
-      tests/elf/bin/gskit/host/<name>, dumping frames 1..120 to runs/gskit-gate/<mode>/<name>/recomp
+      normal profile loop) and run it headless --frames 125 --deterministic with a fresh copy of
+      tests/elf/bin/gskit/host/<name>, dumping frames 1..125 to runs/gskit-gate/<mode>/<name>/recomp
   gskit-gate.py oracle  NAME...                                   (oracle container)
-      Play! frames 1..121 in one boot (tools/oracle/run.sh --all-frames) into
+      Play! frames 1..126 in one boot (tools/oracle/run.sh --all-frames) into
       runs/gskit-gate/oracle/<name>/, skipped when its KEY (ELF sha256, host dir hash, Play! patch
       set, frame count) matches
   gskit-gate.py compare <mode> [--jobs N] [--stride K] NAME...    (either container)
-      luma SSIM of recomp frame N vs Play! frame N+1 (docs/oracle.md "Frame alignment"), N = 1..120,
+      luma SSIM of recomp frame N vs Play! frame N+offset over 120 frames, offset = Play!'s first
+      non-flat frame minus recomp's when in [-3, +5], else +1 (docs/oracle.md "Frame alignment"),
       per-example region/skip from tools/gskit-gate.tsv; writes runs/gskit-gate/<mode>/summary.tsv
       and summary.md. --stride > 1 is for quick looks only and marks the result as not a gate result.
 """
@@ -35,6 +36,12 @@ GSKIT = os.path.join(ROOT, "tests", "elf", "bin", "gskit")
 RUNS = os.path.join(ROOT, "runs", "gskit-gate")
 FRAMES = 120
 THRESHOLD = 0.97
+# Onset alignment (DECISIONS #36): the offset is Play!'s first non-flat frame minus recomp's,
+# accepted in [OFF_MIN, OFF_MAX], else the bare-ELF rule +1 (docs/oracle.md "Frame alignment").
+# Both sides run PAD frames past FRAMES so every offset in range still compares FRAMES frames.
+OFF_MIN, OFF_MAX, DEFAULT_OFF = -3, 5, 1
+PAD = 5
+RUN_FRAMES = FRAMES + PAD
 ALL = ["alpha", "atlas", "basic", "bigtex", "clut", "clutcsm", "coverflow", "cube", "fb", "fhdbg",
        "font", "fontm", "hires", "modetest", "modetesthires", "pixelperfect", "png-texture",
        "texstream", "textures", "vsync"]
@@ -120,7 +127,7 @@ def recomp_one(name, mode, recomp, build_root, timeout):
         st["run_rc"] = "-"
     else:
         hd = fresh_host_copy(name)
-        run = [binary, "--headless", "--frames", str(FRAMES), "--deterministic", "--host-dir", hd,
+        run = [binary, "--headless", "--frames", str(RUN_FRAMES), "--deterministic", "--host-dir", hd,
                "--dump-dir", dump]
         if mode == "interp":
             run.insert(2, "--no-translate")
@@ -132,7 +139,7 @@ def recomp_one(name, mode, recomp, build_root, timeout):
                 st["run_rc"] = "timeout"
         st["run_s"] = "%.1f" % (time.time() - t0)
         shutil.rmtree(hd, ignore_errors=True)
-    st["frames_drawn"] = sum(os.path.exists(frame_path(dump, n)) for n in range(1, FRAMES + 1))
+    st["frames_drawn"] = sum(os.path.exists(frame_path(dump, n)) for n in range(1, RUN_FRAMES + 1))
     write_kv(os.path.join(res, "recomp.tsv"), st)
     print("%-14s build=%s run=%s frames=%d (%ss)" % (name, st["build_rc"], st["run_rc"],
                                                      st["frames_drawn"], st.get("run_s", "-")), flush=True)
@@ -156,21 +163,21 @@ def oracle_key(name):
     return {"elf_sha256": sha256_file(os.path.join(GSKIT, name + ".elf")),
             "host_dir_sha256": tree_hash(host_dir(name)),
             "play_patchset_sha256": pset.hexdigest(),
-            "frames": str(FRAMES + 1)}
+            "frames": str(RUN_FRAMES + 1)}
 
 
 def cmd_oracle(names, timeout):
     for name in names:
         out = os.path.join(RUNS, "oracle", name)
         key = oracle_key(name)
-        if read_kv(os.path.join(out, "KEY")) == key and os.path.exists(frame_path(out, FRAMES + 1)):
+        if read_kv(os.path.join(out, "KEY")) == key and os.path.exists(frame_path(out, RUN_FRAMES + 1)):
             print("%-14s oracle cached" % name, flush=True)
             continue
         shutil.rmtree(out, ignore_errors=True)
         hd = fresh_host_copy(name)
         t0 = time.time()
         rc = subprocess.call(["sh", os.path.join(ROOT, "tools", "oracle", "run.sh"),
-                              os.path.join(GSKIT, name + ".elf"), "--frames", str(FRAMES + 1),
+                              os.path.join(GSKIT, name + ".elf"), "--frames", str(RUN_FRAMES + 1),
                               "--all-frames", "--host-dir", hd, "--timeout", str(timeout), "--out", out])
         shutil.rmtree(hd, ignore_errors=True)
         if rc == 0:
@@ -200,6 +207,32 @@ def region(img, spec):
     return w, h, [r[x * 3:(x + w) * 3] for r in rows[y:y + h]]
 
 
+def is_flat(path):
+    w, _, rows = S.read_png(path)
+    px = bytes(rows[0][:3])
+    return all(r == px * w for r in rows)
+
+
+def onset(d, last):
+    """First frame (1..last) that is not one flat colour: the first picture the guest shows."""
+    for n in range(1, last + 1):
+        p = frame_path(d, n)
+        if not os.path.exists(p):
+            return None
+        if not is_flat(p):
+            return n
+    return None
+
+
+def offset_for(rdir, odir):
+    r, o = onset(rdir, RUN_FRAMES), onset(odir, RUN_FRAMES + 1)
+    if r is None or o is None:
+        return DEFAULT_OFF, "onset recomp %s / Play! %s: offset +1" % (r or "-", o or "-")
+    if not OFF_MIN <= o - r <= OFF_MAX:
+        return DEFAULT_OFF, "onset offset %+d outside [%d, %+d]: offset +1" % (o - r, OFF_MIN, OFF_MAX)
+    return o - r, ""
+
+
 def pair_ssim(args):
     a, b, spec = args
     ia, ib = region(S.read_png(a), spec), region(S.read_png(b), spec)
@@ -212,6 +245,23 @@ def pair_ssim(args):
     return S.ssim(ia, ib, "luma"), blank
 
 
+def exited_at(name, mode, st):
+    """VBLANKs reached when the recomp run ended by the program returning from main (exit 0
+    before --frames was reached), provided Play!'s stdout ends the same way; else None."""
+    res = os.path.join(RUNS, mode, name)
+    try:
+        err = open(os.path.join(res, "stderr.txt"), errors="replace").read()
+        out = open(os.path.join(res, "stdout.txt"), errors="replace").read().splitlines()
+        ref = open(os.path.join(RUNS, "oracle", name, "stdout.txt"), errors="replace").read().splitlines()
+    except OSError:
+        return None
+    drawn = int(st.get("frames_drawn", "0"))
+    if st.get("run_rc") != "0" or not 0 < drawn < RUN_FRAMES or "--frames %d reached" % RUN_FRAMES in err:
+        return None
+    # Same number of lines: the counts in vsync's lines differ (Play! does not model GS time).
+    return drawn if out and len(ref) == len(out) else None
+
+
 def cmd_compare(mode, names, jobs, stride):
     table = load_table()
     rows, uniq = {}, {}
@@ -219,11 +269,14 @@ def cmd_compare(mode, names, jobs, stride):
         rdir = os.path.join(RUNS, mode, name, "recomp")
         odir = os.path.join(RUNS, "oracle", name)
         spec, ref = table.get(name, ("-", ""))
-        rows[name] = {"spec": spec, "ref": ref, "pairs": {}}
+        rows[name] = {"spec": spec, "ref": ref, "pairs": {}, "off": DEFAULT_OFF, "offnote": "", "n0": 1}
         if spec == "skip" or not os.path.exists(os.path.join(odir, "KEY")):
             continue
-        for n in range(1, FRAMES + 1, stride):
-            a, b = frame_path(rdir, n), frame_path(odir, n + 1)
+        off, rows[name]["offnote"] = offset_for(rdir, odir)
+        rows[name]["off"] = off
+        n0 = rows[name]["n0"] = max(1, 1 - off)  # first recomp frame whose Play! partner exists
+        for n in range(n0, n0 + FRAMES, stride):
+            a, b = frame_path(rdir, n), frame_path(odir, n + off)
             if os.path.exists(a) and os.path.exists(b):
                 # Many frames repeat (static scenes): each distinct (recomp, Play!) pair is computed
                 # once. Both PNG writers are deterministic, so equal file hashes mean equal pixels.
@@ -239,7 +292,7 @@ def cmd_compare(mode, names, jobs, stride):
     out_dir = os.path.join(RUNS, mode)
     os.makedirs(out_dir, exist_ok=True)
     gate = stride == 1
-    hdr = ["name", "result", "frames_drawn", "compared", "below", "min", "mean", "worst_frame", "build", "run", "note"]
+    hdr = ["name", "result", "offset", "frames_drawn", "compared", "below", "min", "mean", "worst_frame", "build", "run", "note"]
     lines = []
     for name in names:
         r = rows[name]
@@ -254,7 +307,14 @@ def cmd_compare(mode, names, jobs, stride):
                 f.write("%d\t%.6f\n" % (n, per[n]))
         drawn = st.get("frames_drawn", "0")
         want = len(range(1, FRAMES + 1, stride))
-        note = []
+        note = [r["offnote"]] if r["offnote"] else []
+        exit_frame = exited_at(name, mode, st)
+        if exit_frame:
+            # The program returned from main at VBLANK E (vsync: 112 on both sides): frames after E
+            # do not exist, so the gate compares up to E. Play! must have reached the same end of the
+            # program (its stdout has as many lines as recomp's). DECISIONS #37.
+            want = len(range(r["n0"], min(r["n0"] + FRAMES, exit_frame + 1), stride))
+            note.append("program exited at frame %d (exit 0), compared %d..%d" % (exit_frame, r["n0"], exit_frame))
         if r["spec"] not in ("-", ""):
             note.append("region %s (%s)" % (r["spec"], r["ref"]))
         if r["spec"] == "skip":
@@ -270,7 +330,7 @@ def cmd_compare(mode, names, jobs, stride):
             if sizes:
                 note.append("%d frames differ in size (%s)" % (len(r["pairs"]) - len(per), ", ".join(sizes)))
             if len(r["pairs"]) < want:
-                note.append("recomp drew %s/%d frames (run %s)" % (drawn, FRAMES, st.get("run_rc")))
+                note.append("recomp drew %s/%d frames (run %s)" % (drawn, RUN_FRAMES, st.get("run_rc")))
         else:
             result = "PASS" if min(per.values()) >= THRESHOLD else "FAIL"
         if per and blank:
@@ -280,7 +340,7 @@ def cmd_compare(mode, names, jobs, stride):
             mn, mean, wf = "%.6f" % per[worst], "%.6f" % (sum(per.values()) / len(per)), str(worst)
         else:
             mn = mean = wf = "-"
-        lines.append([name, result, drawn, str(len(per)), str(below), mn, mean, wf, st.get("build_rc", "-"),
+        lines.append([name, result, "%+d" % r["off"], drawn, str(len(per)), str(below), mn, mean, wf, st.get("build_rc", "-"),
                       st.get("run_rc", "-"), "; ".join(note)])
     with open(os.path.join(out_dir, "summary.tsv"), "w") as f:
         f.write("\t".join(hdr) + "\n")
@@ -288,7 +348,8 @@ def cmd_compare(mode, names, jobs, stride):
             f.write("\t".join(str(v) for v in l) + "\n")
     npass = sum(l[1] == "PASS" for l in lines)
     md = ["# gsKit SSIM gate, mode %s%s" % (mode, "" if gate else " (stride %d: NOT a gate result)" % stride),
-          "", "luma SSIM, recomp frame N vs Play! frame N+1, N = 1..%d; pass = min >= %.2f." % (FRAMES, THRESHOLD),
+          "", "luma SSIM, recomp frame N vs Play! frame N+offset over %d frames from the first frame both have "
+          "(offset = onset difference in [%d, %+d], else +1); pass = min >= %.2f." % (FRAMES, OFF_MIN, OFF_MAX, THRESHOLD),
           "", "| " + " | ".join(hdr) + " |", "|" + "---|" * len(hdr)]
     md += ["| " + " | ".join(str(v) for v in l) + " |" for l in lines]
     md += ["", "gskit-gate: %s %d/%d pass" % (mode, npass, len(lines))]

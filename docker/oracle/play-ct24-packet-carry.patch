@@ -1,0 +1,53 @@
+Oracle patch 4 of 4 (recomp DECISIONS #35). Applied at image build time on top of Play!
+83700b2c31e593bc94e845b4b31b797be84dda59 after patches 1-3.
+
+Problem: CGSHandler::TransferWriteHandlerPSMCT24 groups each FeedImageData call's bytes into
+3-byte pixels starting at that call's first byte. A host->local PSMCT24 transfer split over
+several GIF IMAGE packets whose sizes are not multiples of 3 bytes therefore loses the byte phase
+at every packet boundary: the straddling pixel gets the zero padding FeedImageData appends as its
+G/B, and every later pixel reads (G, B, R) of the stream shifted by one or two bytes. gsKit's
+gsKit_texture_send splits textures into 0x7FFF-qword packets (524272 bytes = 3 * 174757 + 1), so
+gsKit bigtex (640x480 CT24) shows R<-G, G<-B, B<-R from texel 174757 (row 273, column 37) on.
+
+Fix: the GS consumes IMAGE data as one stream for the whole TRXREG area. On entry, the bytes
+already consumed modulo 3 give the phase; when it is non-zero, write this packet's first
+3 - phase bytes into the remaining byte lanes of the pixel the previous call started, then
+continue the 3-byte grouping after them. Transfers whose packets are multiples of 3 bytes are
+unchanged (phase is always 0).
+
+--- a/Source/gs/GSHandler.cpp
++++ b/Source/gs/GSHandler.cpp
+@@ -1015,8 +1015,32 @@
+ 	CGsPixelFormats::CPixelIndexorPSMCT32 Indexor(m_pRAM, trxBuf.GetDstPtr(), trxBuf.nDstWidth);
+ 
+ 	auto pSrc = reinterpret_cast<const uint8*>(pData);
++	//Oracle patch 4 (recomp DECISIONS #35): a PSMCT24 pixel can straddle two GIF IMAGE
++	//packets (gsKit sends 0x7FFF-qword packets: 524272 bytes = 3 * 174757 + 1). The GS consumes the
++	//image data as one byte stream, so finish the pixel the previous call started (that call already
++	//advanced RRX past it) instead of restarting the 3-byte grouping at this packet's first byte.
++	unsigned int start = 0;
++	uint32 phase = (m_trxCtx.nRealSize - m_trxCtx.nSize) % 3;
++	if(phase != 0)
++	{
++		uint32 rrx = m_trxCtx.nRRX;
++		uint32 rry = m_trxCtx.nRRY;
++		if(rrx == 0)
++		{
++			rrx = trxReg.nRRW;
++			rry--;
++		}
++		rrx--;
++		uint32 nX = (rrx + trxPos.nDSAX) % 2048;
++		uint32 nY = (rry + trxPos.nDSAY) % 2048;
++		auto pDstBytes = reinterpret_cast<uint8*>(Indexor.GetPixelAddress(nX, nY));
++		for(; ((phase + start) < 3) && (start < nLength); start++)
++		{
++			pDstBytes[phase + start] = pSrc[start];
++		}
++	}
+ 
+-	for(unsigned int i = 0; i < nLength; i += 3)
++	for(unsigned int i = start; i < nLength; i += 3)
+ 	{
+ 		uint32 nX = (m_trxCtx.nRRX + trxPos.nDSAX) % 2048;
+ 		uint32 nY = (m_trxCtx.nRRY + trxPos.nDSAY) % 2048;

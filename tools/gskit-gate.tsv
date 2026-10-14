@@ -2,3 +2,4 @@
 # region: x,y,w,h (pixels of the 640x448 frame, compared on both sides) or skip (excluded from the gate).
 # decision: the DECISIONS.md entry that records it (required).
 name	region	decision
+vsync	160,160,320,128	DECISIONS #40

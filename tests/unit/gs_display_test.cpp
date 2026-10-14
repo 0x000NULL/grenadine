@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <vector>
 
+#include "ps2/clock.h"
 #include "ps2/gs.h"
 #include "ps2/gs/display.h"
 #include "ps2/gs/local_memory.h"
@@ -163,6 +164,19 @@ TEST_CASE("gs display: DISPLAY magnification and interlaced frame mode") {
     CHECK(rc.y == 20);
     priv(kSmode2, 1);  // INT only (field mode): all lines
     CHECK(gs::display_rect(1).h == 448);
+    // DH above 640: Play! halves it (NTSC keeps that); 720p / 1080i keep their own line count
+    // (gsKit hires: 1280x720 DH 719, 1920x540 interlaced frame mode DH 1079).
+    priv(kSmode2, 0);
+    priv(kDisplay2, display(0, 0, 0, 0, 1279, 719));
+    CHECK(gs::display_rect(1).h == 360);
+    ps2::clock::set_video_mode(0, 0x52);
+    CHECK(gs::display_rect(1).h == 720);
+    ps2::clock::set_video_mode(0, 0x51);
+    priv(kSmode2, 3);
+    priv(kDisplay2, display(0, 0, 0, 0, 1919, 1079));
+    CHECK(gs::display_rect(1).h == 540);
+    ps2::clock::reset();
+    CHECK(gs::display_rect(1).h == 270);
     // A 512-wide picture is stretched to 640: a vertical stripe stays inside its range and
     // constant areas stay constant.
     priv(kSmode2, 0);

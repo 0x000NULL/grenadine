@@ -48,14 +48,14 @@ one boot writes every frame up to the largest requested one.
 `docker/oracle.Dockerfile` is a two-stage build on ubuntu:24.04.
 
 - **build stage.** Clones Play! at the pinned commit **83700b2c31e593bc94e845b4b31b797be84dda59**
-  (2026-09-03, the commit the M1/M2 reference reads used) with its submodules, applies the two
+  (2026-09-03, the commit the M1/M2 reference reads used) with its submodules, applies the four
   patches below, and builds the libretro core only:
   `cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO_CORE=ON -DBUILD_PLAY=OFF
   -DBUILD_TESTS=OFF -DBUILD_PSFPLAYER=OFF`, then `ninja -j3 play_libretro` (DECISIONS #9).
 - **runtime stage.** Ubuntu's `retroarch` 1.18.0, `xvfb`, Mesa `libgl1-mesa-dri` (llvmpipe,
   forced by `LIBGL_ALWAYS_SOFTWARE=1`), `libopengl0`, `libglew2.2`, `python3`, and the core at
   `/opt/play/play_libretro.so`, with `PLAY_COMMIT`, `PLAY_SUBMODULES`, `License.txt` and the
-  patch copied next to it.
+  patches copied next to it.
 
 Final image: 1.58 GB. Cold build: 3 min 25 s (apt, clone, 414 ninja steps at -j3); a rebuild
 after a patch change takes about 2 min.
@@ -85,6 +85,26 @@ applied with `git apply` at build time, so the pinned upstream tree stays verifi
 ### Patch 2 (`docker/oracle/play-dump-frames.patch`): oracle v2, see below
 
 Inert unless `PLAY_DUMP_DIR` is set (then no GL call and no file, so v1 runs are unchanged).
+
+### Patch 3 (`docker/oracle/play-crt-present.patch`): presentation follows the CRT size
+
+Host-side presentation only (DECISIONS #35). Upstream sets the libretro presentation window to the
+CRT size once, at init, so after the guest's SetGsCrt to PAL (640x512) or 480p (720x480) the picture
+was drawn off-centre into a stale 640x448 window (PAL 32 rows down, 480p 40 columns left and 16 rows
+down: vsync.elf's PAL part, pixelperfect.elf). The patch resets the window to the current CRT size
+before each flip, and the size the GS thread presents at follows SetCrt in GS command-queue order
+(`m_presentCrtMode`), so a flip queued before a mode switch is still presented at the old size
+(vsync.elf's Play! frame 52 was the PAL picture squeezed into 640x448). EE timing still switches
+at the SetCrt call, as upstream.
+
+### Patch 4 (`docker/oracle/play-ct24-packet-carry.patch`): PSMCT24 across IMAGE packets
+
+`CGSHandler::TransferWriteHandlerPSMCT24` restarted its 3-byte grouping at every GIF IMAGE packet.
+gsKit sends textures in 0x7FFF-qword packets (524272 bytes = 3 * 174757 + 1), so from texel 174757
+on every pixel of a 640x480 CT24 upload (bigtex.elf) was rotated (R <- G, G <- B, B <- R). The GS
+consumes IMAGE data as one stream for the whole TRXREG area; the patch carries the byte phase
+across calls (DECISIONS #35). Transfers whose packets are multiples of 3 bytes are unchanged.
+recomp's `transfer::hwreg` already treats the data as one stream.
 
 ### retroarch settings that matter (written per run by `run.sh`)
 
@@ -116,7 +136,10 @@ writes `frame_NNNN.pam` (netpbm PAM, top row first). N counts the core's video c
 the same count retroarch's `--max-frames` uses. `run.sh` then converts dumps 1..K-1 to RGB PNGs
 with `ssim.write_png` (alpha dropped) and keeps retroarch's own screenshot as frame K. Every v2 run
 checks itself: it fails unless the core's dump of frame K has the same pixels as retroarch's
-screenshot of frame K from the same boot.
+screenshot of frame K from the same boot. Exception (patch 3): after a CRT size change retroarch keeps
+its 640x448 window and nearest-scales the core's frame into it; then the screenshot must be exactly
+that nearest scaling of the dump (`video_smooth = false`), frame K becomes the native-size dump like
+every other frame, and the screenshot is kept as `frame_KKKK.retroarch.png`.
 
 Validated (2026-10-13, image built with both patches; v1 = the default path of that image):
 
@@ -193,6 +216,23 @@ counter.
 behind: its first field goes to booting the ELF through its HLE BIOS, while recomp starts at the
 entry point on cycle 0. Compare recomp's dump at N with `frame_{N+1:04d}.png`. The rule was
 measured on the bare-ELF boot only. The disc boot (`--disc`, M4 Doom) must be measured again.
+
+**Onset alignment (gsKit gate, DECISIONS #36).** +1 holds only while the guest's boot path costs
+the same virtual time on both sides. It does not once the guest loads files or inits a pad:
+Play!'s EE idle heuristic (Ee_IdleEvaluator SEMACHECKER: 100 WaitSema /
+SignalSema on one semaphore with no interrupt in between = "idle") throttles libpng's
+malloc/stdio-lock-heavy phases by 7.8-11 M EE cycles; its fileio RPCs cost 3-10 k cycles each
+(4800/600-tick EE/IOP slices) where recomp's HLE costs 0; and its padman answers padInfoMode
+with 0 modes, so modetest skips the DualShock setup recomp (and real padman) spend fields on.
+`tools/gskit-gate.py compare` therefore aligns each example by construction on an observable
+event: offset = Play!'s first non-flat frame minus recomp's (the first picture the guest shows),
+accepted in [-3, +5], else +1; recomp frame N is compared with Play! frame N + offset over 120
+frames starting at the first recomp frame whose partner exists. Both sides run 5 frames past 120
+for this. The offset is printed per example, so a timing change still shows.
+
+**Early exit (DECISIONS #37).** If recomp returns from main (exit 0) before `--frames` at VBLANK
+E and Play!'s stdout has as many lines as recomp's (it reached the same end of the program), the
+gate compares only up to recomp frame E (vsync.elf: E = 112 on both sides).
 
 Resolution: Play! presents the display circuit at CRT size, 640x448 for NTSC (graph's 512x512
 framebuffer is stretched horizontally). recomp's frame dump produces the same CRT-sized image

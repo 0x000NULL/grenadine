@@ -1,0 +1,112 @@
+Oracle patch 3 of 4 (recomp DECISIONS #35). Applied at image build time after play-dump-frames.patch, on
+top of Play! 83700b2c31e593bc94e845b4b31b797be84dda59. Host-side presentation only: no change to
+emulation, timing or GS RAM.
+
+Problem 1 (stale window): CGSH_OpenGL_Libretro sets the presentation window to the CRT size once,
+in InitializeImpl. After the guest's SetGsCrt to PAL (640x512) or 480p (720x480) the core hands the
+frontend a CRT-sized frame, but GetPresentationViewport still centres the picture in the old
+640x448 window: offset ((640 - W) / 2, (448 - H) / 2), so PAL frames come out shifted 32 rows down
+(top 32 rows black, bottom 32 lost) and 480p frames 40 columns left and 16 rows down. Seen in
+vsync.elf (PAL part, SSIM ~0.72 against recomp) and pixelperfect.elf (black right/top borders).
+Fix: before each flip, set the window to the current CRT size (SetPresentationParams only; no
+NotifyPreferencesChanged, which would drop the GL framebuffers).
+
+Problem 2 (live CRT size): Flip() latches the display registers at VBLANK (GetCurrentDisplayInfo)
+but the size the GS thread presents at (GetCrtWidth/Height, read in FlipImpl) is m_crtMode as set
+by the EE thread at that later moment. vsync.elf's SetGsCrt(NTSC) right after the 50th PAL vsync
+lands before the GS thread runs the queued flip, so Play! frame 52 is the PAL picture squeezed into
+640x448. Fix: the presentation reads m_presentCrtMode, which SetCrt updates through the GS command
+queue, i.e. in the same order as the flips. The EE-side timing (GetCrtHSyncFrequency/FrameRate,
+ReloadFrameRateLimit) keeps using m_crtMode immediately, as before.
+
+diff --git a/Source/gs/GSHandler.cpp b/Source/gs/GSHandler.cpp
+index dccea7b..5e73898 100644
+--- a/Source/gs/GSHandler.cpp
++++ b/Source/gs/GSHandler.cpp
+@@ -168,6 +168,7 @@ void CGSHandler::ResetBase()
+ 	m_nBUSDIR = 0;
+ 	m_nSIGLBLID = 0;
+ 	m_crtMode = CRT_MODE_NTSC;
++	m_presentCrtMode = CRT_MODE_NTSC;
+ 	m_nCBP0 = 0;
+ 	m_nCBP1 = 0;
+ #ifdef _DEBUG
+@@ -302,6 +303,7 @@ void CGSHandler::LoadState(Framework::CZipArchiveReader& archive)
+ 		m_nBUSDIR = registerFile.GetRegister64(STATE_PRIVREGS_BUSDIR);
+ 		m_nSIGLBLID = registerFile.GetRegister64(STATE_PRIVREGS_SIGLBLID);
+ 		m_crtMode = static_cast<CRT_MODE>(registerFile.GetRegister32(STATE_PRIVREGS_CRTMODE));
++		m_presentCrtMode = m_crtMode;
+ 		m_nCBP0 = registerFile.GetRegister32(STATE_REG_CBP0);
+ 		m_nCBP1 = registerFile.GetRegister32(STATE_REG_CBP1);
+ 	}
+@@ -329,6 +331,7 @@ void CGSHandler::Copy(CGSHandler* source)
+ 		m_nBUSDIR = source->m_nBUSDIR;
+ 		m_nSIGLBLID = source->m_nSIGLBLID;
+ 		m_crtMode = source->m_crtMode;
++		m_presentCrtMode = m_crtMode;
+ 		m_nCBP0 = source->m_nCBP0;
+ 		m_nCBP1 = source->m_nCBP1;
+ 	}
+@@ -1247,6 +1250,9 @@ void CGSHandler::TransferReadHandlerPSMT8H(void* buffer, uint32 length)
+ void CGSHandler::SetCrt(bool nIsInterlaced, unsigned int nMode, bool nIsFrameMode)
+ {
+ 	m_crtMode = static_cast<CRT_MODE>(nMode);
++	// recomp oracle: the presented size follows the mode in GS command order, so a flip queued at a
++	// VBLANK before this call is still presented at the old size (the EE timing switches now).
++	SendGSCall([this, mode = m_crtMode]() { m_presentCrtMode = mode; });
+ 
+ 	SMODE2 smode2;
+ 	smode2 <<= 0;
+@@ -1257,7 +1263,7 @@ void CGSHandler::SetCrt(bool nIsInterlaced, unsigned int nMode, bool nIsFrameMod
+ 
+ unsigned int CGSHandler::GetCrtWidth() const
+ {
+-	switch(m_crtMode)
++	switch(m_presentCrtMode)
+ 	{
+ 	default:
+ 		assert(false);
+@@ -1274,7 +1280,7 @@ unsigned int CGSHandler::GetCrtWidth() const
+ 
+ unsigned int CGSHandler::GetCrtHeight() const
+ {
+-	switch(m_crtMode)
++	switch(m_presentCrtMode)
+ 	{
+ 	default:
+ 		assert(false);
+diff --git a/Source/gs/GSHandler.h b/Source/gs/GSHandler.h
+index 66bfe59..5d4d680 100644
+--- a/Source/gs/GSHandler.h
++++ b/Source/gs/GSHandler.h
+@@ -1122,6 +1122,7 @@ protected:
+ 	uint32 m_writeBufferSubmitIndex = 0;
+ 
+ 	CRT_MODE m_crtMode;
++	CRT_MODE m_presentCrtMode; // recomp oracle: m_crtMode as the GS thread sees it (presentation size)
+ 	std::thread m_thread;
+ 	std::recursive_mutex m_registerMutex;
+ #ifdef _DEBUG
+diff --git a/Source/ui_libretro/GSH_OpenGL_Libretro.cpp b/Source/ui_libretro/GSH_OpenGL_Libretro.cpp
+index 051f0b8..86f1710 100644
+--- a/Source/ui_libretro/GSH_OpenGL_Libretro.cpp
++++ b/Source/ui_libretro/GSH_OpenGL_Libretro.cpp
+@@ -107,6 +107,18 @@ void CGSH_OpenGL_Libretro::FlipImpl(const DISPLAY_INFO& dispInfo)
+ 	else
+ 		return;
+ 
++	// recomp oracle: keep the presentation window at the CRT size. Upstream sets it once at init, so
++	// after SetGsCrt to PAL / 480p the picture is drawn off-centre into a stale 640x448 window
++	// (PAL shifted 32 rows down, 480p 40 columns left and 16 rows down). Host-side only.
++	unsigned int crtWidth = GetCrtWidth() * g_res_factor, crtHeight = GetCrtHeight() * g_res_factor;
++	if((m_presentationParams.windowWidth != crtWidth) || (m_presentationParams.windowHeight != crtHeight))
++	{
++		auto params = m_presentationParams;
++		params.windowWidth = crtWidth;
++		params.windowHeight = crtHeight;
++		SetPresentationParams(params);
++	}
++
+ 	CGSH_OpenGL::FlipImpl(dispInfo);
+ }
+ 

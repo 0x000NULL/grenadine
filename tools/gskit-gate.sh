@@ -4,7 +4,7 @@
 #   tools/gskit-gate.sh [--translated] [--jobs N] [--timeout S] [--stride K] [NAME...]
 #
 # NAME defaults to all 20 examples. Three steps, each in its container (tools/gskit-gate.py):
-# recomp build + run (build), Play! frames 1..121 cached by ELF/host dir/patch set (oracle),
+# recomp build + run (build), Play! frames 1..126 cached by ELF/host dir/patch set (oracle),
 # SSIM + runs/gskit-gate/<mode>/summary.{tsv,md} (build). RECOMP (path inside the container,
 # default /work/build/linux-release/recomp) and GATE_BUILD pick the recomp binary and build dir.
 set -eu
