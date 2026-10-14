@@ -42,7 +42,8 @@ images and a release build of recomp in the `recomp-build` volume:
    sha256 over the Play! patch set (`docker/oracle.Dockerfile` + `docker/oracle/*`) and the frame
    count. A matching KEY skips the boot; KEY is only written after run.sh exits 0.
 3. **compare** (build container). Offset = Play!'s first non-flat frame minus recomp's, if in
-   [-3, +5], else +1 (DECISIONS #36; column `offset`). For 120 frames N from the first recomp frame
+   [-3, +5], else +1 (DECISIONS #36; column `offset`). If neither side has a non-flat frame, the first
+   frame whose flat colour differs from frame 1 counts as the onset (DECISIONS #43). For 120 frames N from the first recomp frame
    whose partner exists: `ssim.py`'s luma SSIM of recomp `frame_N.png` vs Play!
    `frame_{N+offset}.png`, after the example's region from
    `tools/gskit-gate.tsv`. Each distinct (recomp file, Play! file) pair is computed once (static
@@ -71,6 +72,10 @@ when missing, and that run FAILs until reviewed and committed); `first` is the f
 120-frame window. Such an example is not run under Play! (the oracle step skips it) and has no offset.
 Used for the four hires examples Play! cannot show: modetesthires, fhdbg, hires (left strip) and coverflow.
 
+Optional column `settle` K (DECISIONS #44): the first K recomp frames of each video mode (frame 1 and every
+frame whose canvas size differs from the one before) are compared and listed in ssim.tsv but not gated. vsync
+uses 2 (its second field after each gsKit_init_screen scans a buffer redrawn all field long, a tear on hardware).
+
 ### Cost (this host)
 
 | step | basic + cube + clut | all 20 |
@@ -95,6 +100,13 @@ then regenerate the golden file:
     cmake -DRECOMP=<recomp> -DROOT=<checkout> -DOUT=<dir> -DUPDATE=ON -P tests/e2e/gskit_frames.cmake
 
 ## Results
+
+**Latest: interp 20/20 pass** (HEAD 6b0af6b + DECISIONS #43, #44; build /work/build/t52, 2026-10-13,
+Play! cache unchanged; compare 2392 pairs, 1360 distinct, 414.6 s at 1 process). Changes against the
+table below: pixelperfect PASS (offset +3 from the first colour change, min 1.0, vacuous: the example
+draws only the white clear on hardware too, #43); vsync PASS (frames 1, 2, 52, 53 not gated, min
+0.999990, #44); coverflow, fhdbg, hires, modetesthires PASS against their own references (#41, #42).
+The table below is the earlier 15/20 run, kept for its numbers.
 
 Interp mode on HEAD **85d5d11** + the M3.6 integration (working tree: oracle patches 3-4,
 onset alignment, early exit, display-rect HD, SignalSema stack zeroing; build /work/build/t50),

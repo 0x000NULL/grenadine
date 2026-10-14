@@ -201,11 +201,14 @@ def load_table():
             continue
         if len(f) < 3 or not f[2].strip():
             sys.exit("%s: every row needs name, region, decision ref: %r" % (p, line))
-        f += [""] * (5 - len(f))
+        f += [""] * (6 - len(f))
         table[f[0]] = (f[1], f[2], f[3] or "play", int(f[4] or 1))
+        if f[5]:
+            SETTLE[f[0]] = int(f[5])
     return table
 
 
+SETTLE = {}  # name -> K: the first K recomp frames of each video mode are not gated (DECISIONS #44)
 TABLE = load_table()
 
 
@@ -245,8 +248,54 @@ def onset(d, last):
     return None
 
 
+def colour_onset(d, last):
+    """First frame (1..last) whose flat colour differs from frame 1's: the first change of picture
+    of a guest that never shows anything but flat colours (DECISIONS #43)."""
+    c0 = None
+    for n in range(1, last + 1):
+        p = frame_path(d, n)
+        if not os.path.exists(p):
+            return None
+        c = bytes(S.read_png(p)[2][0][:3])
+        if c0 is None:
+            c0 = c
+        elif c != c0:
+            return n
+    return None
+
+
+def png_size(path):
+    with open(path, "rb") as f:
+        h = f.read(24)
+    return int.from_bytes(h[16:20], "big"), int.from_bytes(h[20:24], "big")
+
+
+def settle_frames(rdir, k, frames):
+    """The first k of `frames` (recomp frame numbers) in each video mode: a mode starts at frame 1
+    and at every frame whose canvas size differs from the frame before (DECISIONS #44)."""
+    if not k:
+        return []
+    out, left, prev = [], 0, None
+    for n in range(1, max(frames, default=0) + 1):
+        p = frame_path(rdir, n)
+        size = png_size(p) if os.path.exists(p) else None
+        if n == 1 or size != prev:
+            left = k
+        prev = size
+        if left:
+            left -= 1
+            if n in frames:
+                out.append(n)
+    return out
+
+
 def offset_for(rdir, odir):
     r, o = onset(rdir, RUN_FRAMES), onset(odir, RUN_FRAMES + 1)
+    if r is None and o is None:  # neither side shows a picture: align on the first colour change
+        r, o = colour_onset(rdir, RUN_FRAMES), colour_onset(odir, RUN_FRAMES + 1)
+        if r is not None and o is not None and OFF_MIN <= o - r <= OFF_MAX:
+            return o - r, "no picture on either side: offset from the first colour change (recomp %d / Play! %d)" % (r, o)
+        r = o = None
     if r is None or o is None:
         return DEFAULT_OFF, "onset recomp %s / Play! %s: offset +1" % (r or "-", o or "-")
     if not OFF_MIN <= o - r <= OFF_MAX:
@@ -465,14 +514,19 @@ def cmd_compare(mode, names, jobs, stride):
         okey = r["kind"] != "play" or os.path.exists(os.path.join(RUNS, "oracle", name, "KEY"))
         per = {n: vals[k][0] for n, k in r["pairs"].items() if not isinstance(vals[k], str)}
         blank = all(vals[k][1] for k in r["pairs"].values() if not isinstance(vals[k], str))
-        below = sum(v < THRESHOLD for v in per.values())
+        settled = settle_frames(os.path.join(RUNS, mode, name, "recomp"), SETTLE.get(name, 0), per)
         sizes = sorted({vals[k] for k in r["pairs"].values() if isinstance(vals[k], str)})
         with open(os.path.join(RUNS, mode, name, "ssim.tsv") if st else os.devnull, "w") as f:
             for n in sorted(per):
-                f.write("%d\t%.6f\n" % (n, per[n]))
+                f.write("%d\t%.6f%s\n" % (n, per[n], "\tsettle" if n in settled else ""))
+        for n in settled:  # in ssim.tsv, not gated (DECISIONS #44)
+            del per[n]
+        below = sum(v < THRESHOLD for v in per.values())
         drawn = st.get("frames_drawn", "0")
         want = len(range(1, FRAMES + 1, stride))
         note = [r["offnote"]] if r["offnote"] else []
+        if settled:
+            note.append("settle: frames %s not gated (DECISIONS #44)" % ",".join(map(str, settled)))
         exit_frame = exited_at(name, mode, st) if r["kind"] == "play" else None
         if exit_frame:
             # The program returned from main at VBLANK E (vsync: 112 on both sides): frames after E
@@ -480,6 +534,7 @@ def cmd_compare(mode, names, jobs, stride):
             # program (its stdout has as many lines as recomp's). DECISIONS #37.
             want = len(range(r["n0"], min(r["n0"] + FRAMES, exit_frame + 1), stride))
             note.append("program exited at frame %d (exit 0), compared %d..%d" % (exit_frame, r["n0"], exit_frame))
+        want -= len(settled)
         if r["spec"] not in ("-", ""):
             note.append("region %s (%s)" % (r["spec"], r["ref"]))
         if r["kind"] != "play":

@@ -5,8 +5,10 @@
 #   from the example's own data (frames compared as they are, no offset; best of several candidates);
 #   golden = tests/golden/gskit/<name>.sha256, the recorded hash of every frame of the window.
 # first (optional, default 1): the first recomp frame of the 120-frame window.
-name	region	decision	reference	first
-vsync	160,160,320,128	DECISIONS #40	play	1
+# settle (optional, default 0): K = the first K recomp frames of each video mode (frame 1 and every frame whose
+#   canvas size differs from the one before) are compared and listed but not gated (DECISIONS #44).
+name	region	decision	reference	first	settle
+vsync	160,160,320,128	DECISIONS #40, #44	play	1	2
 modetesthires	-	DECISIONS #42	analytic:modetesthires	7
 hires	0,0,150,448	DECISIONS #42	analytic:hires	64
 fhdbg	-	DECISIONS #42	analytic:fhdbg	243

@@ -228,7 +228,14 @@ with 0 modes, so modetest skips the DualShock setup recomp (and real padman) spe
 event: offset = Play!'s first non-flat frame minus recomp's (the first picture the guest shows),
 accepted in [-3, +5], else +1; recomp frame N is compared with Play! frame N + offset over 120
 frames starting at the first recomp frame whose partner exists. Both sides run 5 frames past 120
-for this. The offset is printed per example, so a timing change still shows.
+for this. The offset is printed per example, so a timing change still shows. If neither side ever
+shows a non-flat frame (pixelperfect, DECISIONS #43), the onset is the first frame whose flat colour
+differs from frame 1's on each side (same range, else +1).
+
+**Settle frames (per example, DECISIONS #44).** `tools/gskit-gate.tsv` column `settle` K: the first
+K recomp frames of each video mode (frame 1 and every frame whose canvas size differs from the frame
+before) are compared and listed in ssim.tsv (marked `settle`) but not gated. Used for vsync (K = 2),
+whose second field after each gsKit_init_screen scans the buffer the guest redraws all field long.
 
 **Early exit (DECISIONS #37).** If recomp returns from main (exit 0) before `--frames` at VBLANK
 E and Play!'s stdout has as many lines as recomp's (it reached the same end of the program), the
