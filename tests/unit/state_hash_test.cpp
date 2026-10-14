@@ -206,7 +206,7 @@ TEST_CASE("state hash: RAM, scratchpad, GS and VU memories are in the hash; the 
     CHECK(state_hash64(a) != h0);
     ps2::gs::reset();
     CHECK(state_hash64(a) == h0);
-    ps2::gs::set_imr(0xFF00);
+    ps2::gs::set_imr(0x7F00);  // not the reset value (0xFF00, everything masked)
     CHECK(state_hash64(a) != h0);
     ps2::gs::reset();
     // GS local memory (M3.4): the last byte of VRAM and the transfer state are in the hash.

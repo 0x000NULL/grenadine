@@ -27,13 +27,13 @@
 //      of circuit 1 (MMOD = 0): out = (c1 * a + c2 * (255 - a) + 127) / 255. Neither enabled: an
 //      empty picture. The merge arithmetic is inferred (no allowed source states it; ps2tek
 //      has no PMODE section) and no current target enables both circuits.
-//   3. Output: that picture resampled to the CRT size, kFrameWidth x kFrameHeight = 640 x 448
-//      (NTSC), bilinear at pixel centres with clamp-to-edge in exact integer arithmetic (a
+//   3. Output: that picture resampled to the CRT size of the video mode SetGsCrt selected
+//      (ps2/clock.h video_mode(): Play!'s CGSHandler::GetCrtWidth/Height, 640 x 448 NTSC - also
+//      the default and every mode Play! has no entry for -, 640 x 512 PAL, 640 x 480 VGA
+//      640@60/75, 720 x 480 480p; kFrameWidth x kFrameHeight is the NTSC one), bilinear at pixel centres with clamp-to-edge in exact integer arithmetic (a
 //      same-size picture is copied unchanged). This is the size Play! presents (docs/oracle.md:
 //      640x448 for NTSC, graph's 512-wide buffer stretched), so recomp and oracle frames compare
-//      pixel for pixel without resampling in the SSIM tool. Empty picture -> black frame. PAL/HD
-//      CRT sizes wait for the kernel's SetGsCrt record to be exposed (the clock is NTSC-only,
-//      DECISIONS #20).
+//      pixel for pixel without resampling in the SSIM tool. Empty picture -> black frame.
 #pragma once
 #include <vector>
 

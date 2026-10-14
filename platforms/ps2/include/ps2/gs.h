@@ -9,20 +9,34 @@
 //                           storage.
 //   0x12001000  CSR  0 SIGNAL, 1 FINISH, 2 HSINT, 3 VSINT, 4 EDWINT: event bits, write 1 to
 //                    clear; 9 RESET (write 1: clears the event bits); 13 FIELD. HSINT/VSINT are
-//                    functions of the virtual clock (set once an H line / VBLANK start happened
-//                    since last cleared; at reset: since cycle 0), FIELD is the parity of the
-//                    VBLANK count. SIGNAL/FINISH/EDWINT are set by raise_events (GIF writes to
+//                    functions of the virtual clock (set once a scanline of the field / a
+//                    VBLANK start happened since last cleared, ps2/clock.h gs_hsints; at reset:
+//                    since cycle 0), FIELD is the parity of the VBLANK count. SIGNAL/FINISH/EDWINT are set by raise_events (GIF writes to
 //                    SIGNAL/FINISH, applied at the DMA's completion cycle). NFIELD, FIFO and the
 //                    ID/REV bytes read 0. A CSR read first syncs the DMAC (ps2/dmac.h), so a
 //                    FINISH poll sees the event at the completion cycle.
-//   0x12001010  IMR  storage (GsPutIMR/GsGetIMR); bits 8 SIGMSK, 9 FINISHMSK, 10 HSMSK,
+//   0x12001010  IMR  storage (GsPutIMR/GsGetIMR); 0xFF00 (all masked) after reset; bits 8 SIGMSK, 9 FINISHMSK, 10 HSMSK,
 //                    11 VSMSK, 12 EDWMSK: 1 = masked.
 //   0x12001040  BUSDIR storage.
 //   0x12001080  SIGLBLID  bits 0-31 SIGID, 32-63 LBLID; set by SIGNAL/LABEL, storage otherwise.
 //   Other offsets in the two 16-register banks: storage.
-// GS interrupt: raise_events() raises INTC line 0 when it sets a SIGNAL/FINISH/EDWINT bit whose
-// IMR mask bit is 0. HSINT/VSINT do not raise it (INTC lines 2/3 carry VBLANK; nothing here
-// needs the GS line for them).
+// GS interrupt (INTC line 0): raise_events() raises it when it sets a SIGNAL/FINISH/EDWINT bit
+// whose IMR mask bit is 0 (edge at the event). HSINT and VSINT raise it too (M3.5c, DECISIONS #23
+// amended) with level semantics behind the INTC latch: the line rises when the bit is set and its
+// IMR mask bit (HSMSK 10, VSMSK 11) is clear - at the event, or when the mask is lifted while the
+// bit is still set (gsKit's hires code unmasks HSINT long after the first scanline and needs it) -
+// and only once per bit until the guest clears it. irq_next_cycle() feeds hw::next_event() /
+// next_line_event(0) (kNever while both are masked or pending), irq_sync(now) (from hw::sync, CSR and IMR writes) raises them. The
+// CSR HSINT bit follows the same lines: one per scanline of the field counted from the VBLANK
+// start (clock.h), so gsKit's `hsync_count` (reset by VSINT) is the CRTC scanline.
+//
+// GS busy time (M3.5c): rasterising costs virtual time. Each drawing kick that produced pixels
+// keeps the GS busy for kPrimSetupCycles + pixels / kPixelsPerCycle EE cycles starting when the
+// GS is free (busy_until()) and the data has arrived (set_time(): the DMAC and the FIFO window
+// tell the cycle they are delivering at). The DMAC completes a GIF transfer no earlier than
+// busy_until() after its walk, so CIS/STR and the FINISH/SIGNAL events it carries lag the
+// drawing they follow, like a GIF whose FIFO is back-pressured by a busy GS. The model is
+// deliberately flat: no FIFO depth, no per-vertex cost, textured = untextured.
 //
 // General registers (address 0x00..0x7F, ps2sdk gs_gp.h): stored as written, 64 bits each.
 // SIGNAL (0x60): SIGID = (SIGID & ~IDMSK) | (ID & IDMSK) with ID = bits 0-31, IDMSK = 32-63,
@@ -72,7 +86,18 @@ inline void csr_set_event(u32 bits) { raise_events(bits); }
 
 /// IMR (GsGetIMR / GsPutIMR).
 u64 imr();
-void set_imr(u64 value);
+/// `now` (EE cycle, 0 = unknown) first raises the HSINT/VSINT edges due under the old mask.
+void set_imr(u64 value, u64 now = 0);
+/// HSINT/VSINT -> INTC line 0 (see above): raises the edges due by `now`; the cycle of the next
+/// one the current IMR lets through (clock::kNever if none).
+void irq_sync(u64 now);
+u64 irq_next_cycle();
+/// SetGsCrt(interlace, mode, ffmd) at EE cycle `now`: SMODE2 INT/FFMD and the video timing.
+void set_crt(u64 now, u32 interlace, u32 mode, u32 ffmd);
+/// The EE cycle of the GIF data that is about to be applied (DMAC start, FIFO write).
+void set_time(u64 now);
+/// The EE cycle at which the GS has finished everything drawn so far.
+u64 busy_until();
 /// SIGLBLID.
 u64 siglblid();
 /// Privileged register `index` of bank 0 (0x12000000 + 16 * index: 0 PMODE, 1 SMODE1, 2 SMODE2,

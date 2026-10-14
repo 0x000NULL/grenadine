@@ -1119,7 +1119,8 @@ bool dispatch(Ctx* ctx, s32 num) {
         return true;
     case 0x71:   // GsPutIMR(imr)
     case -0x71:  // iGsPutIMR
-        gs::set_imr(ctx->gpr[4].d[0]);
+        gs::set_imr(ctx->gpr[4].d[0], ctx->cycles);
+        ctx->next_event = 0;  // the mask decides the next HSINT/VSINT edge
         ret(ctx, 0);
         return true;
     case 0x01: {  // ResetEE(init_bitfield): kernel.h INIT_DMAC/VU1/VIF1/GIF/VU0/VIF0/IPU
@@ -1131,8 +1132,10 @@ bool dispatch(Ctx* ctx, s32 num) {
         ret(ctx, 0);
         return true;
     }
-    case 0x02:  // SetGsCrt(interlace, mode, ffmd): recorded; no display model before M3
-        note_stub(num, "records interlace/mode/ffmd; no display output before M3");
+    case 0x02:  // SetGsCrt(interlace, mode, ffmd): SMODE2 INT/FFMD and the video timing (M3.5c)
+        note_stub(num, "SMODE2 INT/FFMD and the video mode (VBLANK rate, line count); the BIOS sync generator is not modelled");
+        gs::set_crt(ctx->cycles, arg(ctx, 0), arg(ctx, 1), arg(ctx, 2));
+        ctx->next_event = 0;  // the next VBLANK / H line moved
         k.gs_crt[0] = arg(ctx, 0);
         k.gs_crt[1] = arg(ctx, 1);
         k.gs_crt[2] = arg(ctx, 2);

@@ -7,6 +7,7 @@
 #include <initializer_list>
 
 #include "ps2/clock.h"
+#include "ps2/gs.h"
 
 namespace ps2::hw {
 
@@ -182,6 +183,7 @@ void sync(u64 now) {
         h.vblank_ends = ve;
         h.istat |= 1u << kIntcVblankEnd;
     }
+    gs::irq_sync(now);  // HSINT / VSINT edges unmasked in IMR raise INTC line 0
     for (int n = 0; n < 4; ++n) advance(n, now);
 }
 
@@ -190,12 +192,13 @@ u64 next_line_event(int line) {
     if (line == kIntcVblankStart) return clock::vblank_start_cycle(h.vblank_starts + 1);
     if (line == kIntcVblankEnd) return clock::vblank_end_cycle(h.vblank_ends + 1);
     if (line >= kIntcTimer0 && line <= kIntcTimer3) return timer_next_edge(line - kIntcTimer0);
+    if (line == kIntcGs) return gs::irq_next_cycle();
     return clock::kNever;
 }
 
 u64 next_event() {
     u64 best = clock::kNever;
-    for (int line : {kIntcVblankStart, kIntcVblankEnd, 9, 10, 11, 12}) {
+    for (int line : {kIntcGs, kIntcVblankStart, kIntcVblankEnd, 9, 10, 11, 12}) {
         const u64 c = next_line_event(line);
         if (c < best) best = c;
     }
@@ -289,6 +292,9 @@ bool intc_set_mask(int line, bool enabled) {
     return was;
 }
 
-void reset() { H() = Hw{}; }
+void reset() {
+    H() = Hw{};
+    clock::reset();  // video mode back to NTSC
+}
 
 }  // namespace ps2::hw

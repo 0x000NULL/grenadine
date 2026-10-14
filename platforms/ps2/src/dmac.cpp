@@ -244,6 +244,7 @@ void start(Ctx* ctx, int n) {
     Chan& c = D().ch[n];
     const u32 mode = (c.chcr >> 2) & 3u;
     u64 moved = 0;
+    if (n == kChGif) gs::set_time(ctx->cycles);  // the GS starts drawing what this walk delivers
     if (is_source(n, c.chcr)) {
         if (mode == 0) {
             moved = source_data(ctx, n, c);
@@ -261,6 +262,9 @@ void start(Ctx* ctx, int n) {
     }
     c.busy = true;
     c.done_at = ctx->cycles + transfer_cycles(moved);
+    // The GIF FIFO is back-pressured by a busy GS: the transfer (and the FINISH/SIGNAL it carries)
+    // completes only once the drawing it delivered is done (M3.5c).
+    if (n == kChGif && gs::busy_until() > c.done_at) c.done_at = gs::busy_until();
     if (c.done_at < ctx->next_event) ctx->next_event = c.done_at;
 }
 

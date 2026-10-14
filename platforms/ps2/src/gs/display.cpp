@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "ps2/clock.h"
 #include "ps2/gs.h"
 #include "ps2/gs/local_memory.h"
 
@@ -201,6 +202,9 @@ Image resample(const Image& src, u32 width, u32 height) {
     return out;
 }
 
-Image display_frame() { return resample(display_native(), kFrameWidth, kFrameHeight); }
+Image display_frame() {
+    const clock::VideoMode& m = clock::video_mode();
+    return resample(display_native(), m.crt_w, m.crt_h);
+}
 
 }  // namespace ps2::gs

@@ -41,6 +41,8 @@ struct Queue {
     u32 n = 0;
 };
 
+u64 g_pixels = 0;  // fragments that reached plot() inside the scissor, cumulative
+
 Queue& Q() {
     static Queue q;
     return q;
@@ -168,6 +170,7 @@ int fold(const State& s, int v) { return s.colclamp ? std::clamp(v, 0, 255) : (v
 /// One fragment through scissor, tests, blend, dither and the buffer writes.
 void plot(const State& s, int x, int y, u32 z, const int col[4]) {
     if (x < s.sx0 || x > s.sx1 || y < s.sy0 || y > s.sy1) return;
+    ++g_pixels;  // M3.5c: GS fill cost, see draw_pixels()
     const u32 ux = static_cast<u32>(x), uy = static_cast<u32>(y);
 
     const bool apass = !s.ate || alpha_test(s, static_cast<u32>(col[3]));
@@ -514,6 +517,9 @@ void draw_kick(u32 reg, u64 value) {
 void draw_reset() {
     Q() = Queue{};
     texture_reset();
+    g_pixels = 0;
 }
+
+u64 draw_pixels() { return g_pixels; }
 
 }  // namespace ps2::gs

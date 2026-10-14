@@ -17,4 +17,8 @@ void draw_kick(u32 reg, u64 value);
 /// Forgets rasterizer state (gs::reset()).
 void draw_reset();
 
+/// Cumulative fragments rasterised inside the scissor (gs.cpp turns the delta of a kick into
+/// GS busy time, M3.5c).
+u64 draw_pixels();
+
 }  // namespace ps2::gs

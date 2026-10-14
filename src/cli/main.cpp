@@ -138,7 +138,7 @@ int cmd_lift(int argc, char** argv) {
 
 // `recomp build <rom|elf> --platform ps2 --target <triple> [--out out] [--rounds N]
 // [--no-translate] [--strict] [--jobs N] [--build-dir <dir>] [--expect <file>] [--dist <dir>]
-// [--no-package] [--profile-frames N]`: the whole pipeline.
+// [--no-package] [--profile-frames N] [--host-dir <dir>]`: the whole pipeline.
 //
 // Every profile run gets a frame budget (--profile-frames, default 600 = 10.01 s of guest time,
 // 0 = none; M2.5): it stops cleanly at that VBLANK with its trace, so a program that never ends
@@ -220,6 +220,7 @@ int cmd_build(int argc, char** argv) {
     std::string dist_arg;
     int rounds = 5;
     int jobs = 3;
+    std::string host_dir_arg;  // handed to every profile run (--host-dir of the game)
     int profile_frames = 600;
     bool no_translate = false;
     bool no_package = false;
@@ -235,6 +236,7 @@ int cmd_build(int argc, char** argv) {
             if (!end || *end != '\0' || v < 0 || v > 1000000000L) bad = true;
             else profile_frames = static_cast<int>(v);
         }
+        else if (std::strcmp(a, "--host-dir") == 0 && has_value) host_dir_arg = argv[++i];
         else if (std::strcmp(a, "--target") == 0 && has_value) target_triple = argv[++i];
         else if (std::strcmp(a, "--out") == 0 && has_value) out_root = argv[++i];
         else if (std::strcmp(a, "--build-dir") == 0 && has_value) build_dir_arg = argv[++i];
@@ -253,6 +255,7 @@ int cmd_build(int argc, char** argv) {
                      "usage: recomp build <rom|elf> --platform ps2 --target <triple> [--out out] [--rounds N]\n"
                      "                    [--no-translate] [--strict] [--jobs N] [--build-dir <dir>]\n"
                      "                    [--expect <file>] [--dist <dir>] [--no-package] [--profile-frames N]\n"
+                     "                    [--host-dir <dir>]\n"
                      "targets:");
         for (const std::string& t : recomp::link::known_triples()) std::fprintf(stderr, " %s", t.c_str());
         std::fprintf(stderr, "\n");
@@ -344,6 +347,7 @@ int cmd_build(int argc, char** argv) {
     loop_opts.link.build_dir = build_dir_for(linux_target, true);
     loop_opts.prior = have_prior ? &prior : nullptr;
     loop_opts.profile_frames = profile_frames;
+    if (!host_dir_arg.empty()) loop_opts.profile_args = {"--host-dir", host_dir_arg};
     const recomp::profile::LoopResult loop = recomp::profile::run_loop(image, loop_opts);
     if (!loop.ok) {
         std::fprintf(stderr, "recomp: %s\n", loop.error.c_str());
@@ -756,7 +760,7 @@ int usage(std::FILE* to) {
                  "%s\n"
                  "usage: recomp build <rom|elf> --platform ps2 --target <triple> [--out out/]\n"
                  "                    [--rounds 5] [--no-translate] [--strict] [--expect <file>]\n"
-                 "                    [--dist <dir>] [--no-package] [--profile-frames N]\n"
+                 "                    [--dist <dir>] [--no-package] [--profile-frames N] [--host-dir <dir>]\n"
                  "       recomp verify <binary> [--expect <file>] [--work <dir>]\n"
                  "       recomp verify --autotests <dir> [--mode interp|translated|both] [--out <dir>] [--jobs N]\n"
                  "                     [--timeout seconds] [--rounds N]\n"

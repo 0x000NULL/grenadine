@@ -201,6 +201,7 @@ void fifo_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
         return;
     }
     g.fifo_half = false;
+    gs::set_time(ctx->cycles);
     const u32 events = path3_qword(g.fifo_lo, value);
     if (events) {
         gs::raise_events(events);
