@@ -96,6 +96,8 @@ for F in $FLIST; do
         echo '	<Preference Name="iop.fileio.stdlogging" Type="boolean" Value="true"/>'
         if [ -n "$HOSTDIR" ]; then
             echo "	<Preference Name=\"ps2.host.directory\" Type=\"path\" Value=\"$HOSTDIR\"/>"
+            # this Play! commit reads the .v2 key (the old one is ignored and rewritten to the default)
+            echo "	<Preference Name=\"ps2.host.directory.v2\" Type=\"path\" Value=\"$HOSTDIR\"/>"
         fi
         echo '</Config>'
     } > "$PDATA/config.xml"

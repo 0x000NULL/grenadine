@@ -1,4 +1,4 @@
-// Rasterizer entry point (ps2/gs/draw.cpp: M3.5a, untextured).
+// Rasterizer entry point (ps2/gs/draw.cpp: M3.5a untextured, M3.5b textures via ps2/gs/texture.h).
 //
 // gs::gp_write calls draw_kick after storing every vertex register write - XYZ2/XYZF2 (vertex
 // kick that may also be a drawing kick) and XYZ3/XYZF3 (vertex kick, never a drawing kick;
@@ -6,7 +6,7 @@
 // rest of the drawing state (PRIM, RGBAQ, ST/UV, FRAME, ZBUF, TEST, ...) is read with
 // gs::gp_read; pixels are written with ps2/gs/local_memory.h. The vertex queue and the primitive
 // assembly belong to the rasterizer. A PRIM write is passed in too (reg = PRIM): it restarts
-// assembly. Drawing is synchronous; texturing is M3.5b.
+// assembly. Drawing is synchronous.
 #pragma once
 #include "common/types.h"
 

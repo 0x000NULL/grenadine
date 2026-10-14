@@ -1,7 +1,8 @@
-// Untextured software rasterizer (ps2/gs/draw.h). M3.5a: vertex queue + primitive assembly,
+// Software rasterizer (ps2/gs/draw.h). M3.5a: vertex queue + primitive assembly,
 // 12.4 fixed-point coordinates with the top-left fill rule, scissor, flat/gouraud colour, Z test,
 // alpha test, alpha blending, dither, frame/Z buffer writes in every colour/Z format.
-// Texturing (PRIM.TME) is M3.5b: textured primitives draw with their vertex colour for now.
+// M3.5b: PRIM.TME textures the fragment colour (ps2/gs/texture.h) before the alpha test; the
+// vertex ST/Q/UV are latched at the kick and interpolated perspective-correct in screen space.
 // Drawing is synchronous, so FINISH/SIGNAL ordering in gs.cpp is unchanged (timing is M3.5c).
 //
 // Pixel (px, py) is sampled at its centre, (16 px + 8, 16 py + 8) in 12.4 units; this is the
@@ -11,9 +12,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "ps2/gs.h"
 #include "ps2/gs/local_memory.h"
+#include "ps2/gs/texture.h"
 
 namespace ps2::gs {
 
@@ -29,6 +32,8 @@ struct Vertex {
     int x = 0, y = 0;  // 12.4, still in primitive space (XYOFFSET not yet subtracted)
     u32 z = 0;
     u8 c[4] = {};      // R G B A at the kick
+    float s = 0, t = 0, q = 1;  // ST and RGBAQ.Q at the kick
+    int u = 0, v = 0;           // UV (12.4) at the kick
 };
 
 struct Queue {
@@ -44,6 +49,8 @@ Queue& Q() {
 /// Everything the pixel pipeline needs, decoded from the registers of the primitive's context.
 struct State {
     bool iip = false, abe = false;
+    bool tme = false, fst = false;
+    Texture tex;
     int ofx = 0, ofy = 0;                    // 12.4
     int sx0 = 0, sx1 = 0, sy0 = 0, sy1 = 0;  // inclusive pixels
     u32 fbp = 0, fbw = 0, fpsm = 0, fbmask = 0;
@@ -62,6 +69,8 @@ State load_state() {
     const u64 attr = (gp_read(kRegPrmodecont) & 1u) ? prim : gp_read(kRegPrmode);
     s.iip = (attr >> 3) & 1u;
     s.abe = (attr >> 6) & 1u;
+    s.tme = (attr >> 4) & 1u;
+    s.fst = (attr >> 8) & 1u;
     const u32 c = static_cast<u32>(attr >> 9) & 1u;
     const u64 ofs = gp_read(kRegXyoffset1 + c);
     s.ofx = static_cast<int>(ofs & 0xFFFFu);
@@ -105,6 +114,7 @@ State load_state() {
     s.dthe = gp_read(kRegDthe) & 1u;
     s.fba = gp_read(kRegFba1 + c) & 1u;
     s.dimx = gp_read(kRegDimx);
+    if (s.tme) s.tex = texture_load(c);
     return s;
 }
 
@@ -222,6 +232,66 @@ void plot(const State& s, int x, int y, u32 z, const int col[4]) {
     if (wz && !s.zmsk) write_pixel(s.zpsm, s.zbp, s.fbw, ux, uy, z);
 }
 
+/// Texel coordinates of one vertex.
+void vertex_uv(const State& s, const Vertex& v, double& u, double& w) {
+    if (s.fst) {
+        u = v.u / 16.0;
+        w = v.v / 16.0;
+    } else {
+        const double q = v.q != 0.0f ? v.q : 1.0;
+        u = v.s / q * s.tex.width();
+        w = v.t / q * s.tex.height();
+    }
+}
+
+/// Texel coordinates at screen-space weights l[0..n) of vertices p[0..n); FST=0 interpolates
+/// S, T and Q linearly and divides (perspective correct), FST=1 interpolates U, V.
+void pixel_uv(const State& s, const Vertex* const p[], const double l[], int n, double& u, double& w) {
+    double a = 0, b = 0, q = 0;
+    for (int i = 0; i < n; ++i) {
+        if (s.fst) {
+            a += p[i]->u * l[i];
+            b += p[i]->v * l[i];
+        } else {
+            a += p[i]->s * l[i];
+            b += p[i]->t * l[i];
+            q += p[i]->q * l[i];
+        }
+    }
+    if (s.fst) {
+        u = a / 16.0;
+        w = b / 16.0;
+    } else {
+        if (q == 0.0) q = 1.0;
+        u = a / q * s.tex.width();
+        w = b / q * s.tex.height();
+    }
+}
+
+/// Textures `c` (RGBA doubles) at (u, v) when PRIM.TME is set.
+void texture_px(const State& s, double u, double v, bool mag, double c[4]) {
+    if (!s.tme) return;
+    int ci[4] = {static_cast<int>(std::lround(c[0])), static_cast<int>(std::lround(c[1])),
+                 static_cast<int>(std::lround(c[2])), static_cast<int>(std::lround(c[3]))};
+    texture_shade(s.tex, u, v, mag, ci);
+    for (int i = 0; i < 4; ++i) c[i] = ci[i];
+}
+
+/// Magnification (texels per pixel <= 1) from the texel-space gradients: u, v per vertex over
+/// pixel positions x, y (a plane through three vertices).
+bool magnified(const double x[3], const double y[3], const double u[3], const double v[3]) {
+    const double det = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+    if (det == 0.0) return true;
+    auto g = [&](const double f[3], double& dx, double& dy) {
+        dx = ((f[1] - f[0]) * (y[2] - y[0]) - (f[2] - f[0]) * (y[1] - y[0])) / det;
+        dy = ((x[1] - x[0]) * (f[2] - f[0]) - (x[2] - x[0]) * (f[1] - f[0])) / det;
+    };
+    double udx, udy, vdx, vdy;
+    g(u, udx, udy);
+    g(v, vdx, vdy);
+    return std::max(std::hypot(udx, vdx), std::hypot(udy, vdy)) <= 1.0;
+}
+
 void put(const State& s, int x, int y, u32 z, const double c[4]) {
     const int ci[4] = {static_cast<int>(std::lround(c[0])), static_cast<int>(std::lround(c[1])),
                        static_cast<int>(std::lround(c[2])), static_cast<int>(std::lround(c[3]))};
@@ -233,7 +303,12 @@ u32 clamp_z(double z) { return z <= 0.0 ? 0u : z >= 4294967295.0 ? 0xFFFFFFFFu :
 constexpr int ceil16(int v) { return (v + 15) >> 4; }
 
 void draw_point(const State& s, const Vertex& v) {
-    const double c[4] = {double(v.c[0]), double(v.c[1]), double(v.c[2]), double(v.c[3])};
+    double c[4] = {double(v.c[0]), double(v.c[1]), double(v.c[2]), double(v.c[3])};
+    if (s.tme) {
+        double u, w;
+        vertex_uv(s, v, u, w);
+        texture_px(s, u, w, true, c);
+    }
     put(s, (v.x - s.ofx) >> 4, (v.y - s.ofy) >> 4, v.z, c);
 }
 
@@ -253,10 +328,23 @@ void draw_line(const State& s, Vertex a, Vertex b, const Vertex& last) {
     double flat[4];
     for (int i = 0; i < 4; ++i) flat[i] = last.c[i];
     if (d == 0.0) {  // a zero-length line is its one pixel
+        if (s.tme) {
+            double u, w;
+            vertex_uv(s, last, u, w);
+            texture_px(s, u, w, true, flat);
+        }
         put(s, static_cast<int>(std::floor(ax)), static_cast<int>(std::floor(ay)), last.z, flat);
         return;
     }
     const double slope = (xmaj ? by - ay : bx - ax) / d;
+    double ua = 0, wa = 0, ub = 0, wb = 0;
+    bool mag = true;
+    if (s.tme) {
+        vertex_uv(s, a, ua, wa);
+        vertex_uv(s, b, ub, wb);
+        mag = std::hypot(ub - ua, wb - wa) <= std::hypot(bx - ax, by - ay);
+    }
+    const Vertex* const pv[2] = {&a, &b};
     const int lo = std::max(static_cast<int>(std::ceil(m0 - 0.5)), xmaj ? s.sx0 : s.sy0);
     const int hi = std::min(static_cast<int>(std::ceil(m1 - 0.5)), (xmaj ? s.sx1 : s.sy1) + 1);
     for (int m = lo; m < hi; ++m) {
@@ -265,6 +353,12 @@ void draw_line(const State& s, Vertex a, Vertex b, const Vertex& last) {
         const double t = along / d;
         double c[4];
         for (int i = 0; i < 4; ++i) c[i] = s.iip ? a.c[i] + (b.c[i] - a.c[i]) * t : flat[i];
+        if (s.tme) {
+            const double l[2] = {1.0 - t, t};
+            double u, w;
+            pixel_uv(s, pv, l, 2, u, w);
+            texture_px(s, u, w, mag, c);
+        }
         put(s, xmaj ? m : n, xmaj ? n : m, clamp_z(a.z + (static_cast<double>(b.z) - a.z) * t), c);
     }
 }
@@ -300,6 +394,16 @@ void draw_triangle(const State& s, Vertex v0, Vertex v1, Vertex v2) {
     const int miny = static_cast<int>(std::min({ys[0], ys[1], ys[2]})), maxy = static_cast<int>(std::max({ys[0], ys[1], ys[2]}));
     const int x0 = std::max(ceil16(minx - 8), s.sx0), x1 = std::min((maxx - 8) >> 4, s.sx1);
     const int y0 = std::max(ceil16(miny - 8), s.sy0), y1 = std::min((maxy - 8) >> 4, s.sy1);
+    bool mag = true;
+    if (s.tme) {
+        double X[3], Y[3], U[3], V[3];
+        for (int i = 0; i < 3; ++i) {
+            X[i] = xs[i] / 16.0;
+            Y[i] = ys[i] / 16.0;
+            vertex_uv(s, *p[i], U[i], V[i]);
+        }
+        mag = magnified(X, Y, U, V);
+    }
     for (int y = y0; y <= y1; ++y) {
         for (int x = x0; x <= x1; ++x) {
             const long long px = x * 16 + 8, py = y * 16 + 8;
@@ -314,6 +418,11 @@ void draw_triangle(const State& s, Vertex v0, Vertex v1, Vertex v2) {
             double c[4];
             for (int i = 0; i < 4; ++i)
                 c[i] = s.iip ? p[0]->c[i] * l[0] + p[1]->c[i] * l[1] + p[2]->c[i] * l[2] : last.c[i];
+            if (s.tme) {
+                double tu, tv;
+                pixel_uv(s, p, l, 3, tu, tv);
+                texture_px(s, tu, tv, mag, c);
+            }
             put(s, x, y, clamp_z(p[0]->z * l[0] + p[1]->z * l[1] + p[2]->z * l[2]), c);
         }
     }
@@ -325,8 +434,29 @@ void draw_sprite(const State& s, const Vertex& a, const Vertex& b) {
     const int x0 = std::max(ceil16(xa - 8), s.sx0), x1 = std::min(ceil16(xb - 8) - 1, s.sx1);
     const int y0 = std::max(ceil16(ya - 8), s.sy0), y1 = std::min(ceil16(yb - 8) - 1, s.sy1);
     const int col[4] = {b.c[0], b.c[1], b.c[2], b.c[3]};
-    for (int y = y0; y <= y1; ++y)
-        for (int x = x0; x <= x1; ++x) plot(s, x, y, b.z, col);
+    // Texel coordinates run linearly from vertex a to vertex b over their screen positions.
+    double ua = 0, wa = 0, ub = 0, wb = 0, dx = 0, dy = 0;
+    const int ax = a.x - s.ofx, ay = a.y - s.ofy, bx = b.x - s.ofx, by = b.y - s.ofy;
+    bool mag = true;
+    if (s.tme) {
+        vertex_uv(s, a, ua, wa);
+        vertex_uv(s, b, ub, wb);
+        dx = bx != ax ? 16.0 / (bx - ax) : 0.0;
+        dy = by != ay ? 16.0 / (by - ay) : 0.0;
+        mag = std::fabs((ub - ua) * dx) <= 1.0 && std::fabs((wb - wa) * dy) <= 1.0;
+    }
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            if (!s.tme) {
+                plot(s, x, y, b.z, col);
+                continue;
+            }
+            double c[4] = {double(col[0]), double(col[1]), double(col[2]), double(col[3])};
+            const double fx = (x * 16 + 8 - ax) / 16.0 * dx, fy = (y * 16 + 8 - ay) / 16.0 * dy;
+            texture_px(s, ua + (ub - ua) * fx, wa + (wb - wa) * fy, mag, c);
+            put(s, x, y, b.z, c);
+        }
+    }
 }
 
 }  // namespace
@@ -347,6 +477,13 @@ void draw_kick(u32 reg, u64 value) {
     v.z = (reg == kRegXyzf2 || reg == kRegXyzf3) ? static_cast<u32>(value >> 32) & 0xFFFFFFu : static_cast<u32>(value >> 32);
     const u64 rgbaq = gp_read(kRegRgbaq);
     for (int i = 0; i < 4; ++i) v.c[i] = static_cast<u8>(rgbaq >> (8 * i));
+    const u64 st = gp_read(kRegSt), uv = gp_read(kRegUv);
+    const u32 sb = static_cast<u32>(st), tb = static_cast<u32>(st >> 32), qb = static_cast<u32>(rgbaq >> 32);
+    std::memcpy(&v.s, &sb, 4);
+    std::memcpy(&v.t, &tb, 4);
+    std::memcpy(&v.q, &qb, 4);
+    v.u = static_cast<int>(uv & 0x3FFFu);
+    v.v = static_cast<int>((uv >> 16) & 0x3FFFu);
 
     if (q.n == need) {  // full from an earlier non-drawing kick: the oldest vertex falls out
         for (u32 i = 1; i < need; ++i) q.v[i - 1] = q.v[i];
@@ -374,6 +511,9 @@ void draw_kick(u32 reg, u64 value) {
     }
 }
 
-void draw_reset() { Q() = Queue{}; }
+void draw_reset() {
+    Q() = Queue{};
+    texture_reset();
+}
 
 }  // namespace ps2::gs

@@ -7,6 +7,7 @@
 #include "ps2/dmac.h"
 #include "ps2/gs/draw.h"
 #include "ps2/gs/local_memory.h"
+#include "ps2/gs/texture.h"
 #include "ps2/gs/transfer.h"
 #include "ps2/timer.h"
 
@@ -130,6 +131,18 @@ u32 gp_write(u32 addr, u64 value) {
     case kRegXyzf3:
         draw_kick(addr, value);
         return 0;
+    case kRegTex0_1:  // TEX0_1/2: the CLUT buffer loads here, per CLD
+    case kRegTex0_1 + 1:
+        texture_tex0_written(value);
+        return 0;
+    case 0x16:  // TEX2_1/2: TEX0 fields PSM, CBP, CPSM, CSM, CSA, CLD
+    case 0x17: {
+        constexpr u64 kMask = 0xFFFFFFE003F00000ull;
+        u64& tex0 = g.gp[kRegTex0_1 + (addr - 0x16)];
+        tex0 = (tex0 & ~kMask) | (value & kMask);
+        texture_tex0_written(tex0);
+        return 0;
+    }
     case kRegTrxdir:
         transfer::start(value);
         return 0;
