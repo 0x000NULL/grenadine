@@ -51,20 +51,81 @@ u32 display_psm(u32 psm) {
     }
 }
 
-Picture read_circuit(u32 circuit) {
-    Picture p;
-    p.rect = display_rect(circuit);
+// ---- per-scanline latch (display.h rule 4)
+struct Rows {
+    DisplayRect rect;
+    std::vector<Rgba> px;  // rows * rect.w, the rows read out so far
+    u32 rows = 0;
+};
+struct FieldLatch {
+    Rows c[2];
+    bool active = false;  // at least one row was read out at its scan line
+    bool broken = false;  // the display rectangle changed mid-field: the field falls back to a snapshot
+};
+struct LatchState {
+    u64 field = 0;  // VBLANK count at the start of `cur`
+    FieldLatch cur, done;
+};
+LatchState& L() {
+    static LatchState s;
+    return s;
+}
+constexpr u64 kImrHsmsk = 1u << 10;
+
+void read_row(u32 circuit, const DisplayRect& r, u32 j, Rgba* out) {
     const u64 fb = priv_reg(circuit == 0 ? kDispfb1 : kDispfb2);
     const u32 bp = (static_cast<u32>(fb) & 0x1FFu) * 32u;
     const u32 bw = static_cast<u32>(fb >> 9) & 0x3Fu;
     const u32 psm = display_psm(static_cast<u32>(fb >> 15) & 0x1Fu);
     const u32 dbx = static_cast<u32>(fb >> 32) & 0x7FFu;
     const u32 dby = static_cast<u32>(fb >> 43) & 0x7FFu;
+    for (u32 i = 0; i < r.w; ++i) out[i] = decode(psm, read_pixel(psm, bp, bw, (dbx + i) & 2047u, (dby + j) & 2047u));
+}
+
+/// Field line (counted like HSINTs from the VBLANK start) at which the CRTC starts scanning row j:
+/// DY (halved when interlaced, as gsKit's `iYStart`) + j * (MAGV + 1).
+u64 row_line(u32 circuit, u32 j) {
+    const u64 d = priv_reg(circuit == 0 ? kDisplay1 : kDisplay2);
+    const u64 dy = (d >> 12) & 0x7FFu, magv = (d >> 27) & 3u;
+    return ((priv_reg(kSmode2) & 1u) ? dy / 2 : dy) + j * (magv + 1);
+}
+
+/// Reads out the rows of both circuits whose scan line is <= `lines` (all of them for ~0).
+void latch_rows(FieldLatch& f, u64 lines) {
+    if (f.broken) return;
+    const u64 pmode = priv_reg(kPmode);
+    for (u32 c = 0; c < 2; ++c) {
+        if (!((pmode >> c) & 1u)) continue;
+        Rows& s = f.c[c];
+        const DisplayRect r = display_rect(c);
+        if (s.rows == 0) {
+            if (row_line(c, 0) > lines) continue;  // the beam has not reached the picture yet
+            s.rect = r;
+            s.px.assign(static_cast<std::size_t>(r.w) * r.h, Rgba{});
+        } else if (r.x != s.rect.x || r.y != s.rect.y || r.w != s.rect.w || r.h != s.rect.h) {
+            f.broken = true;
+            return;
+        }
+        for (; s.rows < r.h && row_line(c, s.rows) <= lines; ++s.rows) {
+            read_row(c, r, s.rows, &s.px[static_cast<std::size_t>(s.rows) * r.w]);
+            f.active = true;
+        }
+    }
+}
+
+Picture read_circuit(u32 circuit) {
+    Picture p;
+    p.rect = display_rect(circuit);
     p.px.resize(static_cast<std::size_t>(p.rect.w) * p.rect.h);
-    for (u32 j = 0; j < p.rect.h; ++j)
-        for (u32 i = 0; i < p.rect.w; ++i)
-            p.px[static_cast<std::size_t>(j) * p.rect.w + i] =
-                decode(psm, read_pixel(psm, bp, bw, (dbx + i) & 2047u, (dby + j) & 2047u));
+    const FieldLatch& d = L().done;
+    const Rows& s = d.c[circuit];
+    const bool latched = d.active && !d.broken && s.rows && s.rect.x == p.rect.x && s.rect.y == p.rect.y &&
+                         s.rect.w == p.rect.w && s.rect.h == p.rect.h;
+    for (u32 j = 0; j < p.rect.h; ++j) {
+        Rgba* row = &p.px[static_cast<std::size_t>(j) * p.rect.w];
+        if (latched && j < s.rows) std::copy_n(&s.px[static_cast<std::size_t>(j) * p.rect.w], p.rect.w, row);
+        else read_row(circuit, p.rect, j, row);
+    }
     return p;
 }
 
@@ -133,6 +194,29 @@ DisplayRect display_rect(u32 circuit) {
     }
     return r;
 }
+
+void latch_flush(u64 cycle) {
+    LatchState& s = L();
+    const bool masked = (imr() & kImrHsmsk) != 0;
+    if (masked && !s.cur.active && !s.done.active) return;  // the common case: nothing to track
+    const u64 f = clock::vblank_starts(cycle);
+    if (f < s.field) return;  // a stale timestamp
+    if (f != s.field) {  // the field ended: read out its remaining rows and publish it
+        if (s.cur.active) {
+            latch_rows(s.cur, ~0ull);
+            s.done = std::move(s.cur);
+        } else {
+            s.done = {};
+        }
+        s.cur = {};
+        s.field = f;
+    }
+    if (masked) return;
+    const u64 base = f ? clock::gs_hsints(clock::vblank_start_cycle(f)) : 0;
+    latch_rows(s.cur, clock::gs_hsints(cycle) - base);
+}
+
+void latch_reset() { L() = LatchState{}; }
 
 Image display_native() {
     const u64 pmode = priv_reg(kPmode);

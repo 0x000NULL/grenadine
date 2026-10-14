@@ -179,10 +179,8 @@ int main(int argc, char** argv) {
             const char* value = argv[++i];
             if (std::strcmp(a, "--trace") == 0) trace_path = value;
             if (std::strcmp(a, "--host-dir") == 0) host_dir = value;
-            if (std::strcmp(a, "--hash-out") == 0 || std::strcmp(a, "--dump-frames") == 0) {
-                hash_out = value;
-                deterministic = true;
-            }
+            if (std::strcmp(a, "--hash-out") == 0) hash_out = value;
+            if (std::strcmp(a, "--hash-out") == 0 || std::strcmp(a, "--dump-frames") == 0) deterministic = true;
             if (std::strcmp(a, "--frames") == 0) {
                 char* end = nullptr;
                 const unsigned long long n = std::strtoull(value, &end, 10);

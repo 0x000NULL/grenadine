@@ -5,6 +5,7 @@
 
 #include "ps2/clock.h"
 #include "ps2/dmac.h"
+#include "ps2/gs/display.h"
 #include "ps2/gs/draw.h"
 #include "ps2/gs/local_memory.h"
 #include "ps2/gs/texture.h"
@@ -172,6 +173,13 @@ u32 gp_write(u32 addr, u64 value) {
         return 0;
     }
     g.gp[addr] = value;
+    switch (addr) {  // the GS is about to change VRAM: rows scanned so far keep what they show (display.h rule 4)
+    case kRegXyz2: case kRegXyzf2: case kRegXyz3: case kRegXyzf3: case kRegTrxdir: case kRegHwreg:
+        latch_flush(g.busy_until > g.now ? g.busy_until : g.now);
+        break;
+    default:
+        break;
+    }
     switch (addr) {
     case kRegPrim:  // restarts primitive assembly
         draw_kick(addr, value);
@@ -277,6 +285,7 @@ void mmio_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
         irq_sync(ctx->cycles);
         ctx->next_event = 0;  // the mask decides which edge is next
     }
+    if (reg < kBase + 0x100 && ctx) latch_flush(ctx->cycles);  // PMODE..BGCOLOR change what is scanned
     u64* p = reg == kImr ? &g.imr : reg == kSiglblid ? &g.siglblid : slot(phys);
     if (!p || (phys & 8u)) return;
     const u64 mask = (width >= 8 ? ~0ull : ((1ull << (8 * width)) - 1)) << (8 * byte);
@@ -287,6 +296,7 @@ void mmio_write(Ctx* ctx, u32 phys, u32 width, u64 value) {
 void reset() {
     G() = Gs{};
     vram_reset();
+    latch_reset();
     transfer::reset();
     draw_reset();
 }

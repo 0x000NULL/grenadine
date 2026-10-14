@@ -36,6 +36,17 @@
 //      same-size picture is copied unchanged). This is the size Play! presents (docs/oracle.md:
 //      640x448 for NTSC, graph's 512-wide buffer stretched), so recomp and oracle frames compare
 //      pixel for pixel without resampling in the SSIM tool. Empty picture -> black frame.
+//   4. Per-scanline latch (hires, DECISIONS #41). A program that draws each horizontal strip of a
+//      field just in time as the beam passes (gsKit hires: 3 passes reuse one VRAM area) is shown as
+//      the assembled field, not as a VBLANK snapshot. While HSINT is unmasked in IMR, latch_flush(t)
+//      - called before every VRAM write, before a display register changes and at each VBLANK -
+//      reads out the rows of the displayed rectangle whose scan line (DY, halved when interlaced,
+//      + row * (MAGV + 1) lines from the field's VBLANK start, the line count of the GS HSINT, ps2/clock.h)
+//      is <= the lines elapsed at t, from VRAM as it is then. When the field ends the rows still
+//      missing are read out and the field becomes the published one; display_native() uses its
+//      rows and reads any other from VRAM. With HSINT masked nothing is latched, so such programs
+//      keep the plain snapshot at the time of the call. A change of the display rectangle in the
+//      middle of a field drops the field's latch.
 #pragma once
 #include <vector>
 
@@ -63,6 +74,9 @@ DisplayRect display_rect(u32 circuit);
 Image display_native();
 /// The frame: display_native() resampled to kFrameWidth x kFrameHeight (rule 3).
 Image display_frame();
+/// Rule 4: reads out the rows scanned by EE cycle `cycle` (cheap no-op while HSINT is masked).
+void latch_flush(u64 cycle);
+void latch_reset();
 /// Bilinear resample used by display_frame (exposed for tests).
 Image resample(const Image& src, u32 width, u32 height);
 

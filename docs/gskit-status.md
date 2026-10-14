@@ -64,6 +64,13 @@ shows up as low SSIM, not as missing frames. "below" counts frames under 0.97. T
 Tab-separated `name  region  decision`. `region` is `x,y,w,h` (cut from both 640x448 frames before
 SSIM) or `skip`; `decision` must name the DECISIONS.md entry. Rows: vsync 160,160,320,128 (DECISIONS #40).
 
+Optional columns `reference` and `first` (DECISIONS #42): `play` (default), `analytic:<name>` (a picture
+computed in the gate from the example's own data, python stdlib; the best of several candidates) or
+`golden` (tests/golden/gskit/<name>.sha256, the hash of each frame of the window; written from the run
+when missing, and that run FAILs until reviewed and committed); `first` is the first recomp frame of the
+120-frame window. Such an example is not run under Play! (the oracle step skips it) and has no offset.
+Used for the four hires examples Play! cannot show: modetesthires, fhdbg, hires (left strip) and coverflow.
+
 ### Cost (this host)
 
 | step | basic + cube + clut | all 20 |

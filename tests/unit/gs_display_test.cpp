@@ -309,3 +309,37 @@ TEST_CASE("png: stored-deflate RGB file, byte for byte deterministic, pixels rec
         CHECK(raw == expect);
     }
 }
+
+TEST_CASE("gs display: per-scanline latch assembles a field while HSINT is unmasked (rule 4)") {
+    Reset r;
+    namespace clock = ps2::clock;
+    priv(kPmode, pmode(1, 0, 0, 0, 0, 0));
+    priv(kDispfb1, dispfb(0, 1, gs::PSMCT32, 0, 0));
+    priv(kDisplay1, display(0, 10, 0, 0, 63, 15));  // 64 x 16, row j scanned at line 10 + j
+    auto fill = [](u32 rgba) {
+        for (u32 y = 0; y < 16; ++y) gs::write_pixel(gs::PSMCT32, 0, 1, 3, y, rgba);
+    };
+    const u64 f = 3, start = clock::vblank_start_cycle(f), base = clock::gs_hsints(start);
+    const u64 line15 = clock::gs_hsint_cycle(base + 15);  // rows 0..5 have started by then
+    auto run = [&](u64 imr) {
+        gs::set_imr(imr);
+        fill(0x000000FFu);                                // red
+        gs::latch_flush(start);                           // (field 3 begins)
+        gs::latch_flush(line15);
+        fill(0x0000FF00u);                                // the beam passed rows 0..5: green from here
+        gs::latch_flush(clock::vblank_start_cycle(f + 1));
+        return gs::display_native();
+    };
+    const gs::Image masked = run(0xFF00);
+    CHECK(is_rgb(masked, 3, 0, 0, 255, 0));  // snapshot: all green
+    CHECK(is_rgb(masked, 3, 15, 0, 255, 0));
+    gs::reset();
+    priv(kPmode, pmode(1, 0, 0, 0, 0, 0));
+    priv(kDispfb1, dispfb(0, 1, gs::PSMCT32, 0, 0));
+    priv(kDisplay1, display(0, 10, 0, 0, 63, 15));
+    const gs::Image img = run(0xFF00 & ~0x400u);       // HSMSK clear
+    CHECK(is_rgb(img, 3, 0, 255, 0, 0));
+    CHECK(is_rgb(img, 3, 5, 255, 0, 0));
+    CHECK(is_rgb(img, 3, 6, 0, 255, 0));
+    CHECK(is_rgb(img, 3, 15, 0, 255, 0));
+}

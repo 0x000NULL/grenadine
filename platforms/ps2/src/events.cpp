@@ -5,6 +5,7 @@
 
 #include "ps2/clock.h"
 #include "ps2/dmac.h"
+#include "ps2/gs/display.h"
 #include "ps2/kernel.h"
 #include "ps2/mmio.h"
 #include "ps2/sif.h"
@@ -30,6 +31,7 @@ void observe_frames(Ctx* ctx) {
     const u64 k = clock::vblank_starts(ctx->cycles);
     if (k < g_frames_observed) g_frames_observed = k;  // the Ctx was reset (tests)
     if (k == g_frames_observed) return;
+    gs::latch_flush(clock::vblank_start_cycle(k));  // publish the field that just ended (gs/display.h rule 4)
     const u64 first = g_frames_observed + 1;
     g_frames_observed = k;
     if (g_frame_hook) g_frame_hook(ctx, first, k, g_frame_hook_user);

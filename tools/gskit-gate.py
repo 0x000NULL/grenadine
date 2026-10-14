@@ -127,8 +127,10 @@ def recomp_one(name, mode, recomp, build_root, timeout):
         st["run_rc"] = "-"
     else:
         hd = fresh_host_copy(name)
-        run = [binary, "--headless", "--frames", str(RUN_FRAMES), "--deterministic", "--host-dir", hd,
+        run = [binary, "--headless", "--frames", str(run_frames(name)), "--deterministic", "--host-dir", hd,
                "--dump-dir", dump]
+        if TABLE.get(name, ("", "", "play"))[2] != "play":  # window only: 120 PNGs of 860 kB per example is enough
+            run += ["--dump-frames", dump_list(name)]
         if mode == "interp":
             run.insert(2, "--no-translate")
         t0 = time.time()
@@ -139,7 +141,8 @@ def recomp_one(name, mode, recomp, build_root, timeout):
                 st["run_rc"] = "timeout"
         st["run_s"] = "%.1f" % (time.time() - t0)
         shutil.rmtree(hd, ignore_errors=True)
-    st["frames_drawn"] = sum(os.path.exists(frame_path(dump, n)) for n in range(1, RUN_FRAMES + 1))
+    first = TABLE.get(name, ("", "", "", 1))[3]
+    st["frames_drawn"] = sum(os.path.exists(frame_path(dump, n)) for n in range(first, run_frames(name) + 1))
     write_kv(os.path.join(res, "recomp.tsv"), st)
     print("%-14s build=%s run=%s frames=%d (%ss)" % (name, st["build_rc"], st["run_rc"],
                                                      st["frames_drawn"], st.get("run_s", "-")), flush=True)
@@ -168,6 +171,9 @@ def oracle_key(name):
 
 def cmd_oracle(names, timeout):
     for name in names:
+        if TABLE.get(name, ("", "", "play"))[2] != "play":
+            print("%-14s oracle skipped (reference %s)" % (name, TABLE[name][2]), flush=True)
+            continue
         out = os.path.join(RUNS, "oracle", name)
         key = oracle_key(name)
         if read_kv(os.path.join(out, "KEY")) == key and os.path.exists(frame_path(out, RUN_FRAMES + 1)):
@@ -195,8 +201,23 @@ def load_table():
             continue
         if len(f) < 3 or not f[2].strip():
             sys.exit("%s: every row needs name, region, decision ref: %r" % (p, line))
-        table[f[0]] = (f[1], f[2])
+        f += [""] * (5 - len(f))
+        table[f[0]] = (f[1], f[2], f[3] or "play", int(f[4] or 1))
     return table
+
+
+TABLE = load_table()
+
+
+def run_frames(name):
+    """Frames the recomp run goes to: the compared window (FRAMES from `first`) plus PAD."""
+    return TABLE.get(name, ("-", "", "play", 1))[3] - 1 + RUN_FRAMES
+
+
+def dump_list(name):
+    """--dump-frames for an example that is not compared with Play!: only its window."""
+    first = TABLE[name][3]
+    return ",".join(str(n) for n in range(first, first + FRAMES))
 
 
 def region(img, spec):
@@ -233,8 +254,136 @@ def offset_for(rdir, odir):
     return o - r, ""
 
 
+# ------------------------------------------------------------------ non-Play! references (DECISIONS #41)
+GOLDEN = os.path.join(ROOT, "tests", "golden", "gskit")
+REF_IMAGES = {}  # "analytic:<name>" -> [(w, h, rows)], filled before the SSIM pool forks
+
+
+def read_golden(name):
+    try:
+        with open(os.path.join(GOLDEN, name + ".sha256")) as f:
+            return {int(a): b for a, b in (l.split() for l in f if l.strip())}
+    except OSError:
+        return {}
+
+
+def write_golden(name, hashes):
+    os.makedirs(GOLDEN, exist_ok=True)
+    with open(os.path.join(GOLDEN, name + ".sha256"), "w") as f:
+        for n in sorted(hashes):
+            f.write("%d %s\n" % (n, hashes[n]))
+
+
+def _taps(n, m):
+    """The display resample's taps (platforms/ps2/src/gs/display.cpp taps()): (i0, i1, weight of i1)."""
+    t = []
+    for k in range(m):
+        num = (2 * k + 1) * n - m
+        i0, rem = (num // (2 * m), num % (2 * m)) if num > 0 else (0, 0)
+        if i0 >= n - 1:
+            i0, rem = n - 1, 0
+        t.append((i0, min(i0 + 1, n - 1), rem / (2.0 * m)))
+    return t
+
+
+def resample(w, h, rows, W=640, H=448):
+    """display_frame's bilinear resample of an RGB picture (rows of w*3 bytes), in floats."""
+    tx = _taps(w, W)
+    out = []
+    for j0, j1, fy in _taps(h, H):
+        a, b = rows[j0], rows[j1]
+        col = [p + (q - p) * fy for p, q in zip(a, b)] if fy else a
+        o = bytearray(W * 3)
+        for x, (i0, i1, fx) in enumerate(tx):
+            for c in range(3):
+                p = col[3 * i0 + c]
+                o[3 * x + c] = int(p + (col[3 * i1 + c] - p) * fx + 0.5)
+        out.append(o)
+    return W, H, out
+
+
+def _analytic_modetesthires():
+    """modetesthires (720p, CT16S, dithering on): one sprite of gsKit's texture t[j][i] = j * i
+    (320 x 240 CT32, bilinear, clamp) stretched over the 1280 x 720 picture, quantised to 5 bits
+    per channel with the DIMX matrix gsKit sets (4,2,5,3, 0,6,1,7, 5,3,4,2, 1,7,0,6 with [15]
+    left 0, 3-bit signed)."""
+    dim = [v if v < 4 else v - 8 for v in (4, 2, 5, 3, 0, 6, 1, 7, 5, 3, 4, 2, 1, 7, 0, 6)]
+    dim[15] = 0
+    W, H, TW, TH = 1280, 720, 320, 240
+
+    def axis(n, tn):
+        r = []
+        for k in range(n):
+            t = (k + 0.5) * tn / n - 0.5
+            i = int(t // 1)
+            r.append((min(max(i, 0), tn - 1), min(max(i + 1, 0), tn - 1), t - i))
+        return r
+    ax, ay = axis(W, TW), axis(H, TH)
+    texrows = [[(i * j) for i in range(TW)] for j in range(TH)]
+    rows = []
+    for y in range(H):
+        j0, j1, fy = ay[y]
+        r0, r1 = texrows[j0], texrows[j1]
+        o = bytearray(W * 3)
+        for x in range(W):
+            i0, i1, fx = ax[x]
+            d = dim[(y & 3) * 4 + (x & 3)]
+            for c, sh in enumerate((0, 8, 16)):
+                p = ((r0[i0] >> sh) & 255) * (1 - fx) + ((r0[i1] >> sh) & 255) * fx
+                q = ((r1[i0] >> sh) & 255) * (1 - fx) + ((r1[i1] >> sh) & 255) * fx
+                v = min(max(int(p + (q - p) * fy + 0.5) + d, 0), 255)
+                o[3 * x + c] = v & 0xF8
+        rows.append(o)
+    return [resample(W, H, rows)]
+
+
+def _card_native(label, seed):
+    """A 1920 x 1080 test card (tools/gskit-assets.py) as the 1080i example shows it: converted by
+    gsKit_texture_to_psm16 (5 bits, matrix -4,2,-3,3, 0,-2,1,-1, -3,3,-4,2, 1,-1,0,-2), interlaced
+    frame layout (even lines first, and the first half is what the display reads, DECISIONS #39)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gskit_assets", os.path.join(ROOT, "tools", "gskit-assets.py"))
+    A = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(A)
+    cv = A.test_card(1920, 1080, label, seed)
+    dim = (-4, 2, -3, 3, 0, -2, 1, -1, -3, 3, -4, 2, 1, -1, 0, -2)
+    rows = []
+    for y in range(0, 1080, 2):
+        d = dim[(y & 3) * 4:(y & 3) * 4 + 4]
+        row = cv.px[y * 1920 * 3:(y + 1) * 1920 * 3]
+        rows.append(bytearray(min(max(v + d[(k // 3) & 3], 0), 255) & 0xF8 for k, v in enumerate(row)))
+    return resample(1920, 540, rows)
+
+
+def _analytic_fhdbg():
+    return [_card_native("FHD BACKGROUND %d" % n, 2 + n) for n in (1, 2, 3)]
+
+
+def _analytic_hires():
+    return [_card_native("HIRES 1920X1080", 7)]
+
+
+ANALYTIC = {"modetesthires": _analytic_modetesthires, "fhdbg": _analytic_fhdbg, "hires": _analytic_hires}
+
+
+def prepare_references(kinds):
+    for k in sorted(kinds):
+        if k.startswith("analytic:") and k not in REF_IMAGES:
+            t0 = time.time()
+            REF_IMAGES[k] = ANALYTIC[k.split(":", 1)[1]]()
+            print("reference %s: %.1fs" % (k, time.time() - t0), flush=True)
+
+
 def pair_ssim(args):
     a, b, spec = args
+    if b[0] == "golden":  # recorded frame hash: identical or not
+        return (1.0 if sha256_file(a) == b[1] else 0.0), False
+    if b[0] == "ref":  # analytic picture(s): the best match of the candidates
+        ia = region(S.read_png(a), spec)
+        cands = [region(c, spec) for c in REF_IMAGES[b[1]]]
+        if ia[:2] != cands[0][:2]:
+            return "%dx%d vs %dx%d" % (ia[0], ia[1], cands[0][0], cands[0][1])
+        return max(S.ssim(ia, c, "luma") for c in cands), False
     ia, ib = region(S.read_png(a), spec), region(S.read_png(b), spec)
     if ia[:2] != ib[:2]:
         return "%dx%d vs %dx%d" % (ia[0], ia[1], ib[0], ib[1])  # e.g. a mode switch only one side made
@@ -263,13 +412,29 @@ def exited_at(name, mode, st):
 
 
 def cmd_compare(mode, names, jobs, stride):
-    table = load_table()
-    rows, uniq = {}, {}
+    table = TABLE
+    rows, uniq, gold_new = {}, {}, {}
+    prepare_references({r[2] for n in names for r in [table.get(n, ("", "", "play", 1))]})
     for name in names:
         rdir = os.path.join(RUNS, mode, name, "recomp")
         odir = os.path.join(RUNS, "oracle", name)
-        spec, ref = table.get(name, ("-", ""))
-        rows[name] = {"spec": spec, "ref": ref, "pairs": {}, "off": DEFAULT_OFF, "offnote": "", "n0": 1}
+        spec, ref, kind, first = table.get(name, ("-", "", "play", 1))
+        rows[name] = {"spec": spec, "ref": ref, "pairs": {}, "off": DEFAULT_OFF, "offnote": "", "n0": first, "kind": kind}
+        if kind != "play":  # DECISIONS #33(b): a reference that is not Play!'s, frames compared as they are
+            rows[name]["off"] = 0
+            gold = read_golden(name) if kind == "golden" else {}
+            for n in range(first, first + FRAMES, stride):
+                a = frame_path(rdir, n)
+                if not os.path.exists(a):
+                    continue
+                if kind == "golden" and not gold:
+                    gold_new.setdefault(name, {})[n] = sha256_file(a)
+                    continue
+                b = ("golden", gold.get(n, "-")) if kind == "golden" else ("ref", kind)
+                k = (sha256_file(a), b, spec)
+                rows[name]["pairs"][n] = k
+                uniq.setdefault(k, (a, b, spec))
+            continue
         if spec == "skip" or not os.path.exists(os.path.join(odir, "KEY")):
             continue
         off, rows[name]["offnote"] = offset_for(rdir, odir)
@@ -297,7 +462,7 @@ def cmd_compare(mode, names, jobs, stride):
     for name in names:
         r = rows[name]
         st = read_kv(os.path.join(RUNS, mode, name, "recomp.tsv"))
-        okey = os.path.exists(os.path.join(RUNS, "oracle", name, "KEY"))
+        okey = r["kind"] != "play" or os.path.exists(os.path.join(RUNS, "oracle", name, "KEY"))
         per = {n: vals[k][0] for n, k in r["pairs"].items() if not isinstance(vals[k], str)}
         blank = all(vals[k][1] for k in r["pairs"].values() if not isinstance(vals[k], str))
         below = sum(v < THRESHOLD for v in per.values())
@@ -308,7 +473,7 @@ def cmd_compare(mode, names, jobs, stride):
         drawn = st.get("frames_drawn", "0")
         want = len(range(1, FRAMES + 1, stride))
         note = [r["offnote"]] if r["offnote"] else []
-        exit_frame = exited_at(name, mode, st)
+        exit_frame = exited_at(name, mode, st) if r["kind"] == "play" else None
         if exit_frame:
             # The program returned from main at VBLANK E (vsync: 112 on both sides): frames after E
             # do not exist, so the gate compares up to E. Play! must have reached the same end of the
@@ -317,8 +482,14 @@ def cmd_compare(mode, names, jobs, stride):
             note.append("program exited at frame %d (exit 0), compared %d..%d" % (exit_frame, r["n0"], exit_frame))
         if r["spec"] not in ("-", ""):
             note.append("region %s (%s)" % (r["spec"], r["ref"]))
+        if r["kind"] != "play":
+            note.append("reference %s, not Play!" % r["kind"])
         if r["spec"] == "skip":
             result = "SKIP"
+        elif name in gold_new:
+            write_golden(name, gold_new[name])
+            result = "FAIL"
+            note.append("no golden yet: wrote it from this run; review the frames and commit it")
         elif not st:
             result, note = "NOT_RUN", note + ["no recomp run"]
         elif st.get("build_rc") != "0":
