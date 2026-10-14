@@ -73,6 +73,13 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
     COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
             -DOUT=${CMAKE_BINARY_DIR}/e2e/frame_dump -P ${CMAKE_SOURCE_DIR}/tests/e2e/frame_dump.cmake)
   set_tests_properties(e2e_frame_dump PROPERTIES LABELS e2e TIMEOUT 900)
+  # gsKit frames (STATUS.md M3.6b): basic, cube, clut to --frames 120, two runs byte-identical and
+  # equal to tests/golden/gskit/frames.sha256 (tests/e2e/gskit_frames.cmake; Play! gate:
+  # tools/gskit-gate.sh).
+  add_test(NAME e2e_gskit_frames
+    COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
+            -DOUT=${CMAKE_BINARY_DIR}/e2e/gskit_frames -P ${CMAKE_SOURCE_DIR}/tests/e2e/gskit_frames.cmake)
+  set_tests_properties(e2e_gskit_frames PROPERTIES LABELS e2e TIMEOUT 600)
   # Samples floor (STATUS.md M2.5/M2.6): `recomp verify --samples` in interp mode over every
   # tests/elf/bin/samples/<name>.elf with a .run spec: 3 --deterministic runs with identical
   # hash.json, stdout == .expected where one is frozen; fails below tests/elf/bin/samples/FLOOR.

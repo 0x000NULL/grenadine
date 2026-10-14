@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""M3 SSIM gate over the gsKit examples (STATUS.md M3.6, docs/gskit-status.md). Python 3 stdlib.
+
+Driven by tools/gskit-gate.sh, which runs each step in the right container:
+
+  gskit-gate.py recomp  <mode> [--jobs N] [--timeout S] NAME...   (build container)
+      build each example with recomp (mode interp: --rounds 1 --no-translate; translated: the
+      normal profile loop) and run it headless --frames 120 --deterministic with a fresh copy of
+      tests/elf/bin/gskit/host/<name>, dumping frames 1..120 to runs/gskit-gate/<mode>/<name>/recomp
+  gskit-gate.py oracle  NAME...                                   (oracle container)
+      Play! frames 1..121 in one boot (tools/oracle/run.sh --all-frames) into
+      runs/gskit-gate/oracle/<name>/, skipped when its KEY (ELF sha256, host dir hash, Play! patch
+      set, frame count) matches
+  gskit-gate.py compare <mode> [--jobs N] [--stride K] NAME...    (either container)
+      luma SSIM of recomp frame N vs Play! frame N+1 (docs/oracle.md "Frame alignment"), N = 1..120,
+      per-example region/skip from tools/gskit-gate.tsv; writes runs/gskit-gate/<mode>/summary.tsv
+      and summary.md. --stride > 1 is for quick looks only and marks the result as not a gate result.
+"""
+import hashlib
+import multiprocessing
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools", "oracle"))
+import ssim as S  # noqa: E402
+
+GSKIT = os.path.join(ROOT, "tests", "elf", "bin", "gskit")
+RUNS = os.path.join(ROOT, "runs", "gskit-gate")
+FRAMES = 120
+THRESHOLD = 0.97
+ALL = ["alpha", "atlas", "basic", "bigtex", "clut", "clutcsm", "coverflow", "cube", "fb", "fhdbg",
+       "font", "fontm", "hires", "modetest", "modetesthires", "pixelperfect", "png-texture",
+       "texstream", "textures", "vsync"]
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def host_dir(name):
+    d = os.path.join(GSKIT, "host", name)
+    return d if os.path.isdir(d) else None
+
+
+def tree_hash(d):
+    h = hashlib.sha256()
+    if d:
+        for base, dirs, files in sorted(os.walk(d)):
+            dirs.sort()
+            for f in sorted(files):
+                p = os.path.join(base, f)
+                h.update(("%s %s\n" % (os.path.relpath(p, d), sha256_file(p))).encode())
+    return h.hexdigest()
+
+
+def fresh_host_copy(name):
+    tmp = tempfile.mkdtemp(prefix="gskit-host-")
+    src = host_dir(name)
+    if src:
+        shutil.copytree(src, tmp, dirs_exist_ok=True)
+    return tmp
+
+
+def frame_path(d, n):
+    return os.path.join(d, "frame_%04d.png" % n)
+
+
+def write_kv(path, kv):
+    with open(path, "w") as f:
+        for k, v in kv.items():
+            f.write("%s\t%s\n" % (k, v))
+
+
+def read_kv(path):
+    try:
+        with open(path) as f:
+            return dict(l.rstrip("\n").split("\t", 1) for l in f if "\t" in l)
+    except OSError:
+        return {}
+
+
+# ------------------------------------------------------------------ recomp side
+def recomp_one(name, mode, recomp, build_root, timeout):
+    res = os.path.join(RUNS, mode, name)
+    dump = os.path.join(res, "recomp")
+    shutil.rmtree(res, ignore_errors=True)
+    os.makedirs(dump)
+    elf = os.path.join(GSKIT, name + ".elf")
+    cmd = [recomp, "build", elf, "--platform", "ps2", "--target", "x86_64-linux", "--out", build_root,
+           "--no-package"]
+    # Interp: one round whose profile run only has to start (nothing is translated from its trace),
+    # so one frame keeps slow examples (vsync) far from the profile run's 120 s cap. The gate's own
+    # 120-frame run below is never shortened.
+    cmd += ["--rounds", "1", "--no-translate", "--profile-frames", "1"] if mode == "interp" else \
+        ["--profile-frames", str(FRAMES)]
+    build_hd = fresh_host_copy(name)  # every profile run reads the assets (build --host-dir, M3.5c)
+    cmd += ["--host-dir", build_hd]
+    st = {"name": name, "mode": mode}
+    t0 = time.time()
+    with open(os.path.join(res, "build.log"), "w") as log:
+        try:
+            st["build_rc"] = subprocess.call(cmd, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            st["build_rc"] = "timeout"
+    shutil.rmtree(build_hd, ignore_errors=True)
+    st["build_s"] = "%.1f" % (time.time() - t0)
+    binary = os.path.join(build_root, name, "x86_64-linux", name)
+    if st["build_rc"] != 0 or not os.path.exists(binary):
+        st["run_rc"] = "-"
+    else:
+        hd = fresh_host_copy(name)
+        run = [binary, "--headless", "--frames", str(FRAMES), "--deterministic", "--host-dir", hd,
+               "--dump-dir", dump]
+        if mode == "interp":
+            run.insert(2, "--no-translate")
+        t0 = time.time()
+        with open(os.path.join(res, "stdout.txt"), "w") as o, open(os.path.join(res, "stderr.txt"), "w") as e:
+            try:
+                st["run_rc"] = subprocess.call(run, cwd=hd, stdout=o, stderr=e, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                st["run_rc"] = "timeout"
+        st["run_s"] = "%.1f" % (time.time() - t0)
+        shutil.rmtree(hd, ignore_errors=True)
+    st["frames_drawn"] = sum(os.path.exists(frame_path(dump, n)) for n in range(1, FRAMES + 1))
+    write_kv(os.path.join(res, "recomp.tsv"), st)
+    print("%-14s build=%s run=%s frames=%d (%ss)" % (name, st["build_rc"], st["run_rc"],
+                                                     st["frames_drawn"], st.get("run_s", "-")), flush=True)
+
+
+def cmd_recomp(mode, names, jobs, timeout):
+    recomp = os.environ.get("RECOMP", "/work/build/linux-release/recomp")
+    build_root = os.environ.get("GATE_BUILD", "/work/build/gskit-gate/" + mode)
+    if not os.path.exists(recomp):
+        sys.exit("gskit-gate: no recomp at %s (set RECOMP)" % recomp)
+    with ThreadPoolExecutor(jobs) as ex:
+        list(ex.map(lambda n: recomp_one(n, mode, recomp, build_root, timeout), names))
+
+
+# ------------------------------------------------------------------ oracle side
+def oracle_key(name):
+    pset = hashlib.sha256()
+    for p in ["docker/oracle.Dockerfile"] + sorted(
+            "docker/oracle/" + f for f in os.listdir(os.path.join(ROOT, "docker", "oracle"))):
+        pset.update(open(os.path.join(ROOT, p), "rb").read())
+    return {"elf_sha256": sha256_file(os.path.join(GSKIT, name + ".elf")),
+            "host_dir_sha256": tree_hash(host_dir(name)),
+            "play_patchset_sha256": pset.hexdigest(),
+            "frames": str(FRAMES + 1)}
+
+
+def cmd_oracle(names, timeout):
+    for name in names:
+        out = os.path.join(RUNS, "oracle", name)
+        key = oracle_key(name)
+        if read_kv(os.path.join(out, "KEY")) == key and os.path.exists(frame_path(out, FRAMES + 1)):
+            print("%-14s oracle cached" % name, flush=True)
+            continue
+        shutil.rmtree(out, ignore_errors=True)
+        hd = fresh_host_copy(name)
+        t0 = time.time()
+        rc = subprocess.call(["sh", os.path.join(ROOT, "tools", "oracle", "run.sh"),
+                              os.path.join(GSKIT, name + ".elf"), "--frames", str(FRAMES + 1),
+                              "--all-frames", "--host-dir", hd, "--timeout", str(timeout), "--out", out])
+        shutil.rmtree(hd, ignore_errors=True)
+        if rc == 0:
+            write_kv(os.path.join(out, "KEY"), key)  # only a complete run becomes a cache entry
+        print("%-14s oracle run.sh exit %d (%.1fs)" % (name, rc, time.time() - t0), flush=True)
+
+
+# ------------------------------------------------------------------ comparison
+def load_table():
+    table = {}
+    p = os.path.join(ROOT, "tools", "gskit-gate.tsv")
+    for line in open(p):
+        f = line.rstrip("\n").split("\t")
+        if not line.strip() or line.startswith("#") or f[0] == "name":
+            continue
+        if len(f) < 3 or not f[2].strip():
+            sys.exit("%s: every row needs name, region, decision ref: %r" % (p, line))
+        table[f[0]] = (f[1], f[2])
+    return table
+
+
+def region(img, spec):
+    if spec in ("", "-"):
+        return img
+    x, y, w, h = (int(v) for v in spec.split(","))
+    _, _, rows = img
+    return w, h, [r[x * 3:(x + w) * 3] for r in rows[y:y + h]]
+
+
+def pair_ssim(args):
+    a, b, spec = args
+    ia, ib = region(S.read_png(a), spec), region(S.read_png(b), spec)
+    if ia[:2] != ib[:2]:
+        return "%dx%d vs %dx%d" % (ia[0], ia[1], ib[0], ib[1])  # e.g. a mode switch only one side made
+    px = bytes(ib[2][0][:3])
+    blank = all(r == px * ib[0] for r in ib[2])  # Play! frame is one flat colour
+    if ia == ib:
+        return 1.0, blank  # identical pixels: SSIM is exactly 1.0 by definition (docs/oracle.md)
+    return S.ssim(ia, ib, "luma"), blank
+
+
+def cmd_compare(mode, names, jobs, stride):
+    table = load_table()
+    rows, uniq = {}, {}
+    for name in names:
+        rdir = os.path.join(RUNS, mode, name, "recomp")
+        odir = os.path.join(RUNS, "oracle", name)
+        spec, ref = table.get(name, ("-", ""))
+        rows[name] = {"spec": spec, "ref": ref, "pairs": {}}
+        if spec == "skip" or not os.path.exists(os.path.join(odir, "KEY")):
+            continue
+        for n in range(1, FRAMES + 1, stride):
+            a, b = frame_path(rdir, n), frame_path(odir, n + 1)
+            if os.path.exists(a) and os.path.exists(b):
+                # Many frames repeat (static scenes): each distinct (recomp, Play!) pair is computed
+                # once. Both PNG writers are deterministic, so equal file hashes mean equal pixels.
+                k = (sha256_file(a), sha256_file(b), spec)
+                rows[name]["pairs"][n] = k
+                uniq.setdefault(k, (a, b, spec))
+    t0 = time.time()
+    with multiprocessing.Pool(min(jobs, 3)) as pool:
+        vals = dict(zip(uniq.keys(), pool.map(pair_ssim, uniq.values())))
+    print("compare: %d frame pairs, %d distinct, %.1fs with %d processes" %
+          (sum(len(r["pairs"]) for r in rows.values()), len(uniq), time.time() - t0, min(jobs, 3)), flush=True)
+
+    out_dir = os.path.join(RUNS, mode)
+    os.makedirs(out_dir, exist_ok=True)
+    gate = stride == 1
+    hdr = ["name", "result", "frames_drawn", "compared", "below", "min", "mean", "worst_frame", "build", "run", "note"]
+    lines = []
+    for name in names:
+        r = rows[name]
+        st = read_kv(os.path.join(RUNS, mode, name, "recomp.tsv"))
+        okey = os.path.exists(os.path.join(RUNS, "oracle", name, "KEY"))
+        per = {n: vals[k][0] for n, k in r["pairs"].items() if not isinstance(vals[k], str)}
+        blank = all(vals[k][1] for k in r["pairs"].values() if not isinstance(vals[k], str))
+        below = sum(v < THRESHOLD for v in per.values())
+        sizes = sorted({vals[k] for k in r["pairs"].values() if isinstance(vals[k], str)})
+        with open(os.path.join(RUNS, mode, name, "ssim.tsv") if st else os.devnull, "w") as f:
+            for n in sorted(per):
+                f.write("%d\t%.6f\n" % (n, per[n]))
+        drawn = st.get("frames_drawn", "0")
+        want = len(range(1, FRAMES + 1, stride))
+        note = []
+        if r["spec"] not in ("-", ""):
+            note.append("region %s (%s)" % (r["spec"], r["ref"]))
+        if r["spec"] == "skip":
+            result = "SKIP"
+        elif not st:
+            result, note = "NOT_RUN", note + ["no recomp run"]
+        elif st.get("build_rc") != "0":
+            result = "BUILD_FAIL"
+        elif not okey:
+            result, note = "NO_ORACLE", note + ["Play! run failed or missing"]
+        elif len(per) < want:
+            result = "FAIL"
+            if sizes:
+                note.append("%d frames differ in size (%s)" % (len(r["pairs"]) - len(per), ", ".join(sizes)))
+            if len(r["pairs"]) < want:
+                note.append("recomp drew %s/%d frames (run %s)" % (drawn, FRAMES, st.get("run_rc")))
+        else:
+            result = "PASS" if min(per.values()) >= THRESHOLD else "FAIL"
+        if per and blank:
+            note.append("every compared Play! frame is one flat colour")
+        if per:
+            worst = min(per, key=lambda n: (per[n], n))
+            mn, mean, wf = "%.6f" % per[worst], "%.6f" % (sum(per.values()) / len(per)), str(worst)
+        else:
+            mn = mean = wf = "-"
+        lines.append([name, result, drawn, str(len(per)), str(below), mn, mean, wf, st.get("build_rc", "-"),
+                      st.get("run_rc", "-"), "; ".join(note)])
+    with open(os.path.join(out_dir, "summary.tsv"), "w") as f:
+        f.write("\t".join(hdr) + "\n")
+        for l in lines:
+            f.write("\t".join(str(v) for v in l) + "\n")
+    npass = sum(l[1] == "PASS" for l in lines)
+    md = ["# gsKit SSIM gate, mode %s%s" % (mode, "" if gate else " (stride %d: NOT a gate result)" % stride),
+          "", "luma SSIM, recomp frame N vs Play! frame N+1, N = 1..%d; pass = min >= %.2f." % (FRAMES, THRESHOLD),
+          "", "| " + " | ".join(hdr) + " |", "|" + "---|" * len(hdr)]
+    md += ["| " + " | ".join(str(v) for v in l) + " |" for l in lines]
+    md += ["", "gskit-gate: %s %d/%d pass" % (mode, npass, len(lines))]
+    open(os.path.join(out_dir, "summary.md"), "w").write("\n".join(md) + "\n")
+    print("\n".join(md))
+    return npass == len(lines)
+
+
+def main(argv):
+    args, opts = [], {"--jobs": 2, "--timeout": 600, "--stride": 1}
+    i = 0
+    while i < len(argv):
+        if argv[i] in opts:
+            opts[argv[i]] = int(argv[i + 1])
+            i += 2
+        else:
+            args.append(argv[i])
+            i += 1
+    if not args or args[0] not in ("recomp", "oracle", "compare"):
+        sys.exit(__doc__)
+    step, rest = args[0], args[1:]
+    if step in ("recomp", "compare"):
+        if not rest or rest[0] not in ("interp", "translated"):
+            sys.exit("gskit-gate: %s needs a mode: interp | translated" % step)
+        mode, rest = rest[0], rest[1:]
+    names = rest or ALL
+    bad = [n for n in names if n not in ALL]
+    if bad:
+        sys.exit("gskit-gate: unknown example(s): %s (known: %s)" % (" ".join(bad), " ".join(ALL)))
+    if step == "recomp":
+        cmd_recomp(mode, names, opts["--jobs"], opts["--timeout"])
+    elif step == "oracle":
+        cmd_oracle(names, opts["--timeout"])
+    else:
+        sys.exit(0 if cmd_compare(mode, names, opts["--jobs"], opts["--stride"]) else 1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

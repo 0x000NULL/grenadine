@@ -1,0 +1,4 @@
+# Per-example gate decisions for tools/gskit-gate.py (M3.6). One row per recorded decision, tab-separated.
+# region: x,y,w,h (pixels of the 640x448 frame, compared on both sides) or skip (excluded from the gate).
+# decision: the DECISIONS.md entry that records it (required).
+name	region	decision
