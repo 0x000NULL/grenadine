@@ -1,15 +1,17 @@
-# gsKit SSIM gate results (M3.6d)
+# gsKit SSIM gate results (M3.6d, final)
 
-The full per-row summaries of one gate run per mode on the M3.6d tree (2026-10-14; recomp
-/work/build/t53/linux-release, `RECOMP_JOBS=2`, `--jobs 1`, Play! image
-`sha256:c72fa59e57f92fe44f93319eef96b854c6ca4343116c2c5134d9ab641f3186f3`). Copied verbatim from
-`runs/gskit-gate/<mode>/summary.md` (written by `tools/gskit-gate.py summary <mode>` / `compare`).
-The commit shown is the parent of the commit that adds this file; "dirty" lists the uncommitted
-M3.6d changes the run was made with. How to read the rows: docs/gskit-status.md.
+The full per-row summaries of one gate run per mode on the clean checkout of commit 666696a
+(2026-10-14; recomp /work/build/t53/linux-release, `RECOMP_JOBS=2`, `--jobs 1`, Play! image
+`sha256:c72fa59e57f92fe44f93319eef96b854c6ca4343116c2c5134d9ab641f3186f3`). Copied verbatim from `runs/gskit-gate/<mode>/summary.md` (written by
+`tools/gskit-gate.py summary <mode>`). The commit shown is the parent of the commit that adds this
+file; "dirty: no" means `git status --porcelain --ignore-submodules=dirty` was empty. Translated
+coverage per row is in `runs/gskit-gate/translated/<name>/build.log`: 99.53% (coverflow) to 100%.
+How to read the rows: docs/gskit-status.md. pixelperfect-rgba is a reported diagnostic, not
+counted (gate=no, DECISIONS #47, QUESTIONS Q9).
 
 ## gsKit SSIM gate, mode interp
 
-- recomp build: commit `99aa72e45bf3e9620c1c1b0a081740b66530d5ee`, dirty: yes (10 paths), recomp sha256 `63d175dbfaf2f463e7d0e43ab4fc5adcaf2db4e79164eaad4583179a0073f021`
+- recomp build: commit `666696a16903cb01511f942be624d81a893c57e2`, dirty: no, recomp sha256 `63d175dbfaf2f463e7d0e43ab4fc5adcaf2db4e79164eaad4583179a0073f021`
 
 luma SSIM (gated), recomp frame N vs Play! frame N+offset over 120 frames from the first frame both have (offset = onset difference in [-3, +5], else +1, locked in tests/golden/gskit/offsets.tsv); pass = min >= 0.97. min_rgb = the mean of R, G and B SSIM, reported, not gated (every passing row with an RGB value is >= 0.97 there too).
 
@@ -43,7 +45,7 @@ diagnostic rows (gate=no, not counted): pixelperfect-rgba FAIL
 
 ## gsKit SSIM gate, mode translated
 
-- recomp build: commit `99aa72e45bf3e9620c1c1b0a081740b66530d5ee`, dirty: yes (12 paths), recomp sha256 `63d175dbfaf2f463e7d0e43ab4fc5adcaf2db4e79164eaad4583179a0073f021`
+- recomp build: commit `666696a16903cb01511f942be624d81a893c57e2`, dirty: no, recomp sha256 `63d175dbfaf2f463e7d0e43ab4fc5adcaf2db4e79164eaad4583179a0073f021`
 
 luma SSIM (gated), recomp frame N vs Play! frame N+offset over 120 frames from the first frame both have (offset = onset difference in [-3, +5], else +1, locked in tests/golden/gskit/offsets.tsv); pass = min >= 0.97. min_rgb = the mean of R, G and B SSIM, reported, not gated (every passing row with an RGB value is >= 0.97 there too).
 
