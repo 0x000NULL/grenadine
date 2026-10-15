@@ -1,7 +1,7 @@
 # recomp (Grenadine)
 
-> M0, M1 and M2 passed; M3.1-M3.4 are done. Resumed 2026-10-13 to finish M3 (M3.5 rasterizer,
-> M3.6 SSIM gate) after a pause from 2026-10-03.
+> M0, M1, M2 and M3 passed (M3: all 20 gsKit examples SSIM >= 0.97 vs Play!, interp and translated,
+> docs/gskit-results.md). Stopped 2026-10-14 after the M3 gate; M4 (IOP HLE) has not started.
 
 ROM → native binary pipeline, PS2 first. `recomp build <rom|elf> --platform ps2 --target
 x86_64-windows` produces a standalone binary of an open-source PS2 homebrew title: statically
