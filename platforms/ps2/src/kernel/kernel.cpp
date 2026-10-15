@@ -747,7 +747,8 @@ void sys_signal_sema(Ctx* ctx) {
     // Guests that read uninitialised stack locals see Play!'s values (gsKit fontm's
     // GSTEXTURE.ClutStorageMode, DECISIONS #38).
     const u32 sp = ctx->gpr[29].w[0];
-    for (u32 a = sp - kStackReserve; a < sp; ++a) mem_write8(ctx, a, 0);
+    if (sp >= kStackReserve)  // no wrap below address 0
+        for (u32 a = sp - kStackReserve; a < sp; ++a) mem_write8(ctx, a, 0);
     Sema* s = sema_at(arg(ctx, 0));
     if (!s) return ret(ctx, -1);
     ret_u(ctx, arg(ctx, 0));

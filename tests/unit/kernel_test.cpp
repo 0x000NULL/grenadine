@@ -138,6 +138,24 @@ TEST_CASE("kernel: memory size, cache, OSD config params, kernel-patch calls") {
     CHECK(v0(g.ctx) == 0);
 }
 
+TEST_CASE("kernel: SignalSema zeroes the 0x2A0 bytes below $sp and nothing else (DECISIONS #38)") {
+    Guest g;
+    setup_main(g.ctx);
+    const u32 s = create_sema(g.ctx, 0, 1);
+    const u32 sp = 0x00180000u;
+    for (u32 a = sp - 0x2A4u; a < sp + 4u; a += 4) mem_write32(g.ctx, a, 0xA5A5A5A5u);
+    g.ctx->gpr[29].w[0] = sp;
+    REQUIRE(sys(g.ctx, 66, s));
+    CHECK(mem_read32(g.ctx, sp - 0x2A4u) == 0xA5A5A5A5u);  // just below the reserve: kept
+    CHECK(mem_read32(g.ctx, sp - 0x2A0u) == 0u);
+    CHECK(mem_read32(g.ctx, sp - 4u) == 0u);
+    CHECK(mem_read32(g.ctx, sp) == 0xA5A5A5A5u);  // at $sp and above: kept
+    g.ctx->gpr[29].w[0] = 0x100u;  // $sp below the reserve: must not wrap to 0xFFFFFxxx
+    mem_write32(g.ctx, 0x0u, 0xA5A5A5A5u);
+    REQUIRE(sys(g.ctx, 66, s));
+    CHECK(mem_read32(g.ctx, 0x0u) == 0xA5A5A5A5u);  // the guard skips the whole clear
+}
+
 TEST_CASE("kernel: semaphores create/poll/signal/wait/refer/delete") {
     Guest g;
     setup_main(g.ctx);
