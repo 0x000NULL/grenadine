@@ -365,6 +365,33 @@ def font():
     return bmp24(cv), struct.pack("<256H", *widths)
 
 
+def pixelperfect_card(size, border):
+    """pixelperfect-rgba/<size>x<size>.png: RGBA stand-ins for the example's two cards (DECISIONS #47).
+    Inside a `border`-px red frame (132x132: the example maps texels 2..130, so the frame must not
+    show), a 128x128 card: 1-px vertical lines, a 1-px checker and 1-px horizontal lines in three
+    panels, the size as text and a 1-px green line. Every pixel has PNG alpha 0: gsKit's PNG loader
+    stores 128 - A * 128 / 255 as the texel alpha (gsToolkit.c gsKit_texture_png), so PNG alpha 0 is
+    GS alpha 0x80, the opaque value the example's ALPHA(0,1,0,1,0) blend needs to show the card."""
+    o = b"\x00"  # PNG alpha 0 (see above)
+    white, black, red, green = WHITE + o, BLACK + o, b"\xff\x00\x00" + o, b"\x00\xc0\x00" + o
+    cv = Canvas(size, size, 4, red)
+    b = border
+    cv.rect(b, b, b + 128, b + 128, white)
+    for x in range(0, 42, 2):
+        cv.rect(b + 1 + x, b + 1, b + 2 + x, b + 63, black)
+    for y in range(62):
+        for x in range(y & 1, 42, 2):
+            cv.rect(b + 43 + x, b + 1 + y, b + 44 + x, b + 2 + y, black)
+    for y in range(0, 62, 2):
+        cv.rect(b + 86, b + 1 + y, b + 127, b + 2 + y, black)
+    cv.frame(b, b, b + 128, b + 64, 1, black)
+    label = "%dX%d" % (size, size)
+    cv.text(b + (128 - text_w(label, 2)) // 2, b + 70, label, 2, black)
+    cv.rect(b + 4, b + 100, b + 124, b + 101, green)
+    cv.frame(b, b, b + 128, b + 128, 1, black)
+    return png_rgba(cv)
+
+
 def raw256():
     """bitmap.raw: 256x256 CT24, top-down packed RGB with no header (gsKit_texture_raw). gsKit
     reads gsKit_texture_size_ee(CT24) = w*h*4 bytes and warns on a short file; the GS consumes
@@ -393,6 +420,8 @@ def main():
     out["font/dejavu.bmp"], out["font/dejavu.dat"] = font()
     for n in range(1, 4):
         out["fhdbg/images/fhdbg_0%d.jpg" % n] = jpeg(test_card(1920, 1080, "FHD BACKGROUND %d" % n, 2 + n))
+    out["pixelperfect-rgba/128x128.png"] = pixelperfect_card(128, 0)
+    out["pixelperfect-rgba/132x132.png"] = pixelperfect_card(132, 2)
     out["hires/fhdbg.jpg"] = jpeg(test_card(1920, 1080, "HIRES 1920X1080", 7))
     # self-check: sizes the example code/loaders depend on
     assert len(out["textures/bitmap.raw"]) == 256 * 256 * 4

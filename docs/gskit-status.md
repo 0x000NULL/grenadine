@@ -1,11 +1,14 @@
-# gsKit SSIM gate: runner and status (M3.6b)
+# gsKit SSIM gate: runner and status (M3.6)
 
 The M3 gate (STATUS.md "Milestone: M3", PLAN.md stage 7c): every one of the 20 gsKit examples
 (docs/gskit-baseline.md) renders with luma SSIM >= 0.97 against Play! on every frame of 120,
 recomp frame N against Play! frame N+offset, offset = the onset difference (docs/oracle.md
 "Frame alignment", "Onset alignment"; "SSIM"). Gate scope:
 DECISIONS #33 (fontm and pixelperfect are compared as rendered; a hires example whose Play!
-reference is unusable gets a recorded per-example decision).
+reference is unusable gets a recorded per-example decision). The four hires examples are checked
+against own references or locks, not Play! ("What each hires example verifies" below).
+
+**Current results: docs/gskit-results.md** (both modes, every row, one run on the M3.6d tree).
 
 ## Running the gate
 
@@ -14,127 +17,135 @@ images and a release build of recomp in the `recomp-build` volume:
 
     tools/gskit-gate.sh [--translated] [--jobs N] [--timeout S] [--stride K] [NAME...]
 
-- `NAME...` defaults to all 20 examples.
+- `NAME...` defaults to every row: the 20 examples, then the extra rows of the tsv
+  (pixelperfect-rgba, hires-teapot; DECISIONS #47). With no NAME the script ends with the
+  all-row `summary` step.
 - `RECOMP=/work/build/<dir>/linux-release/recomp` (a path inside the container, default
   `/work/build/linux-release/recomp`) picks the recomp binary; `GATE_BUILD` the `--out` dir of
-  the example builds (default `/work/build/gskit-gate/<mode>`, on the build volume).
-- `--jobs N` (default 2): examples built and run at once, and SSIM processes (capped at 3).
-- `--timeout S` (default 600): per example, for the recomp build, the recomp run and the Play! boot.
+  the example builds (default `/work/build/gskit-gate/<mode>`, on the build volume);
+  `GATE_RUNS` the output dir (default `runs/gskit-gate`).
+- `--jobs N` (default 2): ELFs built and run at once (rows of one ELF run one after another), and
+  SSIM processes (capped at 3). On this host with other projects' containers: `--jobs 1`.
+- `--timeout S` (default 600): per row, for the recomp build, the recomp run and the Play! boot.
 - `--stride K`: compare every K-th frame only. For a quick look; the summary then says it is
   not a gate result. The gate uses all 120.
 - `--translated`: build with the normal profile loop (`--profile-frames 120`) and run without
-  `--no-translate` (M3.6c). vsync's profile rounds take ~36 s, inside the 120 s cap.
+  `--no-translate` (M3.6c).
 - `RECOMP_JOBS=N` (env): `recomp build --jobs N` for the example builds (default 3). A cold
   translated build compiles 500-2300 emitted TUs: 8-50 min per example at `RECOMP_JOBS=2`, so give
-  `--timeout` room (or re-run: ninja keeps finished objects); warm rebuilds take 20-40 s.
+  `--timeout` room (or re-run: ninja keeps finished objects); warm rebuilds take 3-40 s.
 
-`tools/gskit-gate.sh` runs three steps of `tools/gskit-gate.py`, each in its container:
+The steps of `tools/gskit-gate.py`, each in its container (each fits a 10-minute command when
+split by name lists, which is how the M3.6d run was made):
 
-1. **recomp** (build container). Every build gets `--host-dir <fresh copy>` (M3.5c: passed to
-   every profile run). Interp mode builds with `--rounds 1 --no-translate --profile-frames 1`: no
-   translation follows from that profile run, and one frame keeps vsync far from the profile run's
-   120 s cap (vsync's interp build takes 8.6 s). Then it runs the binary
-   `--headless --no-translate --frames 125 --deterministic --host-dir <fresh copy of
-   tests/elf/bin/gskit/host/<name>> --dump-dir runs/gskit-gate/<mode>/<name>/recomp`, cwd = the
-   copy (the pattern of runs/m35b-verify/gskit.sh). Logs: `build.log`, `stdout.txt`,
-   `stderr.txt`, `recomp.tsv` (exit codes, seconds, frames dumped) next to the frames.
-2. **oracle** (oracle container). `tools/oracle/run.sh <elf> --frames 126 --all-frames
-   --host-dir <fresh copy>` into `runs/gskit-gate/oracle/<name>/`. That directory is a cache: its
-   `KEY` file holds the ELF sha256, a hash over the host dir's files (relative path + sha256), a
-   sha256 over the Play! patch set (`docker/oracle.Dockerfile` + `docker/oracle/*`) and the frame
+1. **recomp** (build container): `gskit-gate.py recomp <mode> [NAME...]`. Every build gets
+   `--host-dir <fresh copy>` (M3.5c: passed to every profile run). Interp mode builds with
+   `--rounds 1 --no-translate --profile-frames 1`. Then it runs the binary `--headless
+   [--no-translate] --frames 125 --deterministic --host-dir <fresh copy of the row's host dir>
+   --dump-dir runs/gskit-gate/<mode>/<name>/recomp`, cwd = the copy. Logs: `build.log`,
+   `stdout.txt`, `stderr.txt`, `recomp.tsv` (exit codes, seconds, frames dumped, **the recomp
+   binary's sha256, the checkout's commit and dirty state**, DECISIONS #51).
+2. **oracle** (oracle container): `ORACLE_IMAGE=<id> gskit-gate.py oracle [NAME...]` runs
+   `tools/oracle/run.sh <elf> --frames 126 --all-frames --host-dir <fresh copy>` into
+   `runs/gskit-gate/oracle/<name>/`. That directory is a cache: its `KEY` holds the ELF sha256, a
+   hash over the host dir's files, a sha256 over the Play! patch set (`docker/oracle.Dockerfile` +
+   `docker/oracle/*`), the sha256 of run.sh and ssim.py, the recomp-oracle image id (`$ORACLE_IMAGE`,
+   required; gskit-gate.sh passes `docker image inspect -f '{{.Id}}' recomp-oracle`) and the frame
    count. A matching KEY skips the boot; KEY is only written after run.sh exits 0.
-3. **compare** (build container). Offset = Play!'s first non-flat frame minus recomp's, if in
-   [-3, +5], else +1 (DECISIONS #36; column `offset`). If neither side has a non-flat frame, the first
-   frame whose flat colour differs from frame 1 counts as the onset (DECISIONS #43). For 120 frames N from the first recomp frame
-   whose partner exists: `ssim.py`'s luma SSIM of recomp `frame_N.png` vs Play!
-   `frame_{N+offset}.png`, after the example's region from
-   `tools/gskit-gate.tsv`. Each distinct (recomp file, Play! file) pair is computed once (static
-   scenes repeat frames; both PNG writers are deterministic) and identical pixels give exactly
-   1.0 without the window loop. Output: `runs/gskit-gate/<mode>/<name>/ssim.tsv` (per frame) and
-   `runs/gskit-gate/<mode>/summary.tsv` + `summary.md`.
+3. **compare** (build container): `gskit-gate.py compare <mode> [--update-golden] [NAME...]`.
+   Offset = Play!'s first non-flat frame minus recomp's, if in [-3, +5], else +1 (DECISIONS #36);
+   if neither side has a non-flat frame, the first change of flat colour (#43). The offset must
+   equal the one locked in `tests/golden/gskit/offsets.tsv` (#51). For 120 frames N from the first
+   recomp frame whose partner exists: luma SSIM (gated) and RGB SSIM (reported, #51) of recomp
+   `frame_N.png` vs Play! `frame_{N+offset}.png`, after the row's region. Each distinct pair is
+   computed once and cached in `runs/gskit-gate/ssim-cache.tsv` by file hashes (#51); identical
+   pixels give exactly 1.0. stdout is compared with Play!'s (#50). Output:
+   `runs/gskit-gate/<mode>/<name>/ssim.tsv` (frame, luma, rgb, picture, settle/switch),
+   `<name>/row.tsv`, and `runs/gskit-gate/<mode>/summary.tsv` + `summary.md` for the names given.
+   A missing golden file is an error; `--update-golden` writes the goldens and the offset lock from
+   this run (review the frames before committing them; #47).
+4. **summary** (either container): `gskit-gate.py summary <mode>` builds summary.tsv/.md over every
+   row from the row.tsv files; exit 0 iff every gated row passes and all rows used one recomp build.
 
-Result per example: PASS (all 120 frames compared, min >= 0.97), FAIL (min below 0.97, or fewer
-than 120 frames compared because the recomp run stopped early or a frame's size differs from
-Play!'s; a run whose program returned from main with exit 0 before `--frames`, with Play!'s stdout
-as long as recomp's, is compared only up to that frame, DECISIONS #37), BUILD_FAIL, NO_ORACLE (Play! run failed), SKIP (excluded by the decision table). The
-step exits 1 unless every example passes. "frames_drawn" is the number of frames the recomp run
-dumped, i.e. VBLANKs reached; a guest that spins without drawing still reaches all 120, and that
-shows up as low SSIM, not as missing frames. "below" counts frames under 0.97. The note
-"every compared Play! frame is one flat colour" marks a pass that proves nothing.
+Result per row: PASS (all 120 frames compared, min >= 0.97, stdout check passed, offset as
+locked, picture order right), FAIL (any of those not met, or fewer than 120 frames compared because
+the recomp run stopped early or a frame's size differs from Play!'s; a row with `exit=early` whose
+program returned from main with exit 0 before `--frames`, with Play!'s stdout equal, is compared only
+up to that frame, DECISIONS #37/#50), BUILD_FAIL, NO_ORACLE (Play! run failed), SKIP (excluded by the
+decision table). Rows with `gate=no` are measured and shown but not counted (#47). The step exits 1
+unless every gated row passes. "frames_drawn" is the number of frames the recomp run dumped, i.e.
+VBLANKs reached. "below" counts frames under 0.97. The note "every compared Play! frame is one
+flat colour" marks a pass that proves nothing.
 
 ### Gate decisions: `tools/gskit-gate.tsv`
 
-Tab-separated `name  region  decision`. `region` is `x,y,w,h` (cut from both 640x448 frames before
-SSIM) or `skip`; `decision` must name the DECISIONS.md entry. Rows: vsync 160,160,320,128 (DECISIONS #40).
+Tab-separated `name  region  decision  reference  first  settle  options`; the file's header
+documents every column. `region` is `x,y,w,h`, `mask:<name>` (rectangles a named function computes
+from the frame size: vsync's travel-ring mask, #48) or `skip`; `decision` must name the
+DECISIONS.md entry. `reference`: `play` (default), `analytic:<name>` (a picture computed in the gate
+from the example's own data; the best of several candidates, which one is recorded) or `golden`
+(tests/golden/gskit/<name>.sha256: a regression lock). `first`: first recomp frame of the window.
+`settle` K: the first K recomp frames of each video mode are compared and listed but not gated
+(#44). `options`: `elf=`, `period=`, `exit=early`, `stdout=exact|digits|skip`, `gate=no`
+(#47, #49, #50).
 
-Optional columns `reference` and `first` (DECISIONS #42): `play` (default), `analytic:<name>` (a picture
-computed in the gate from the example's own data, python stdlib; the best of several candidates) or
-`golden` (tests/golden/gskit/<name>.sha256, the hash of each frame of the window; written from the run
-when missing, and that run FAILs until reviewed and committed); `first` is the first recomp frame of the
-120-frame window. Such an example is not run under Play! (the oracle step skips it) and has no offset.
-Used for the four hires examples Play! cannot show: modetesthires, fhdbg, hires (left strip) and coverflow.
+| row | region | reference | first | settle / options | decision |
+|---|---|---|---|---|---|
+| vsync | mask:vsync | play | 1 | 2; exit=early, stdout=digits | #40, #44, #48, #50 |
+| modetest | - | play | 1 | stdout=skip | #50 |
+| modetesthires | - | analytic | 7 | | #42 |
+| hires | 0,0,150,448 | analytic | 64 | | #42 |
+| fhdbg | - | analytic (3 pictures) | 182 | period=60 | #42, #49 |
+| coverflow | - | golden (regression lock only) | 10 | | #42 |
+| pixelperfect-rgba | - | play | 1 | elf=pixelperfect, gate=no | #47 |
+| hires-teapot | 150,0,490,448 | golden (regression lock only) | 64 | elf=hires | #47 |
 
-Optional column `settle` K (DECISIONS #44): the first K recomp frames of each video mode (frame 1 and every
-frame whose canvas size differs from the one before) are compared and listed in ssim.tsv but not gated. vsync
-uses 2 (its second field after each gsKit_init_screen scans a buffer redrawn all field long, a tear on hardware).
+### What each hires example verifies (Q4)
+
+Play! cannot show 720p/1080i (DECISIONS #42), so none of these four is checked against Play!:
+
+| example | checked | not checked |
+|---|---|---|
+| modetesthires | the whole 1280x720 picture, every frame of 7..126, SSIM vs a picture computed from the example's texture formula, bilinear, the DIMX dither with entry 15 = 0 (gsInit.c:530) and the 5-bit store (0.999361) | the display resample, which the reference shares with recomp (#42) |
+| fhdbg | the whole picture, frames 182..301, SSIM vs the three stand-in cards through gsKit's psm16 dither and the interlaced layout (0.996849); the order and 60-frame period of the three pictures (#49) | frames 242/243 (the switch band), the shared resample |
+| hires | SSIM of the 150-px strip left of the teapot vs the background card (0.987955); the other 77 % (teapot, checker boxes) only by the regression lock hires-teapot: identical to the reviewed frames 64..183 | that the teapot itself is right: no independent reference |
+| coverflow | regression lock only: every PNG of frames 10..129 identical to the reviewed golden | that the frames are right: reviewed by eye once (#42), no independent reference |
+
+The two locks run in `make check` (ctest `e2e_gskit_locks`).
 
 ### Cost (this host)
 
-| step | basic + cube + clut | all 20 |
-|---|---|---|
-| recomp build + run, 120 frames each | ~11 s per example | 2-14 s each, vsync 600 s timeout |
-| Play! v2 boot to 121 + PNG conversion | 6.0 s per example; 0 when cached | 7-91 s each |
-| SSIM | 360 pairs (355 distinct): 70.6 s at 2 processes, 51-59 s at 3 | 2165 pairs (1024 distinct): 169 s at 3 |
-| wall, cold oracle cache / warm | 2 min 40 s / 1 min 18 s-1 min 28 s (`--jobs 3`) | |
+The M3.6d run (docs/gskit-results.md): SSIM 2632 frame pairs per mode, 1484 distinct; interp
+computed in parts at one process (~490 s for alpha+atlas+basic+bigtex, ~25 min in all),
+translated 57 s (1022 pairs from the cache). The two oracle batches of all 17 Play! runs: 5-70 s
+each (vsync 70 s).
 
-## `make check`: e2e_gskit_frames
+## `make check`: e2e_gskit_frames and e2e_gskit_locks
 
-The gate needs the oracle image, so `make check` carries a cheaper regression test instead:
-ctest `e2e_gskit_frames` (tests/e2e/gskit_frames.cmake). It builds basic, cube and clut (no host
+The gate needs the oracle image, so `make check` carries cheaper regression tests instead.
+
+ctest `e2e_gskit_frames` (tests/e2e/gskit_frames.cmake) builds basic, cube and clut (no host
 assets) interp-only, runs each twice (six runs, three at a time) to `--frames 120 --deterministic
 --dump-dir`, and requires every frame 1..120 to be byte-identical between the two runs and to the
-sha256 in `tests/golden/gskit/frames.sha256` (360 lines). It took 35-41 s here at ccf21a2 and 40-70 s at e5a09b2 with the VM busy with
-other projects' containers; the hashes did not change with M3.5c. Any change
-that moves a pixel of those three fails it, and the GS timing work (M3.5c) may well do that on
-purpose. For an intended change: re-run the gate on them (`tools/gskit-gate.sh basic cube clut`),
-then regenerate the golden file:
+sha256 in `tests/golden/gskit/frames.sha256` (360 lines). 25-70 s here. For an intended pixel
+change: re-run the gate on them (`tools/gskit-gate.sh basic cube clut`), then regenerate the golden:
 
     cmake -DRECOMP=<recomp> -DROOT=<checkout> -DOUT=<dir> -DUPDATE=ON -P tests/e2e/gskit_frames.cmake
 
+ctest `e2e_gskit_locks` (tests/e2e/gskit_locks.cmake, DECISIONS #47) runs the gate's own `recomp
+interp` and `compare interp` steps on the two golden rows, coverflow and hires-teapot, with its
+outputs in the build tree (26 s under ASan). For an intended change of those frames: review them,
+then `gskit-gate.py compare interp --update-golden coverflow hires-teapot` after deleting the
+golden file(s) to replace.
+
 ## Results
 
-**Translated: 20/20 pass** (M3.6c, 2026-10-14; HEAD c77b502 + DECISIONS #45, the BC0x translation;
-recomp /work/build/t53/linux-release, `RECOMP_JOBS=2`, `--jobs 1`, Play! cache unchanged; compare 2392
-pairs, 1360 distinct, 392.7 s at 1 process). The SSIM figures of the 16 Play!-referenced examples equal
-the interp figures below (same pictures); coverflow's frames match its golden hashes, written from interp.
-Coverage = build.json `coverage` (share of executed cycles in translated code at the fixed point; M1/M2
-standard >= 95%). Before #45 coverflow sat at 50.16%, hires 95.68%, alpha 98.64%, basic 98.97%, fb
-98.13% (libdma's BC0x DMA-wait loop ran interpreted).
-
-| name | result | offset | compared | below | min | mean | coverage | functions | note |
-|---|---|---|---|---|---|---|---|---|---|
-| alpha | PASS | +1 | 120 | 0 | 0.997874 | 0.998074 | 100.00% | 2278 | |
-| atlas | PASS | +3 | 120 | 0 | 0.999976 | 0.999978 | 100.00% | 1082 | |
-| basic | PASS | +1 | 120 | 0 | 0.991769 | 0.994969 | 100.00% | 479 | |
-| bigtex | PASS | +0 | 120 | 0 | 0.998606 | 0.999957 | 100.00% | 498 | |
-| clut | PASS | +1 | 120 | 0 | 0.999879 | 0.999915 | 100.00% | 479 | |
-| clutcsm | PASS | +1 | 120 | 0 | 0.999990 | 0.999990 | 100.00% | 484 | |
-| coverflow | PASS | +0 | 120 | 0 | 1.000000 | 1.000000 | 99.53% | 514 | golden reference (the interp-written hashes match) |
-| cube | PASS | +1 | 120 | 0 | 0.999986 | 0.999998 | 100.00% | 488 | |
-| fb | PASS | +2 | 120 | 0 | 0.999925 | 0.999943 | 100.00% | 501 | |
-| fhdbg | PASS | +0 | 120 | 0 | 0.996792 | 0.996923 | 99.98% | 2289 | analytic reference |
-| font | PASS | +1 | 120 | 0 | 0.999902 | 0.999905 | 100.00% | 1092 | |
-| fontm | PASS | +1 | 120 | 0 | 0.998634 | 0.998858 | 100.00% | 512 | |
-| hires | PASS | +0 | 120 | 0 | 0.987955 | 0.997177 | 99.96% | 2300 | analytic reference, region 0,0,150,448 |
-| modetest | PASS | -2 | 120 | 0 | 0.999869 | 0.999872 | 100.00% | 495 | |
-| modetesthires | PASS | +0 | 120 | 0 | 0.999361 | 0.999361 | 99.63% | 500 | analytic reference |
-| pixelperfect | PASS | +3 | 120 | 0 | 1.000000 | 1.000000 | 100.00% | 1096 | flat colours only (#43) |
-| png-texture | PASS | +3 | 120 | 0 | 0.999955 | 0.999968 | 100.00% | 1079 | |
-| texstream | PASS | +3 | 120 | 0 | 0.999979 | 0.999980 | 100.00% | 1081 | |
-| textures | PASS | +2 | 120 | 0 | 0.999983 | 0.999983 | 100.00% | 2286 | |
-| vsync | PASS | +1 | 108 | 0 | 0.999990 | 0.999990 | 100.00% | 484 | exits at frame 112; settle frames 1,2,52,53 (#44) |
-
-All 20 at a fixed point after one round from the converged inventory (rounds=1); cold they took 2-3.
+**docs/gskit-results.md** has the full tables (every row, both modes, recomp sha256, commit and
+dirty state of the run). M3.6d, 2026-10-14: **interp 21/21 and translated 21/21 gated rows pass**
+(the 20 examples + the hires-teapot lock); the diagnostic row pixelperfect-rgba FAILs in both
+(0.944956 in the example's -0.5 offset phase, 0.998982 in its 0.0 phase; DECISIONS #47, Q9).
+Translated and interp give the same numbers in every row (every Play! pair of the translated run came from the cache, i.e. identical PNGs). Translated coverage (M3.6c,
+build.json): 99.53-100 % on every example.
 
 ### Cross-host: Windows native == Linux (M3.6c)
 
@@ -146,7 +157,7 @@ binary there and the .exe natively on this Windows 11 host, both `--headless --f
 hash.json byte-identical, every frame PNG's sha256 identical. Output: `out\gskit-cross\<mode>\`
 (`summary.md`, per example linux/win hash.json and frame sha256 lists).
 
-**interp 20/20 same, translated 6/6 same** (2026-10-14, same build as above).
+**interp 20/20 same, translated 6/6 same** (2026-10-14, the M3.6c build, a9865fa).
 
 | name | interp hash.json sha256 | interp frames | translated hash.json sha256 | translated frames |
 |---|---|---|---|---|
@@ -174,55 +185,3 @@ hash.json byte-identical, every frame PNG's sha256 identical. Output: `out\gskit
 Every row: Linux and Windows hash.json identical (the sha256 shown is of the file, same on both),
 all frame PNGs identical, both exit 0. vsync exits from main at frame 112 on both. Not run translated:
 the other 14 (a cold mingw compile of the emitted code is 8-50 min per example here).
-
-**Interp: 20/20 pass** (HEAD 6b0af6b + DECISIONS #43, #44; build /work/build/t52, 2026-10-13,
-Play! cache unchanged; compare 2392 pairs, 1360 distinct, 414.6 s at 1 process). Changes against the
-table below: pixelperfect PASS (offset +3 from the first colour change, min 1.0, vacuous: the example
-draws only the white clear on hardware too, #43); vsync PASS (frames 1, 2, 52, 53 not gated, min
-0.999990, #44); coverflow, fhdbg, hires, modetesthires PASS against their own references (#41, #42).
-The table below is the earlier 15/20 run, kept for its numbers.
-
-Interp mode on HEAD **85d5d11** + the M3.6 integration (working tree: oracle patches 3-4,
-onset alignment, early exit, display-rect HD, SignalSema stack zeroing; build /work/build/t50),
-2026-10-13, Play! image `recomp-oracle` (Play! 83700b2 + four patches, core 104b049c...). Copy of
-`runs/gskit-gate/interp/summary.md` after the vsync region (DECISIONS #40). "below" = frames
-under 0.97.
-
-| name | result | offset | frames_drawn | compared | below | min | mean | worst_frame | build | run | note |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| alpha | PASS | +1 | 125 | 120 | 0 | 0.997874 | 0.998074 | 28 | 0 | 0 |  |
-| atlas | PASS | +3 | 125 | 120 | 0 | 0.999976 | 0.999978 | 60 | 0 | 0 |  |
-| basic | PASS | +1 | 125 | 120 | 0 | 0.991769 | 0.994969 | 23 | 0 | 0 |  |
-| bigtex | PASS | +0 | 125 | 120 | 0 | 0.998606 | 0.999957 | 32 | 0 | 0 |  |
-| clut | PASS | +1 | 125 | 120 | 0 | 0.999879 | 0.999915 | 85 | 0 | 0 |  |
-| clutcsm | PASS | +1 | 125 | 120 | 0 | 0.999990 | 0.999990 | 3 | 0 | 0 |  |
-| coverflow | FAIL | +1 | 125 | 120 | 117 | 0.301788 | 0.325118 | 14 | 0 | 0 | onset recomp 4 / Play! -: offset +1; every compared Play! frame is one flat colour |
-| cube | PASS | +1 | 125 | 120 | 0 | 0.999986 | 0.999998 | 15 | 0 | 0 |  |
-| fb | PASS | +2 | 125 | 120 | 0 | 0.999925 | 0.999943 | 81 | 0 | 0 |  |
-| fhdbg | PASS | +1 | 125 | 120 | 0 | 1.000000 | 1.000000 | 1 | 0 | 0 | onset recomp - / Play! -: offset +1; every compared Play! frame is one flat colour |
-| font | PASS | +1 | 125 | 120 | 0 | 0.999902 | 0.999905 | 4 | 0 | 0 |  |
-| fontm | PASS | +1 | 125 | 120 | 0 | 0.998634 | 0.998858 | 106 | 0 | 0 |  |
-| hires | FAIL | +1 | 125 | 120 | 59 | 0.272249 | 0.664068 | 100 | 0 | 0 | onset offset +40 outside [-3, +5]: offset +1 |
-| modetest | PASS | -2 | 125 | 120 | 0 | 0.999869 | 0.999872 | 6 | 0 | 0 |  |
-| modetesthires | FAIL | +1 | 125 | 120 | 115 | 0.345031 | 0.372321 | 6 | 0 | 0 | onset recomp 6 / Play! -: offset +1; every compared Play! frame is one flat colour |
-| pixelperfect | FAIL | +1 | 125 | 120 | 2 | 0.000100 | 0.983335 | 3 | 0 | 0 | onset recomp - / Play! -: offset +1; every compared Play! frame is one flat colour |
-| png-texture | PASS | +3 | 125 | 120 | 0 | 0.999955 | 0.999968 | 107 | 0 | 0 |  |
-| texstream | PASS | +3 | 125 | 120 | 0 | 0.999979 | 0.999980 | 6 | 0 | 0 |  |
-| textures | PASS | +2 | 125 | 120 | 0 | 0.999983 | 0.999983 | 4 | 0 | 0 |  |
-| vsync | FAIL | +1 | 112 | 112 | 2 | 0.960636 | 0.999290 | 2 | 0 | 0 | program exited at frame 112 (exit 0), compared 1..112; region 160,160,320,128 (DECISIONS #40) |
-
-**gskit-gate: interp 15/20 pass** (7/20 at e5a09b2). Fixed by the integration: atlas, bigtex
-(oracle patch 4), fb, fontm (DECISIONS #38), modetest, png-texture, texstream, textures (onset
-alignment, #36).
-
-Still failing:
-
-| example | reading |
-|---|---|
-| coverflow, modetesthires, hires, fhdbg (vacuous pass) | Play! cannot render 720p / 1080i (no HSINT timing for those modes: 262 HSINTs per field), so it shows a flat frame (or starts 40 frames late, hires). No usable Play! reference; a follow-up implements a per-scanline display latch and recomp-side references (DECISIONS #33 b). No skip recorded |
-| pixelperfect | Now has an oracle run (patch 3 + run.sh nearest-scale rule: Play!'s dumps are 720x480). Every frame is one flat colour on both sides; frames 3 and 4 differ in flat colour (SSIM 0.0001), all others match |
-| vsync | With the sprite-free region (#40) only frames 2 and 53 are below 0.97 (0.9606, 0.9608): init frames at the two mode switches (diag-c: frame 2 after SetGsCrt PAL, frame 53 after SetGsCrt NTSC); onset alignment does not cover them (offset +1); full frame it was min 0.942772 / mean 0.958712, 99 of 112 below |
-
-Cost of this run (`--jobs 1`, VM shared with another project's build container): recomp 45.7 s
-for vsync, the others a few seconds; Play! cache refreshed for all 20 (new patch set and 126
-frames), 5.5-77.3 s each; compare 2392 pairs, 1295 distinct, 456-492 s at 1 process.

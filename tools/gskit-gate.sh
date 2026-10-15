@@ -3,10 +3,12 @@
 #
 #   tools/gskit-gate.sh [--translated] [--jobs N] [--timeout S] [--stride K] [NAME...]
 #
-# NAME defaults to all 20 examples. Three steps, each in its container (tools/gskit-gate.py):
-# recomp build + run (build), Play! frames 1..126 cached by ELF/host dir/patch set (oracle),
-# SSIM + runs/gskit-gate/<mode>/summary.{tsv,md} (build). RECOMP (path inside the container,
-# default /work/build/linux-release/recomp) and GATE_BUILD pick the recomp binary and build dir.
+# NAME defaults to every row (the 20 examples and the extra rows of tools/gskit-gate.tsv). Four
+# steps, each in its container (tools/gskit-gate.py): recomp build + run (build), Play! frames
+# 1..126 cached by ELF/host dir/patch set/run.sh/ssim.py/oracle image (oracle), SSIM +
+# runs/gskit-gate/<mode>/summary.{tsv,md} (build), and with no NAME the all-row summary. RECOMP
+# (path inside the container, default /work/build/linux-release/recomp) and GATE_BUILD pick the
+# recomp binary and build dir.
 set -eu
 cd "$(dirname "$0")/.."
 MODE=interp
@@ -22,9 +24,11 @@ while [ $# -gt 0 ]; do
 done
 export MSYS_NO_PATHCONV=1
 ENVS="-e RECOMP=${RECOMP:-/work/build/linux-release/recomp} -e RECOMP_JOBS=${RECOMP_JOBS:-} -e GATE_BUILD=${GATE_BUILD:-/work/build/gskit-gate/$MODE}"
+ORACLE_IMAGE=$(docker image inspect -f '{{.Id}}' recomp-oracle)
 # shellcheck disable=SC2086
 docker compose run --rm $ENVS build python3 tools/gskit-gate.py recomp $MODE $OPTS $NAMES
 # shellcheck disable=SC2086
-docker compose run --rm oracle python3 tools/gskit-gate.py oracle $OPTS $NAMES
+docker compose run --rm -e ORACLE_IMAGE="$ORACLE_IMAGE" oracle python3 tools/gskit-gate.py oracle $OPTS $NAMES
 # shellcheck disable=SC2086
 docker compose run --rm build python3 tools/gskit-gate.py compare $MODE $OPTS $NAMES
+[ -n "$NAMES" ] || docker compose run --rm build python3 tools/gskit-gate.py summary $MODE

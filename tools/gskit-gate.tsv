@@ -1,15 +1,25 @@
 # Per-example gate decisions for tools/gskit-gate.py (M3.6). One row per recorded decision, tab-separated.
-# region: x,y,w,h (pixels of the 640x448 frame, compared on both sides) or skip (excluded from the gate).
+# region: x,y,w,h (pixels of the 640x448 frame, compared on both sides), mask:<name> (the rectangles a
+#   named function in gskit-gate.py computes from the frame size, DECISIONS #48) or skip (excluded).
 # decision: the DECISIONS.md entry that records it (required).
 # reference (optional, default play): play = Play! frame N+offset; analytic:<name> = a picture computed
-#   from the example's own data (frames compared as they are, no offset; best of several candidates);
-#   golden = tests/golden/gskit/<name>.sha256, the recorded hash of every frame of the window.
+#   from the example's own data (frames compared as they are, no offset; best of several candidates,
+#   which one is recorded); golden = tests/golden/gskit/<name>.sha256, the recorded hash of every frame
+#   of the window (of the region's pixels when a region is given). Regression locks, not proofs.
 # first (optional, default 1): the first recomp frame of the 120-frame window.
 # settle (optional, default 0): K = the first K recomp frames of each video mode (frame 1 and every frame whose
 #   canvas size differs from the one before) are compared and listed but not gated (DECISIONS #44).
-name	region	decision	reference	first	settle
-vsync	160,160,320,128	DECISIONS #40, #44	play	1	2
+# options (optional, comma-separated key=value): elf=<example> makes an extra row that runs that example
+#   (host dir host/<name> if it exists, else the example's; DECISIONS #47); period=P checks that an
+#   analytic reference's pictures follow each other every P frames (DECISIONS #49); exit=early allows
+#   comparing only up to the frame the program returns from main (DECISIONS #37, #50); stdout=exact
+#   (default for play rows) | digits | skip (DECISIONS #50).
+name	region	decision	reference	first	settle	options
+vsync	mask:vsync	DECISIONS #40, #44, #48, #50	play	1	2	exit=early,stdout=digits
+modetest	-	DECISIONS #50 (stdout: Play!'s padman reports 0 pad modes, #36)	play			stdout=skip
 modetesthires	-	DECISIONS #42	analytic:modetesthires	7
 hires	0,0,150,448	DECISIONS #42	analytic:hires	64
-fhdbg	-	DECISIONS #42	analytic:fhdbg	243
-coverflow	-	DECISIONS #42	golden	10
+fhdbg	-	DECISIONS #42, #49	analytic:fhdbg	182		period=60
+coverflow	-	DECISIONS #42 (regression lock only)	golden	10
+pixelperfect-rgba	-	DECISIONS #47	play			elf=pixelperfect,gate=no
+hires-teapot	150,0,490,448	DECISIONS #47 (regression lock only)	golden	64		elf=hires

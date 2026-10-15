@@ -47,6 +47,8 @@
 //      rows and reads any other from VRAM. With HSINT masked nothing is latched, so such programs
 //      keep the plain snapshot at the time of the call. A change of the display rectangle in the
 //      middle of a field drops the field's latch.
+//      shortcut: latches only while HSINT is unmasked, upgrade when a program keeps HSINT masked
+//      and changes display mid-frame.
 #pragma once
 #include <vector>
 
