@@ -123,7 +123,9 @@ def git_state():
             return subprocess.run(["git", "-C", ROOT] + list(a), capture_output=True, text=True, timeout=120).stdout
         except (OSError, subprocess.SubprocessError):
             return ""
-    st = git("status", "--porcelain")
+    # A submodule whose checkout differs only in line endings (host autocrlf) is not a source change;
+    # a different submodule commit still counts.
+    st = git("status", "--porcelain", "--ignore-submodules=dirty")
     return {"commit": git("rev-parse", "HEAD").strip() or "unknown",
             "dirty": "yes (%d paths)" % len(st.splitlines()) if st.strip() else "no"}
 

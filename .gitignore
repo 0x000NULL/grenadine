@@ -13,3 +13,4 @@ runs/
 .cache/
 compile_commands.json
 .verify/
+__pycache__/
