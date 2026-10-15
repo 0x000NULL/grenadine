@@ -111,6 +111,8 @@ def recomp_one(name, mode, recomp, build_root, timeout):
     # 120-frame run below is never shortened.
     cmd += ["--rounds", "1", "--no-translate", "--profile-frames", "1"] if mode == "interp" else \
         ["--profile-frames", str(FRAMES)]
+    if os.environ.get("RECOMP_JOBS"):  # ninja cap of the emitted-code build (recomp build default 3)
+        cmd += ["--jobs", os.environ["RECOMP_JOBS"]]
     build_hd = fresh_host_copy(name)  # every profile run reads the assets (build --host-dir, M3.5c)
     cmd += ["--host-dir", build_hd]
     st = {"name": name, "mode": mode}

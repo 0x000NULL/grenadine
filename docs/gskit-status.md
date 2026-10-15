@@ -22,9 +22,11 @@ images and a release build of recomp in the `recomp-build` volume:
 - `--timeout S` (default 600): per example, for the recomp build, the recomp run and the Play! boot.
 - `--stride K`: compare every K-th frame only. For a quick look; the summary then says it is
   not a gate result. The gate uses all 120.
-- `--translated`: build with the normal profile loop and run without `--no-translate` (M3.6c).
-  Not exercised yet; its 120-frame profile rounds will hit the 120 s profile cap on vsync
-  (DECISIONS #34).
+- `--translated`: build with the normal profile loop (`--profile-frames 120`) and run without
+  `--no-translate` (M3.6c). vsync's profile rounds take ~36 s, inside the 120 s cap.
+- `RECOMP_JOBS=N` (env): `recomp build --jobs N` for the example builds (default 3). A cold
+  translated build compiles 500-2300 emitted TUs: 8-50 min per example at `RECOMP_JOBS=2`, so give
+  `--timeout` room (or re-run: ninja keeps finished objects); warm rebuilds take 20-40 s.
 
 `tools/gskit-gate.sh` runs three steps of `tools/gskit-gate.py`, each in its container:
 
@@ -101,7 +103,79 @@ then regenerate the golden file:
 
 ## Results
 
-**Latest: interp 20/20 pass** (HEAD 6b0af6b + DECISIONS #43, #44; build /work/build/t52, 2026-10-13,
+**Translated: 20/20 pass** (M3.6c, 2026-10-14; HEAD c77b502 + DECISIONS #45, the BC0x translation;
+recomp /work/build/t53/linux-release, `RECOMP_JOBS=2`, `--jobs 1`, Play! cache unchanged; compare 2392
+pairs, 1360 distinct, 392.7 s at 1 process). The SSIM figures of the 16 Play!-referenced examples equal
+the interp figures below (same pictures); coverflow's frames match its golden hashes, written from interp.
+Coverage = build.json `coverage` (share of executed cycles in translated code at the fixed point; M1/M2
+standard >= 95%). Before #45 coverflow sat at 50.16%, hires 95.68%, alpha 98.64%, basic 98.97%, fb
+98.13% (libdma's BC0x DMA-wait loop ran interpreted).
+
+| name | result | offset | compared | below | min | mean | coverage | functions | note |
+|---|---|---|---|---|---|---|---|---|---|
+| alpha | PASS | +1 | 120 | 0 | 0.997874 | 0.998074 | 100.00% | 2278 | |
+| atlas | PASS | +3 | 120 | 0 | 0.999976 | 0.999978 | 100.00% | 1082 | |
+| basic | PASS | +1 | 120 | 0 | 0.991769 | 0.994969 | 100.00% | 479 | |
+| bigtex | PASS | +0 | 120 | 0 | 0.998606 | 0.999957 | 100.00% | 498 | |
+| clut | PASS | +1 | 120 | 0 | 0.999879 | 0.999915 | 100.00% | 479 | |
+| clutcsm | PASS | +1 | 120 | 0 | 0.999990 | 0.999990 | 100.00% | 484 | |
+| coverflow | PASS | +0 | 120 | 0 | 1.000000 | 1.000000 | 99.53% | 514 | golden reference (the interp-written hashes match) |
+| cube | PASS | +1 | 120 | 0 | 0.999986 | 0.999998 | 100.00% | 488 | |
+| fb | PASS | +2 | 120 | 0 | 0.999925 | 0.999943 | 100.00% | 501 | |
+| fhdbg | PASS | +0 | 120 | 0 | 0.996792 | 0.996923 | 99.98% | 2289 | analytic reference |
+| font | PASS | +1 | 120 | 0 | 0.999902 | 0.999905 | 100.00% | 1092 | |
+| fontm | PASS | +1 | 120 | 0 | 0.998634 | 0.998858 | 100.00% | 512 | |
+| hires | PASS | +0 | 120 | 0 | 0.987955 | 0.997177 | 99.96% | 2300 | analytic reference, region 0,0,150,448 |
+| modetest | PASS | -2 | 120 | 0 | 0.999869 | 0.999872 | 100.00% | 495 | |
+| modetesthires | PASS | +0 | 120 | 0 | 0.999361 | 0.999361 | 99.63% | 500 | analytic reference |
+| pixelperfect | PASS | +3 | 120 | 0 | 1.000000 | 1.000000 | 100.00% | 1096 | flat colours only (#43) |
+| png-texture | PASS | +3 | 120 | 0 | 0.999955 | 0.999968 | 100.00% | 1079 | |
+| texstream | PASS | +3 | 120 | 0 | 0.999979 | 0.999980 | 100.00% | 1081 | |
+| textures | PASS | +2 | 120 | 0 | 0.999983 | 0.999983 | 100.00% | 2286 | |
+| vsync | PASS | +1 | 108 | 0 | 0.999990 | 0.999990 | 100.00% | 484 | exits at frame 112; settle frames 1,2,52,53 (#44) |
+
+All 20 at a fixed point after one round from the converged inventory (rounds=1); cold they took 2-3.
+
+### Cross-host: Windows native == Linux (M3.6c)
+
+`pwsh tools\gskit-cross.ps1 -Mode interp|translated [-Names a,b] [-SkipBuild] [-Recomp <path in
+container>] [-GateBuild <gate --out dir>]` (DECISIONS #46): builds each example for x86_64-windows in
+the build container (tools/gskit-cross.sh, the gate's flags and `--out` dir), runs that build's Linux
+binary there and the .exe natively on this Windows 11 host, both `--headless --frames 120
+--deterministic --hash-out --dump-dir` on a fresh copy of the host dir; pass = both exit 0,
+hash.json byte-identical, every frame PNG's sha256 identical. Output: `out\gskit-cross\<mode>\`
+(`summary.md`, per example linux/win hash.json and frame sha256 lists).
+
+**interp 20/20 same, translated 6/6 same** (2026-10-14, same build as above).
+
+| name | interp hash.json sha256 | interp frames | translated hash.json sha256 | translated frames |
+|---|---|---|---|---|
+| alpha | 0b0edb0fa2a7c824... | 120/120 | | |
+| atlas | 29bac79dfe7a64b1... | 120/120 | | |
+| basic | f23d28460d5abff0... | 120/120 | 3c35cbcc5e4b7bdf... | 120/120 |
+| bigtex | 40d4e2f3859a95f5... | 120/120 | | |
+| clut | 4cced58fe15573fc... | 120/120 | ea2dd619c56b51c7... | 120/120 |
+| clutcsm | 8a8aab8e6d43f7fe... | 120/120 | | |
+| coverflow | ad06c833c76b2534... | 120/120 | | |
+| cube | e1750479a4a0911f... | 120/120 | 410ce11578f1ceae... | 120/120 |
+| fb | 4fc2973bba5c2958... | 120/120 | | |
+| fhdbg | 9209c8f1002f5095... | 120/120 | | |
+| font | 7113d4d8f2f7c137... | 120/120 | | |
+| fontm | 40e566d55dec86ce... | 120/120 | | |
+| hires | 7b8d7edd59831408... | 120/120 | d49190169b532235... | 120/120 |
+| modetest | e35ee2e73f523de1... | 120/120 | | |
+| modetesthires | 29c9d4ddd9cfa355... | 120/120 | | |
+| pixelperfect | 54e7ccb824c76dc1... | 120/120 | | |
+| png-texture | 6b49a10e43c406b2... | 120/120 | 4bf148af89f278d5... | 120/120 |
+| texstream | 4dd284d38cdecb30... | 120/120 | | |
+| textures | b8fbf730996e3d1d... | 120/120 | | |
+| vsync | cab0f9abe96d2a95... | 112/112 | 339331a8f7afae1d... | 112/112 |
+
+Every row: Linux and Windows hash.json identical (the sha256 shown is of the file, same on both),
+all frame PNGs identical, both exit 0. vsync exits from main at frame 112 on both. Not run translated:
+the other 14 (a cold mingw compile of the emitted code is 8-50 min per example here).
+
+**Interp: 20/20 pass** (HEAD 6b0af6b + DECISIONS #43, #44; build /work/build/t52, 2026-10-13,
 Play! cache unchanged; compare 2392 pairs, 1360 distinct, 414.6 s at 1 process). Changes against the
 table below: pixelperfect PASS (offset +3 from the first colour change, min 1.0, vacuous: the example
 draws only the white clear on hardware too, #43); vsync PASS (frames 1, 2, 52, 53 not gated, min

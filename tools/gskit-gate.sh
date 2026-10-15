@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 export MSYS_NO_PATHCONV=1
-ENVS="-e RECOMP=${RECOMP:-/work/build/linux-release/recomp} -e GATE_BUILD=${GATE_BUILD:-/work/build/gskit-gate/$MODE}"
+ENVS="-e RECOMP=${RECOMP:-/work/build/linux-release/recomp} -e RECOMP_JOBS=${RECOMP_JOBS:-} -e GATE_BUILD=${GATE_BUILD:-/work/build/gskit-gate/$MODE}"
 # shellcheck disable=SC2086
 docker compose run --rm $ENVS build python3 tools/gskit-gate.py recomp $MODE $OPTS $NAMES
 # shellcheck disable=SC2086

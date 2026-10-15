@@ -190,7 +190,7 @@ struct EveryOp {
     std::vector<u32> words;
     u32 pc_mfc0_bad = 0;   // mfc0 of an unmodelled register: mid-block hand-over
     u32 pc_tlbwi = 0;      // TLB op: mid-block hand-over
-    u32 pc_bc0f = 0;       // coprocessor branch: hand-over at the branch
+    u32 pc_bc0f = 0;       // COP0 branch: translated, CPCOND0 via ps2::dmac::cpcond0 (M3.6c)
     u32 pc_jr_bad_slot = 0;  // jr whose slot hands over: hand-over at the jr
     u32 pc_trap_fold = 0;  // teq $a0,$a0: condition folds to true
 };
@@ -401,7 +401,7 @@ TEST_CASE("emit: a hand-over at a pc that is also a block start of the same func
     // dispatch_test.cpp "a hand-over at a pc that is also a table entry".
 }
 
-TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB/BCz and bad slots hand over") {
+TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB and bad slots hand over") {
     constexpr u32 kBase = 0x00400000u;
     const EveryOp e = every_op(kBase);
     const IrFunction fn = lift_words(kBase, e.words, "every_op");
@@ -418,10 +418,10 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB/BCz
     std::snprintf(buf, sizeof buf, "RECOMP_RETURN_TO(ctx, 0x%08xu);", e.pc_tlbwi);
     CHECK(text.find(buf) != std::string::npos);
     CHECK(hands_over_at(text, e.pc_tlbwi));
-    // BCz: hand over at the branch, no condition local.
-    std::snprintf(buf, sizeof buf, "RECOMP_RETURN_TO(ctx, 0x%08xu);", e.pc_bc0f);
-    CHECK(text.find(buf) != std::string::npos);
-    CHECK(hands_over_at(text, e.pc_bc0f));
+    // BC0F: a translated branch on CPCOND0, no hand-over at it (M3.6c).
+    CHECK(text.find("const bool cond = !ps2::dmac::cpcond0(ctx);") != std::string::npos);
+    CHECK_FALSE(hands_over_at(text, e.pc_bc0f));
+    CHECK(text.find("#include \"ps2/dmac.h\"") != std::string::npos);
     // jr with an untranslated slot: hand over at the jr, before the target read.
     std::snprintf(buf, sizeof buf, "RECOMP_RETURN_TO(ctx, 0x%08xu);", e.pc_jr_bad_slot);
     CHECK(text.find(buf) != std::string::npos);
