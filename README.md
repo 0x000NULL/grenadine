@@ -13,5 +13,4 @@ Name: the tool and the repo are `recomp`; the brand is **Grenadine**, Fruit Bask
 Private; all rights reserved (LICENSE). Third-party components keep their own licenses (LICENSES.md). See CONTRIBUTING.md for
 the operating rules, PLAN.md for the full specification, STATUS.md for progress.
 
-Build (host forwards into Docker): `gmake check` on the Windows host (GNU make is `gmake` there;
-`make` is not on PATH). Inside the container, or on a host whose GNU make is `make`, `make check`.
+Build (host forwards into Docker): `make check` (on a host whose GNU make is `gmake`, `gmake check`).

@@ -15,6 +15,11 @@ services:
       - recomp-ccache:/root/.cache/ccache
     environment:
       - RECOMP_IN_CONTAINER=1
+      # The container runs as root on a checkout owned by the host user: without this git refuses
+      # the repo ("dubious ownership") and legal-scan / gate provenance see no files (DECISIONS #53).
+      - GIT_CONFIG_COUNT=1
+      - GIT_CONFIG_KEY_0=safe.directory
+      - GIT_CONFIG_VALUE_0=/work
   ps2dev:
     build:
       context: docker

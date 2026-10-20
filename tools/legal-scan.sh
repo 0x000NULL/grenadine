@@ -5,6 +5,10 @@
 set -eu
 fail() { echo "LEGAL: $1"; exit 1; }
 
+# 0. git must see the checkout: every check below reads `git ls-files`, and a git that refuses the
+#    repo (e.g. "dubious ownership" on a bind mount) prints nothing, which would pass vacuously.
+n=$(git ls-files | wc -l) && [ "$n" -gt 0 ] || fail "git ls-files lists no files (is git refusing the repo?)"
+
 # 1. no disc/BIOS image files tracked anywhere (self-made ISOs live in dist/, never committed)
 f=$(git ls-files | grep -Ei '\.(iso|chd|cue|img|mdf|nrg|rom)$' || true)
 [ -z "$f" ] || fail "image files tracked: $f"
