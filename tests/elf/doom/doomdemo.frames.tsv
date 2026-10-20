@@ -1,0 +1,34 @@
+# Doom gate (tools/doom-gate.py, DECISIONS #62): every doomdemo frame whose CRC is not the native one.
+# frame<TAB>class<TAB>native_crc<TAB>ps2_crc<TAB>pixels<TAB>ssim_luma<TAB>ssim_rgb<TAB>note
+# class native-unstable: the native CRC changes between native runs under ASLR (doomdemo.addrdep; 30 of
+#   30 ASLR runs, 2026-10-20). Compared with native on state only (gametic); no pixel figures, no tolerance.
+# class ps2-layout: stable on native (2 ASLR-off + 34 ASLR runs), but the PS2 build draws a different
+#   picture. Play! (independent PS2 implementation) prints recomp's CRC exactly.
+#   pixels / ssim: recomp's displayed frame (field dump, CRC-verified 320x200 buffer) vs native's
+#   DG_ScreenBuffer dump; evidence only: the gate compares the CRC exactly with the PS2 reference.
+# Both classes: the recomp CRC must equal ps2_crc (doomdemo.ps2.expected) exactly.
+161	ps2-layout	8acfd4b3	40e63464	5	0.999057	0.999177	pixels at x200-204,y157-157
+207	ps2-layout	b917ea0f	14ba4c6b	2	0.999662	0.999709	pixels at x213-214,y111-111
+606	ps2-layout	82ea0ffe	adb004f2	1	0.999988	0.999982	pixels at x198-198,y151-151
+1256	native-unstable	da6bed5a	fd1b7aa8	-	-	-	varies between native ASLR runs
+1393	ps2-layout	596e9cd6	2d56b69e	1	0.999878	0.999817	pixels at x242-242,y36-36
+1402	ps2-layout	ef89792d	777d9443	1	0.999949	0.999911	pixels at x28-28,y29-29
+1439	ps2-layout	b16283be	776ad854	1	0.999916	0.999869	pixels at x174-174,y59-59
+1444	ps2-layout	c2774a32	4a84c230	1	0.999911	0.999866	pixels at x115-115,y53-53
+1448	ps2-layout	b0f6fd32	2eff69b0	1	0.999914	0.999876	pixels at x159-159,y56-56
+1450	ps2-layout	92afa19a	45b7ac0e	1	0.999904	0.999851	pixels at x243-243,y57-57
+1581	ps2-layout	02d65738	67755cd4	1	0.999977	0.999963	pixels at x254-254,y40-40
+1582	ps2-layout	73d828ca	e898c7e4	1	0.999998	0.999998	pixels at x202-202,y73-73
+1591	ps2-layout	fd42dd30	859f767e	1	0.999939	0.999900	pixels at x253-253,y45-45
+1613	ps2-layout	eb5248e3	62385775	1	0.999954	0.999926	pixels at x262-262,y39-39
+1631	ps2-layout	4695549d	d27738b2	1	0.999938	0.999893	pixels at x149-149,y39-39
+1653	ps2-layout	81f5b85e	5fdd9a3b	1	0.999994	0.999988	pixels at x253-253,y54-54
+1655	ps2-layout	45f9d32a	42769379	1	0.999917	0.999868	pixels at x128-128,y7-7
+1658	ps2-layout	6cd079d8	f8b78dca	1	0.999913	0.999853	pixels at x152-152,y16-16
+1670	ps2-layout	2e13ace8	3fb620b4	1	0.999918	0.999878	pixels at x300-300,y48-48
+1807	native-unstable	f94c2b66	00ecec2b	-	-	-	varies between native ASLR runs
+1871	ps2-layout	708bf8a1	6f362959	2	0.999330	0.999376	pixels at x253-254,y127-127
+1885	ps2-layout	f075cb82	d66642f3	1	0.999702	0.999696	pixels at x220-220,y107-107
+2005	ps2-layout	94c09b25	2722eabe	1	0.999998	0.999999	pixels at x125-125,y114-114
+2111	native-unstable	eb0d3ce5	87ecc08a	-	-	-	varies between native ASLR runs
+2503	ps2-layout	c930e523	c8fa7204	11	0.998895	0.998646	pixels at x209-225,y156-156

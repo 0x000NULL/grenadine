@@ -2,7 +2,8 @@
 
 Where recomp stands on the Doom target (TARGETS.md #5; design DECISIONS #56 and #60; port survey
 docs/doom-survey.md), measured before any M4.5 work. As with docs/gskit-baseline.md, this is a
-starting point and not a pass rate. It ends with the M4.5 work list.
+starting point and not a pass rate. It ends with the M4.5 work list. M4.5's checksum policy and
+gate (Play! == recomp on all 2702 frames; the 25 native differences per frame): docs/doom-gate.md.
 
 **Short answer: Doom already runs.** In both interpreter and translated mode, doomdemo.elf plays
 Freedoom Phase 2 DEMO1 to the end: 2702 frames, gametic 2664, exit 0. Its DGEND line (gametic,

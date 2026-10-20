@@ -1,0 +1,5 @@
+# Doom gate smoke (tools/doom-gate.py P6, DECISIONS #62): doom.elf, --pad-script tests/elf/doom/doom-menu.pad
+# (Start at field 300), --deterministic. Decoded-pixel sha256 of the 640x448 field dump (ssim.read_png RGB).
+# menu_400 was checked by eye on 2026-10-20: the Freedoom main menu (NEW GAME .. QUIT GAME, skull cursor) over
+# the title picture. A change of the real-clock timing (M4.5a) can move it: re-check the picture, then update.
+menu_400	d309c41294b8622c31798421393660015722e81f0ff98127afc3a7a6710666fc

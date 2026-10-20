@@ -12,6 +12,10 @@
 #                                        on heap addresses (out/doom-native/addrdep, compared with
 #                                        tests/elf/doom/doomdemo.addrdep); prints DOOM_NATIVE_OK
 #   tools/doom-native.sh freeze       -> as run, then (re)writes doomdemo.expected and doomdemo.addrdep
+#   tools/doom-native.sh dump F1,F2.. -> one ASLR-off run that also writes the 320x200 32-bit screen
+#                                        buffer of those DGFRAMEs to out/doom-native/dump/dg_NNNN.raw
+#                                        (doomgeneric_headless.c DG_DUMP_*); its DG lines must still
+#                                        equal doomdemo.expected; prints DOOM_NATIVE_DUMP_OK
 #
 # Needs tools/doom-fetch.sh first (archive + WAD in cache/doom/). On the host the script re-runs
 # itself in the build container; JOBS (default 3) caps the parallel compiles. NOBUILD=1 reuses
@@ -72,6 +76,15 @@ rundemo() {
     echo "doom-native: $1 exit $st, $(grep -c '^DGFRAME' "$1/dg.txt") frames, $(tail -n 1 "$1/dg.txt")"
     [ $st = 0 ] || { echo "doom-native: $1 failed"; tail -n 5 "$1/stderr"; exit 1; }
 }
+if [ "$MODE" = dump ]; then
+    [ -n "${2:-}" ] || { echo "doom-native: dump needs a frame list"; exit 2; }
+    rm -rf "$OUT/dump"; mkdir -p "$OUT/dump"
+    rundemo "$OUT/dumprun" "env DG_DUMP_DIR=$(pwd)/$OUT/dump DG_DUMP_FRAMES=$2 setarch -R"
+    cmp "$OUT/dumprun/dg.txt" "$EXPECTED" || { echo "doom-native: dumping run differs from $EXPECTED"; exit 1; }
+    echo "doom-native: dumped $(ls "$OUT/dump" | wc -l) frames to $OUT/dump; DG lines == $EXPECTED"
+    echo DOOM_NATIVE_DUMP_OK
+    exit 0
+fi
 # The reference: RUNS runs with address-space randomisation off (setarch -R); they must be
 # byte-identical. Then ASLR_RUNS runs with it on: frames whose CRC changes there read memory that
 # holds heap addresses (DECISIONS #60) and are listed in doomdemo.addrdep.

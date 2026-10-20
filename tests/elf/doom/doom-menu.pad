@@ -1,0 +1,3 @@
+# M4.5 doom gate smoke (tools/doom-gate.py): open the main menu in doom.elf
+300 0 start
+310 0 none
