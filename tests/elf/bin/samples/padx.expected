@@ -1,0 +1,24 @@
+libpadx sample - Using ROM XSIO2MAN and XPADMAN modules.
+Start this sample with 'free' as an argument to load sio2man.irx and padman.irx
+Example: ps2client execee host:padx_sample.elf free
+Controller (0) connected
+  ModeCurId      : 7 (DualShock)
+  ModeCurExId    : 7
+  ModeTable      : 4 7 
+  ModeTableNum   : 2
+  ModeCurOffs    : 1
+  NumOfAct       : 2
+  PressMode      : 1
+  EnterPressMode : 1
+Ready
+Controller (0) button(s) pressed: CROSS (Pressure: 255) 
+Controller (0) button(s) pressed: SQUARE (Pressure: 255) TRIANGLE (Pressure: 255) CIRCLE (Pressure: 255) 
+Controller (0) button(s) pressed: L1 (Start Little Motor) 
+Controller (0) button(s) pressed: L2 (Stop Little Motor) 
+Controller (0) button(s) pressed: L3 R1 (Start Big Motor) R2 (Stop Big Motor) R3 
+Controller (0) button(s) pressed: LEFT RIGHT UP DOWN START SELECT 
+Left Analog  X: 10
+Left Analog  X: 10
+Left Analog  Y: 250
+Right Analog X: 30
+Right Analog Y: 220

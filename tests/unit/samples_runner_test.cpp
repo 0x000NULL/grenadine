@@ -36,16 +36,22 @@ std::string read_file(const fs::path& path) {
 
 }  // namespace
 
-TEST_CASE("samples: parse_spec reads frames and host, ignores comments, rejects anything else") {
+TEST_CASE("samples: parse_spec reads frames, host and pad, ignores comments, rejects anything else") {
     Spec s;
     std::string err;
     REQUIRE(parse_spec("# a comment\nframes = 600   # trailing\n\nhost = host\n", "/base", s, err));
     CHECK(s.frames == 600);
     CHECK(s.host == fs::path("/base/host").lexically_normal());
 
+    CHECK(s.pad.empty());
+    REQUIRE(parse_spec("pad = padx.pad\n", "/base", s, err));  // M4.1: the pad script
+    CHECK(s.pad == fs::path("/base/padx.pad").lexically_normal());
+
     REQUIRE(parse_spec("", "/base", s, err));
     CHECK(s.frames == 0);
     CHECK(s.host.empty());
+    CHECK(s.pad.empty());
+    CHECK_FALSE(parse_spec("pad =\n", "/base", s, err));
 
     REQUIRE(parse_spec("frames=3\r\n", "/base", s, err));  // CRLF tolerated
     CHECK(s.frames == 3);

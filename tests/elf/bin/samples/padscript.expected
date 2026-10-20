@@ -1,0 +1,13 @@
+padscript: 2 modes (4 7), current 4
+padscript: DualShock, current 7, press mode 1
+start: mode 79 btns 0000 lx 80 ly 80 rx 80 ry 80 p 000000000000000000000000
+field 60: mode 79 btns 4000 lx 80 ly 80 rx 80 ry 80 p 000000000000ff0000000000
+field 62: mode 79 btns 4008 lx 80 ly 80 rx 80 ry 80 p 000000000000ff0000000000
+field 70: mode 79 btns 0000 lx 00 ly ff rx 40 ry c0 p 000000000000000000000000
+field 71: mode 79 btns 0000 lx 7f ly 80 rx 80 ry 80 p 000000000000000000000000
+field 90: mode 79 btns 0630 lx 80 ly 80 rx 80 ry 80 p ff00ff0000000000ff0000ff
+field 120: mode 79 btns 8001 lx 80 ly 80 rx 80 ry 80 p 00000000000000ff00000000
+field 150: mode 79 btns 3006 lx ff ly 00 rx ff ry 00 p 00000000ffff000000000000
+field 180: mode 79 btns 0000 lx 80 ly 80 rx 80 ry 80 p 000000000000000000000000
+field 230: mode 79 btns 09c0 lx 01 ly 02 rx 03 ry 04 p 00ff00ff0000000000ffff00
+padscript: done

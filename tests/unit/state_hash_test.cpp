@@ -181,7 +181,7 @@ TEST_CASE("state hash: RAM, scratchpad, GS and VU memories are in the hash; the 
     ps2::state_serialize(a, count_feed, &total);
     const std::size_t ctx_len = ctx_bytes(a).size();
     CHECK(total == ctx_len + 4 + kRamSize + 4 + kSprSize + 4 + 16 * 8 * 2 + 0x80 * 8 + 4 + 4 + 4096 + 4096 + 16384 + 16384 +
-                    4 + ps2::gs::kVramBytes + 4 * ps2::gs::transfer::kStateWords);
+                    4 + ps2::gs::kVramBytes + 4 * ps2::gs::transfer::kStateWords + 4 + 32);
 
     // Same guest content in a different allocation: same hash.
     Ctx* b = ctx_create();

@@ -26,6 +26,10 @@
 //      DSAX, DSAY, DIR, RRW, RRH, the rectangle cursor i, j, the stream bit accumulator (low
 //      word, high word), its bit count, and the local->host "not fully read" flag
 //      (ps2/gs/transfer.h). Rasterizer state joins this item at M3.5.
+//   7. "PAD1" then the SHA-256 (32 bytes) of the installed pad script's bytes, or 32 zero bytes
+//      without one (M4.1, ps2/iop/pad.h input_digest, DECISIONS #54): the script is an input of
+//      the run, so two runs with different scripts never share a hash by accident, even before
+//      the guest reads the pad.
 // The 4-byte tags keep a component from sliding into its neighbour.
 //
 // Reading the state has no side effects (CSR is computed with gs::csr_read, which does not sync
@@ -41,7 +45,7 @@ namespace ps2 {
 /// Receives the serialized state in pieces (any sizes). `user` is the caller's pointer.
 using StateFeed = void (*)(void* user, const u8* data, std::size_t len);
 
-/// Feeds items 1-6 above, in order, to `feed`.
+/// Feeds items 1-7 above, in order, to `feed`.
 void state_serialize(const recomp::rt::Ctx* ctx, StateFeed feed, void* user);
 
 /// Item 1 alone (the architectural Ctx fields), for tests and the field list's own checks.

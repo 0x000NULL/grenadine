@@ -1,0 +1,41 @@
+Hi!
+Very welcome to this small and stupid pad test application
+Hope you will find the source useful though =)
+Please, use & abuse the code, but I would not mind 
+a small greeting when you do :)
+I myself would like to leave a special thanks to Gustavo S:
+Without your psx2lib this would've been impossible
+
+                                                 - pukko
+
+PortMax: 2
+SlotMax: 1
+The device has 2 modes
+( 4 7 )It is currently using mode 4
+Enabling dual shock functions
+Please wait, pad(0,0) is in state EXECCMD
+Pad OK!
+infoPressMode: 1
+enterPressMode: 1
+Please wait, pad(0,0) is in state EXECCMD
+Pad OK!
+# of actuators: 2
+padSetActAlign: 1
+Please wait, pad(0,0) is in state EXECCMD
+Pad OK!
+LEFT
+DOWN
+RIGHT
+UP
+START
+R3
+L3
+SELECT
+SQUARE
+CROSS - Enter press mode
+CIRCLE - Exit press mode
+TRIANGLE (press mode disabled, see code)
+R1 - Start little engine
+L1 - Stop little engine
+R2
+L2

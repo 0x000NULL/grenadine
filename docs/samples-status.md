@@ -11,7 +11,7 @@ Regenerate:
     recomp verify --determinism <binary> [--runs 3] [--frames N] [--no-translate] [--host-dir <dir>]
 
 `make check` runs interp mode as ctest `samples_gate`, which fails when the number of passing
-samples drops below `tests/elf/bin/samples/FLOOR` (**10**, every sample). Translated mode takes
+samples drops below `tests/elf/bin/samples/FLOOR` (**13**, every sample; 10 until M4.1 added pad, padx and padscript, docs/pad-script.md). Translated mode takes
 far longer (a fixed-point profile loop per sample) and is run by hand for this report.
 
 ## 1. Determinism audit (M2.5)

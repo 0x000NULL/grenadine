@@ -86,6 +86,14 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
     COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
             -DOUT=${CMAKE_BINARY_DIR}/e2e/gskit_locks -P ${CMAKE_SOURCE_DIR}/tests/e2e/gskit_locks.cmake)
   set_tests_properties(e2e_gskit_locks PROPERTIES LABELS e2e TIMEOUT 900)
+  # Scripted pad input (STATUS.md M4.1): padscript.elf + padscript.pad -> stdout == padscript.expected,
+  # interpreter and translated (tests/e2e/pad_script.cmake, docs/pad-script.md).
+  foreach(_pad_mode interp translated)
+    add_test(NAME e2e_pad_script_${_pad_mode}
+      COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
+              -DMODE=${_pad_mode} -DOUT=${CMAKE_BINARY_DIR}/e2e/pad_script -P ${CMAKE_SOURCE_DIR}/tests/e2e/pad_script.cmake)
+    set_tests_properties(e2e_pad_script_${_pad_mode} PROPERTIES LABELS e2e TIMEOUT 1200)
+  endforeach()
   # Samples floor (STATUS.md M2.5/M2.6): `recomp verify --samples` in interp mode over every
   # tests/elf/bin/samples/<name>.elf with a .run spec: 3 --deterministic runs with identical
   # hash.json, stdout == .expected where one is frozen; fails below tests/elf/bin/samples/FLOOR.

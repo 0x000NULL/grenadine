@@ -1,0 +1,15 @@
+# Pad script for ps2sdk's rpc/padx sample (rom0:XPADMAN, libpadx; format: docs/pad-script.md).
+# The sample prints newly pressed buttons (face buttons with their pressure) and, on every
+# field, each stick axis that is <= 50 or >= 200.
+60  0 cross
+61  0 none
+70  0 square+triangle+circle
+80  0 l1                         # start the little motor
+90  0 l2                         # stop it
+100 0 r1+r2+l3+r3
+110 0 start+select+up+down+left+right
+120 0 none 10 128 128 128        # left X far left: printed while held
+122 0 none
+130 0 none 128 250 30 220        # left Y, right X, right Y
+131 0 none
+140 1 cross                      # port 1 has no controller: no effect

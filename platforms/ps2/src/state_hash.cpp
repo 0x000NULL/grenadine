@@ -4,6 +4,7 @@
 #include "ps2/gs.h"
 #include "ps2/gs/local_memory.h"
 #include "ps2/gs/transfer.h"
+#include "ps2/iop/pad.h"
 
 namespace ps2 {
 
@@ -116,6 +117,9 @@ void state_serialize(const Ctx* ctx, StateFeed feed, void* user) {
     u32 trx[gs::transfer::kStateWords];
     gs::transfer::serialize(trx);
     for (const u32 v : trx) w.u32le(v);
+
+    w.tag("PAD1");
+    w.bytes(iop::pad::input_digest(), 32);
 }
 
 }  // namespace ps2

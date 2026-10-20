@@ -31,7 +31,7 @@ struct Env {
     Ctx* ctx = ctx_create();
     Env() { ps2::kernel_reset(); }
     ~Env() {
-        pad::set_button_source(nullptr, nullptr);
+        pad::set_input_source(nullptr, nullptr);
         ps2::kernel_reset();
         ctx_destroy(ctx);
     }
@@ -248,12 +248,19 @@ TEST_CASE("iop: LOADFILE resolves rom0:/host: names against the HLE table and re
 // ------------------------------------------------------------------------------ padman
 namespace {
 u16 g_pressed = 0;
+u8 g_axes[4] = {0x80, 0x80, 0x80, 0x80};  // lx ly rx ry
 u64 g_asked_frame = 0;
 int g_asked_port = -1;
-u16 source(int port, u64 frame, void*) {
+pad::PortState source(int port, u64 frame, void*) {
     g_asked_port = port;
     g_asked_frame = frame;
-    return g_pressed;
+    pad::PortState s;
+    s.buttons = g_pressed;
+    s.lx = g_axes[0];
+    s.ly = g_axes[1];
+    s.rx = g_axes[2];
+    s.ry = g_axes[3];
+    return s;
 }
 }  // namespace
 
@@ -337,7 +344,11 @@ TEST_CASE("iop: padman rom0:PADMAN protocol - open, STABLE, no buttons, commands
 
     // The button source is asked once per field with the field number; pressed = active low.
     g_pressed = pad::kCross | pad::kLeft;
-    pad::set_button_source(source, nullptr);
+    g_axes[0] = 0x10;  // lx
+    g_axes[1] = 0x20;  // ly
+    g_axes[2] = 0xE0;  // rx
+    g_axes[3] = 0xF0;  // ry
+    pad::set_input_source(source, nullptr);
     field(c, 5);
     CHECK(g_asked_port == 0);
     CHECK(g_asked_frame == 5u);
@@ -347,6 +358,12 @@ TEST_CASE("iop: padman rom0:PADMAN protocol - open, STABLE, no buttons, commands
     CHECK(mem_read8(c, h3 + 8 + 8 + 1) == 0xFF);  // left pressure
     CHECK(mem_read8(c, h3 + 8 + 8 + 6) == 0xFF);  // cross pressure
     CHECK(mem_read8(c, h3 + 8 + 8 + 0) == 0x00);  // right released
+    // Sticks in padButtonStatus order rjoy_h, rjoy_v, ljoy_h, ljoy_v (DualShock mode).
+    CHECK(mem_read8(c, h3 + 12) == 0xE0);
+    CHECK(mem_read8(c, h3 + 13) == 0xF0);
+    CHECK(mem_read8(c, h3 + 14) == 0x10);
+    CHECK(mem_read8(c, h3 + 15) == 0x20);
+    g_axes[0] = g_axes[1] = g_axes[2] = g_axes[3] = 0x80;
 
     // The per-field write is wired into the event service (every VBLANK start is an event).
     g_pressed = 0;
@@ -407,17 +424,37 @@ TEST_CASE("iop: padman XPADMAN protocol - INIT, open, the 128-byte pad area libp
     CHECK(mem_read8(c, h + 1) == 0x41);
     CHECK(mem_read16(c, h + 2) == 0xFFFFu);
 
+    // The source's sticks show only in DualShock mode: digital reports them centred.
+    g_pressed = pad::kStart;
+    g_axes[0] = 0x00;
+    g_axes[1] = 0xFF;
+    g_axes[2] = 0x40;
+    g_axes[3] = 0xC0;
+    pad::set_input_source(source, nullptr);
+    field(c, 2);
+    const u32 hd = newest_new(c, kPadArea);
+    CHECK(hd != h);
+    CHECK(mem_read16(c, hd + 2) == static_cast<u16>(~pad::kStart));
+    CHECK(mem_read32(c, hd + 4) == 0x80808080u);
     pad_cmd(c, p, 0x06, 0, 0, 1, 3);  // SET_MMODE dualshock, lock
     CHECK(recv_word(c, 5) == 1);
-    field(c, 2);
+    field(c, 3);
     const u32 h2 = newest_new(c, kPadArea);
-    CHECK(h2 != h);
+    CHECK(h2 == h);
     CHECK(mem_read8(c, h2 + 0x65) == 0x73);
+    CHECK(mem_read16(c, h2 + 2) == static_cast<u16>(~pad::kStart));
+    CHECK(mem_read8(c, h2 + 4) == 0x40);  // rjoy_h
+    CHECK(mem_read8(c, h2 + 5) == 0xC0);  // rjoy_v
+    CHECK(mem_read8(c, h2 + 6) == 0x00);  // ljoy_h
+    CHECK(mem_read8(c, h2 + 7) == 0xFF);  // ljoy_v
+    CHECK(mem_read8(c, h2 + 8) == 0x00);  // no pressure bytes outside pressure mode
+    g_pressed = 0;
+    g_axes[0] = g_axes[1] = g_axes[2] = g_axes[3] = 0x80;
     CHECK(mem_read8(c, h2 + 0x69) == 1);  // modeCurOffs -> modeTable[1] = 7
     CHECK(mem_read8(c, h2 + 0x6E) == 3);  // locked
     // A locked pad ignores a mode change that does not unlock it.
     pad_cmd(c, p, 0x06, 0, 0, 0, 3);
-    field(c, 3);
+    field(c, 4);
     CHECK(mem_read8(c, newest_new(c, kPadArea) + 0x65) == 0x73);
     pad_cmd(c, p, 0x0C);  // GET_PORTMAX
     CHECK(recv_word(c, 3) == 2);

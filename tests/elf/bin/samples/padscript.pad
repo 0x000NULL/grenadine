@@ -1,0 +1,13 @@
+# Pad script for the own program tests/elf/ee/padscript.c (format: docs/pad-script.md).
+# <frame> <port> <buttons> [lx ly rx ry]; a line holds until that port's next line.
+# padscript's setup (open, DualShock, pressure mode) is over long before frame 60.
+60  0 cross
+62  0 cross+start                 # hold cross, add start
+70  0 none 0 255 0x40 0xc0       # release, sticks: left stick down-left, right stick
+71  0 none 0x7f 0x80 0x80 0x80   # one axis off centre by one
+90  0 up+right+l1+r2
+120 0 0x8001                     # square + select as a mask
+150 0 triangle+circle+l3+r3 255 0 255 0
+180 0 none
+200 1 cross                      # port 1 has no controller: no effect
+230 0 down+left+l2+r1 1 2 3 4

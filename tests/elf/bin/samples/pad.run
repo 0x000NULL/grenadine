@@ -1,0 +1,5 @@
+# ps2sdk rpc/pad (rom0:SIO2MAN + rom0:PADMAN, libpad; never ends: its main loop polls the pad
+# without waiting) driven by pad.pad (M4.1, docs/pad-script.md). 120 fields: the setup (modes,
+# DualShock lock, pressure mode, actuators) and every scripted press.
+frames = 120
+pad = pad.pad

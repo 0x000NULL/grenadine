@@ -1,13 +1,28 @@
 // HLE padman: the controllers the guest sees (M3.3, DECISIONS.md). The RPC protocol and the pad
-// areas are platforms/ps2/src/iop/padman.cpp; this header is the input side.
+// areas are platforms/ps2/src/iop/padman.cpp; this header is the input side (M4.1).
 //
 // Port 0 has a DualShock 2 (mode table {digital 4, DualShock 7}, starts digital like the real
 // pad, 2 actuators, pressure-sensitive buttons), port 1 has nothing (state DISCONN). No
 // multitap: one slot per port. Once per VBLANK start padman writes the state of every open pad
-// into its EE pad area; the buttons of that write come from the button source below, asked
-// once per port per field with the field number (clock::vblank_starts), so a scripted source
-// (M4) is a pure function of the virtual clock and the run stays deterministic.
+// into its EE pad area; that state comes from the input source below, asked once per port per
+// field with the field number (clock::vblank_starts), so a scripted source is a pure function of
+// the virtual clock and the run stays deterministic.
+//
+// Where the state lands (libpad's struct padButtonStatus, the data[] padRead copies):
+//   btns (bytes 2-3, active low) always; rjoy_h, rjoy_v, ljoy_h, ljoy_v (bytes 4-7) from the
+//   source in DualShock / pressure mode, 0x80 (centred) in digital mode; the 12 pressure bytes
+//   (8-19: right, left, up, down, triangle, circle, cross, square, l1, r1, l2, r2) in pressure
+//   mode only, 0xFF for a pressed button and 0x00 for a released one (DECISIONS #54).
+//
+// Two sources exist (DECISIONS #54):
+//   * the pad script (`--pad-script <file>`, docs/pad-script.md): parse_script / load_script_file;
+//     its bytes' SHA-256 enters the state hash (ps2/state_hash.h item 7, input_digest());
+//   * live host input (enable_live_input, Windows only: XInput pad 0 merged with the keyboard),
+//     used only without a script and without --deterministic.
 #pragma once
+#include <string>
+#include <vector>
+
 #include "common/types.h"
 
 namespace ps2::iop::pad {
@@ -35,11 +50,56 @@ enum Button : u16 {
     kSquare = 0x8000,
 };
 
-/// Pressed-button mask of `port` for field `frame`. Called during the per-field update only.
-using ButtonSource = u16 (*)(int port, u64 frame, void* user);
+inline constexpr u8 kAxisCentre = 0x80;
 
-/// Installs the button source; nullptr (the default) means nothing is ever pressed. Sticks and
-/// pressure values stay centred / released until M4 extends this.
-void set_button_source(ButtonSource source, void* user);
+/// One controller's input for one field. Axes: 0x00 = left / up, 0x80 = centre, 0xFF = right /
+/// down (DualShock convention).
+struct PortState {
+    u16 buttons = 0;  // pressed mask, Button bits
+    u8 lx = kAxisCentre, ly = kAxisCentre, rx = kAxisCentre, ry = kAxisCentre;
+    bool operator==(const PortState&) const = default;
+};
+
+/// Input of `port` for field `frame`. Called during the per-field update only.
+using InputSource = PortState (*)(int port, u64 frame, void* user);
+
+/// Installs the input source; nullptr (the default) means nothing pressed, sticks centred. The
+/// source survives kernel_reset (it is configuration, like the SIO sink).
+void set_input_source(InputSource source, void* user);
+
+// ------------------------------------------------------------------------- pad script
+/// A parsed pad script: per port, the changes in strictly increasing frame order. The state of
+/// a port at frame f is that of its last change with frame <= f (neutral before the first).
+struct Script {
+    struct Change {
+        u64 frame = 0;
+        PortState state;
+    };
+    std::vector<Change> port[kPorts];
+};
+
+/// Parses the text format of docs/pad-script.md. False with a message naming the line on any
+/// malformed line (`error` = "line N: ...").
+bool parse_script(const std::string& text, Script& out, std::string& error);
+
+/// The state of `port` at `frame` (pure function of the script).
+PortState script_state(const Script& script, int port, u64 frame);
+
+/// Reads and parses `path`, installs it as the input source and records the SHA-256 of its bytes
+/// as input_digest(). False with `error` (file unreadable or a parse error); nothing changes then.
+bool load_script_file(const std::string& path, std::string& error);
+
+/// Removes an installed script: the source goes back to nullptr and the digest to zero.
+void clear_script();
+
+/// SHA-256 of the installed script's bytes; 32 zero bytes when no script is installed.
+const u8* input_digest();
+
+// --------------------------------------------------------------------------- live input
+/// Windows (_WIN32): installs the live source for port 0 - XInput controller 0 (xinput1_4.dll,
+/// else xinput1_3 / xinput9_1_0, loaded at run time; none present = keyboard only) merged with
+/// the keyboard (GetAsyncKeyState; key map in docs/pad-script.md). Returns true when installed.
+/// Elsewhere: does nothing and returns false (there is no window or input device).
+bool enable_live_input();
 
 }  // namespace ps2::iop::pad

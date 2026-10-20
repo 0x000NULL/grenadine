@@ -1,0 +1,4 @@
+# Own program tests/elf/ee/padscript.c driven by padscript.pad (M4.1, docs/pad-script.md); it
+# reads the pad once per field and exits at field 240 (300 fields is only a guard).
+frames = 300
+pad = padscript.pad

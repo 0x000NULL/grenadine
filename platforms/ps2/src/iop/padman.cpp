@@ -71,7 +71,7 @@ PadState& P() {
     return s;
 }
 
-pad::ButtonSource g_source = nullptr;
+pad::InputSource g_source = nullptr;
 void* g_source_user = nullptr;
 
 bool connected(int port) { return port == 0; }
@@ -81,18 +81,29 @@ u8 mode_id(const Port& p) {
     return p.pressure ? kIdPressure : kIdDualShock;
 }
 
-u16 pressed(int port, u64 field) { return g_source ? g_source(port, field, g_source_user) : 0; }
+pad::PortState input(int port, u64 field) {
+    return g_source ? g_source(port, field, g_source_user) : pad::PortState{};
+}
 
-/// data[32] of both layouts (padButtonStatus as libpad's padRead copies it).
-void fill_data(u8* d, const Port& p, u16 buttons) {
+/// data[32] of both layouts (padButtonStatus as libpad's padRead copies it): ok, mode id, btns
+/// (active low), rjoy_h, rjoy_v, ljoy_h, ljoy_v, 12 pressure bytes, 12 unknown (0).
+void fill_data(u8* d, const Port& p, const pad::PortState& in) {
+    const u16 buttons = in.buttons;
     std::memset(d, 0, 32);
     d[0] = 0;
     d[1] = mode_id(p);
     const u16 active_low = static_cast<u16>(~buttons);
     d[2] = static_cast<u8>(active_low);
     d[3] = static_cast<u8>(active_low >> 8);
-    for (int i = 4; i < 8; ++i) d[i] = 0x80;  // sticks centred
-    if (p.pressure) {
+    if (p.analog) {  // DualShock / pressure mode: the sticks; digital mode reports them centred
+        d[4] = in.rx;
+        d[5] = in.ry;
+        d[6] = in.lx;
+        d[7] = in.ly;
+    } else {
+        for (int i = 4; i < 8; ++i) d[i] = pad::kAxisCentre;
+    }
+    if (p.analog && p.pressure) {  // pressure mode (0x79)
         // Pressure bytes (padButtonStatus order): right, left, up, down, triangle, circle, cross,
         // square, l1, r1, l2, r2; 0xFF when pressed, 0 released.
         static constexpr u16 kOrder[12] = {pad::kRight, pad::kLeft, pad::kUp,  pad::kDown,
@@ -109,7 +120,7 @@ void put16(u8* b, u32 off, u16 v) { std::memcpy(b + off, &v, 2); }
 void write_area(Ctx* ctx, int index, u64 field) {
     Port& p = P().port[index];
     const bool dev = connected(index);
-    const u16 buttons = dev ? pressed(index, field) : 0;
+    const pad::PortState in = dev ? input(index, field) : pad::PortState{};
     ++p.frame;
     p.written_field = field;
     if (p.proto == Proto::Old) {
@@ -119,7 +130,7 @@ void write_area(Ctx* ctx, int index, u64 field) {
         b[0x05] = kReqComplete;
         b[0x06] = dev ? 1 : 0;  // ok
         if (dev)
-            fill_data(b + 0x08, p, buttons);
+            fill_data(b + 0x08, p, in);
         else
             std::memset(b + 0x08, 0xFF, 32);
         put32(b, 0x28, dev ? 32u : 0u);  // length
@@ -129,7 +140,7 @@ void write_area(Ctx* ctx, int index, u64 field) {
     } else {
         u8 b[128] = {};
         if (dev)
-            fill_data(b + 0x00, p, buttons);
+            fill_data(b + 0x00, p, in);
         else
             std::memset(b + 0x00, 0xFF, 32);
         std::memset(b + 0x28, 0xFF, 8);  // actAlignData: no motor mapped
@@ -337,7 +348,7 @@ void pad_sync(Ctx* ctx) {
 void pad_reset() { P() = PadState{}; }
 
 // ------------------------------------------------------------------------- input side
-void pad::set_button_source(ButtonSource source, void* user) {
+void pad::set_input_source(InputSource source, void* user) {
     g_source = source;
     g_source_user = user;
 }

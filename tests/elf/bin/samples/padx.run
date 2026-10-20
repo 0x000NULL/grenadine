@@ -1,0 +1,4 @@
+# ps2sdk rpc/padx (rom0:XSIO2MAN + rom0:XPADMAN, libpadx; never ends, waits for VBLANK each
+# round) driven by padx.pad (M4.1, docs/pad-script.md). 180 fields: the setup and every press.
+frames = 180
+pad = padx.pad

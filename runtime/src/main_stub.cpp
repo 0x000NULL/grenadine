@@ -21,6 +21,11 @@
 // cycle budget, and there is no vsync pacing to switch off yet; the flag records the promise,
 // turns the state hash on and prints the final SHA-256s to stderr. --hash-out <path> (implies
 // --deterministic) also writes hash.json there: per-frame and final hashes, recomp/state_hash.h.
+// --pad-script <file> (M4.1): the guest's pad input, scripted per frame (platforms/ps2, ps2/iop/pad.h;
+// format docs/pad-script.md); a malformed file is reported and the binary exits 2 before the guest
+// starts. The script's bytes enter the state hash. Without a script and without --deterministic
+// the platform's live host input is used where it exists (Windows: XInput + keyboard); a
+// deterministic run without a script has no input at all (nothing pressed, sticks centred).
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +38,7 @@
 #include "ps2/events.h"
 #include "ps2/gs/display.h"
 #include "ps2/iop/fileio.h"
+#include "ps2/iop/pad.h"
 #include "ps2/mmio.h"
 #include "recomp/abi.h"
 #include "recomp/ctx.h"
@@ -65,7 +71,8 @@ constexpr recomp::u32 kInitialSp = 0x02000000u - 16;
 void usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s [--headless] [--frames N] [--trace <path>] [--dump-dir <dir>] "
-                 "[--dump-frames a,b,c] [--host-dir <dir>] [--no-translate] [--deterministic] [--hash-out <path>]\n",
+                 "[--dump-frames a,b,c] [--host-dir <dir>] [--no-translate] [--deterministic] [--hash-out <path>]\n"
+                 "       [--pad-script <file>]\n",
                  argv0);
 }
 
@@ -158,6 +165,7 @@ int main(int argc, char** argv) {
     const char* hash_out = nullptr;
     const char* dump_dir = nullptr;
     const char* dump_frames_arg = nullptr;
+    const char* pad_script = nullptr;
     bool deterministic = false;
     bool translate = true;
     for (int i = 1; i < argc; ++i) {
@@ -170,7 +178,8 @@ int main(int argc, char** argv) {
             deterministic = true;
         } else if (std::strcmp(a, "--frames") == 0 || std::strcmp(a, "--dump-dir") == 0 ||
                    std::strcmp(a, "--trace") == 0 || std::strcmp(a, "--host-dir") == 0 ||
-                   std::strcmp(a, "--hash-out") == 0 || std::strcmp(a, "--dump-frames") == 0) {
+                   std::strcmp(a, "--hash-out") == 0 || std::strcmp(a, "--dump-frames") == 0 ||
+                   std::strcmp(a, "--pad-script") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "recomp: %s needs an argument\n", a);
                 usage(argv[0]);
@@ -193,6 +202,7 @@ int main(int argc, char** argv) {
             }
             if (std::strcmp(a, "--dump-dir") == 0) dump_dir = value;
             if (std::strcmp(a, "--dump-frames") == 0) dump_frames_arg = value;
+            if (std::strcmp(a, "--pad-script") == 0) pad_script = value;
         } else {
             std::fprintf(stderr, "recomp: unknown option %s\n", a);
             usage(argv[0]);
@@ -215,6 +225,16 @@ int main(int argc, char** argv) {
             if (!ps2::iop::fileio::set_host_root(root, &error))
                 std::fprintf(stderr, "recomp: no host: directory (%s); host: paths fail with -ENODEV\n", error.c_str());
         }
+    }
+
+    if (pad_script) {
+        std::string error;
+        if (!ps2::iop::pad::load_script_file(pad_script, error)) {
+            std::fprintf(stderr, "recomp: --pad-script: %s\n", error.c_str());
+            return 2;
+        }
+    } else if (!deterministic) {
+        ps2::iop::pad::enable_live_input();
     }
 
     FrameDump dump;

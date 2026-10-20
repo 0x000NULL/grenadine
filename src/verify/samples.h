@@ -7,6 +7,8 @@
 //   frames = N    `--frames N` for every run (0 or absent = until the guest exits)
 //   host = <dir>  the host: directory, relative to <dir>; every run gets a fresh copy of it
 //                 (absent = a fresh empty directory)
+//   pad = <file>  `--pad-script <file>` (relative to <dir>; M4.1, docs/pad-script.md) for every run,
+//                 the profile runs of a translated build included (absent = no input)
 // Any other key is an error. <dir>/<name>.expected, when it exists, is the expected stdout (byte
 // for byte, LF, nothing normalised).
 //
@@ -39,6 +41,7 @@ using autotests::Mode;
 struct Spec {
     std::uint64_t frames = 0;
     std::filesystem::path host;  // absolute or empty
+    std::filesystem::path pad;   // pad script; absolute or empty
 };
 
 /// Parses a .run file's text. `base` resolves a relative `host`. False with `error` on an unknown

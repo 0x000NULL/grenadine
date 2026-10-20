@@ -1,0 +1,16 @@
+# Pad script for ps2sdk's rpc/pad sample (rom0:PADMAN, libpad; format: docs/pad-script.md).
+# The sample prints each newly pressed button; CROSS enters and CIRCLE leaves pressure mode, and
+# while pressure mode is on a pressed triangle prints its pressure on every read, so triangle
+# comes only after CIRCLE.
+60 0 left+down
+62 0 right+up
+64 0 start+r3+l3+select
+66 0 square
+68 0 cross                       # padEnterPressMode
+70 0 circle                      # padExitPressMode
+72 0 triangle                    # pressure mode is off: printed once
+74 0 r1                          # padSetActDirect: start the little engine
+76 0 l1                          # stop it
+78 0 r2+l2
+80 0 none 128 128 250 128        # rjoy_h > 0xf0: the sample starts the engine, prints nothing
+82 0 none

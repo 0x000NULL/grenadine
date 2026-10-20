@@ -151,8 +151,14 @@ bool parse_spec(const std::string& text, const fs::path& base, Spec& out, std::s
                 return false;
             }
             s.host = (base / value).lexically_normal();
+        } else if (key == "pad") {
+            if (value.empty()) {
+                error = "line " + std::to_string(line_no) + ": pad needs a pad script file";
+                return false;
+            }
+            s.pad = (base / value).lexically_normal();
         } else {
-            error = "line " + std::to_string(line_no) + ": unknown key '" + key + "' (frames, host)";
+            error = "line " + std::to_string(line_no) + ": unknown key '" + key + "' (frames, host, pad)";
             return false;
         }
         if (end == text.size()) break;
@@ -219,6 +225,10 @@ std::vector<Result> run_all(const Options& opts, const fs::path& recomp_root, st
                     fs::copy(spec.host, profile_host, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
                 }
                 bp.profile_args = {"--host-dir", slashes(fs::absolute(profile_host, ec))};
+                if (!spec.pad.empty()) {
+                    bp.profile_args.push_back("--pad-script");
+                    bp.profile_args.push_back(slashes(fs::absolute(spec.pad, ec)));
+                }
                 const auto t0 = std::chrono::steady_clock::now();
                 const autotests::BuildOutcome b = autotests::build_elf(smp.elf, mode, work / "build", bp);
                 r.build_seconds = seconds_since(t0);
@@ -237,6 +247,7 @@ std::vector<Result> run_all(const Options& opts, const fs::path& recomp_root, st
                     d.frames = spec.frames;
                     d.no_translate = mode == Mode::Interp;
                     d.host_dir = spec.host;
+                    if (!spec.pad.empty()) d.extra_args = {"--pad-script", slashes(fs::absolute(spec.pad, ec))};
                     d.timeout_seconds = opts.timeout_seconds;
                     d.jobs = opts.jobs;
                     const auto t1 = std::chrono::steady_clock::now();
