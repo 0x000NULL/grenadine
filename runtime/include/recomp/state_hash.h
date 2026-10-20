@@ -25,10 +25,11 @@
 // behaved identically.
 //
 // Which runs must agree: every run of one binary in one mode (interpreter or translated) with the
-// same options and the same host: directory contents. Interrupts land at different instructions
-// in the two modes (DECISIONS.md #20), so the state and the stdout timing differ between modes;
-// only the final stdout_sha256 of a program whose output does not depend on timing is expected to
-// match across modes.
+// same options and the same host: directory contents. Since M4.5 (DECISIONS.md #61) translated
+// code also reads devices and takes events (interrupts, the per-field records, the --frames stop)
+// at the interpreter's instruction, so both modes of one build are expected to write the same
+// hash.json apart from its "mode" (tests/e2e/clock_modes.cmake requires it; until M4.5 they
+// differed, #20).
 #pragma once
 #include <cstddef>
 #include <string>

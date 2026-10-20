@@ -28,9 +28,12 @@
 // 7 = memory decode (M3.3, DECISIONS #30): the UCAB alias 0x3xxxxxxx is RAM (addr & 0x0FFFFFFF),
 // no longer the MMIO window; only segments 0x1/0x9/0xB reach MMIO (0x5/0xD/0xF and the non-spr
 // part of 0x7 are unmapped). Ctx unchanged.
+// 8 = MMIO at the instruction's cycle (M4.5, DECISIONS #61): the rt::mem_* helpers take a
+// trailing `pending` cycle count (rt::MmioClock) and ps2::dmac::cpcond0 a second argument;
+// generated code passes its block's cycles so far to both. Ctx unchanged.
 #pragma once
 
 namespace recomp::rt {
-inline constexpr unsigned kAbiVersion = 7;
+inline constexpr unsigned kAbiVersion = 8;
 unsigned abi_version();
 }  // namespace recomp::rt

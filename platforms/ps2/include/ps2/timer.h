@@ -25,8 +25,9 @@
 //     period is COMP + 1 ticks. A counter above COMP runs up to 0xFFFF and overflows first.
 //   * The FFFF -> 0 step is an overflow also when ZRET produced it (COMP = 0xFFFF).
 //   * The gate (MODE bit 2) is not modelled: a gated timer counts as if ungated (logged once).
-//   * An MMIO access in translated code sees ctx->cycles as of its block start (the block's own
-//     cycles are added at its end), the interpreter's the exact instruction.
+//   * An MMIO access sees the cycle of its instruction in both modes: translated code passes its
+//     block's cycles so far to the memory helpers (rt::MmioClock, DECISIONS #61; until M4.5 it
+//     saw the cycle of its block start).
 // State is process-wide, like the kernel HLE (reset by kernel_reset()).
 #pragma once
 #include "common/types.h"

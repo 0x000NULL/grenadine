@@ -1068,8 +1068,8 @@ TEST_CASE("vu0: the emitter calls the interpreter's helper with the same operand
         {XFER(c2::QMTC2, 2, 1, true), "ctx->vf[1] = ctx->gpr[2];"},
         {XFER(c2::CFC2, 2, 16), "ctx->gpr[2].d[0] = ops::sext32(ops::cfc2(ctx->vi, 16u));"},
         {XFER(c2::CTC2, 2, 21), "ops::ctc2(ctx->vi, 21u, u32(ctx->gpr[2].d[0]));"},
-        {LQC2(1, 4, 16), "ctx->vf[1] = rt::mem_read128(ctx, ea);"},
-        {SQC2(1, 4, -16), "rt::mem_write128(ctx, ea, ctx->vf[1]);"},
+        {LQC2(1, 4, 16), "ctx->vf[1] = rt::mem_read128(ctx, ea, "},  // + the block's cycles so far (#61)
+        {SQC2(1, 4, -16), "rt::mem_write128(ctx, ea, ctx->vf[1], "},
         {kVnop, "// 0x00300000: 4a0002ff"},
         {S2(s2::VWAITQ, 0, 0, 0), "// 0x00300000: 4a0003bf"},
     };
@@ -1082,7 +1082,7 @@ TEST_CASE("vu0: the emitter calls the interpreter's helper with the same operand
     CHECK(has(emit_words({LQC2(1, 4, 16)}), "const u32 ea = u32(ctx->gpr[4].d[0]) + 16u;"));
     const std::string sq = emit_words({SQC2(1, 4, -16)});
     CHECK(has(sq, "const u32 ea = u32(ctx->gpr[4].d[0]) + u32(-16);"));
-    CHECK(has(sq, "if (ctx->exited) {"));  // a store may hit the debug exit port
+    CHECK(has(sq, "if (ctx->exited || ctx->cycles + "));  // the debug exit port, or an event made due (#61)
     // Order inside VLQD: decrement, then load through the new address; VLQI the other way.
     const std::string lqd = emit_words({S2(s2::VLQD, 0xF, 3, 2)});
     CHECK(lqd.find("ops::vi_dec") < lqd.find("ops::vu0_load"));

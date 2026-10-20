@@ -76,54 +76,83 @@ inline bool mem_is_mmio(u32 addr) {
     return ((kMmioSegments >> (addr >> 28)) & 1u) != 0 && (addr & kPhysMask) < kBiosBase;
 }
 
+/// The clock an MMIO access sees. Every device behind the dispatcher is a function of
+/// ctx->cycles (timers, INTC, GS CSR, DMAC completions; ps2/clock.h). The interpreter adds each
+/// instruction's cycles before executing it, so its accesses see the exact cycle. Translated
+/// code adds its block's cycles only at the block's exits, so it passes `pending` = the block's
+/// cycles up to and including the accessing instruction (as for ops::cop0_mfc0), and the access
+/// runs with ctx->cycles advanced by that much, then restored (the block's exit adds it for
+/// good). Both modes therefore read and write devices at the same cycle (DECISIONS #61). The
+/// RAM / scratchpad fast path never looks at `pending`; the interpreter and host code pass 0.
+struct MmioClock {
+    MmioClock(Ctx* c, u32 p) : ctx(c), pending(p) { ctx->cycles += pending; }
+    ~MmioClock() { ctx->cycles -= pending; }
+    MmioClock(const MmioClock&) = delete;
+    MmioClock& operator=(const MmioClock&) = delete;
+    Ctx* ctx;
+    u32 pending;
+};
+
 // ---------------------------------------------------------------------------------- reads
 
-inline u8 mem_read8(Ctx* ctx, u32 addr) {
+inline u8 mem_read8(Ctx* ctx, u32 addr, u32 pending = 0) {
     if (u8* p = mem_host_ptr(ctx, addr, 1)) return *p;
     const u32 phys = addr & kPhysMask;
-    if (mem_is_mmio(addr)) return ps2::mmio_read8(ctx, phys);
+    if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
+        return ps2::mmio_read8(ctx, phys);
+    }
     mem_log_unmapped(addr, false);
     return 0;
 }
 
-inline u16 mem_read16(Ctx* ctx, u32 addr) {
+inline u16 mem_read16(Ctx* ctx, u32 addr, u32 pending = 0) {
     if (u8* p = mem_host_ptr(ctx, addr, 2)) {
         u16 v;
         std::memcpy(&v, p, sizeof v);
         return v;
     }
     const u32 phys = addr & kPhysMask;
-    if (mem_is_mmio(addr)) return ps2::mmio_read16(ctx, phys);
+    if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
+        return ps2::mmio_read16(ctx, phys);
+    }
     mem_log_unmapped(addr, false);
     return 0;
 }
 
-inline u32 mem_read32(Ctx* ctx, u32 addr) {
+inline u32 mem_read32(Ctx* ctx, u32 addr, u32 pending = 0) {
     if (u8* p = mem_host_ptr(ctx, addr, 4)) {
         u32 v;
         std::memcpy(&v, p, sizeof v);
         return v;
     }
     const u32 phys = addr & kPhysMask;
-    if (mem_is_mmio(addr)) return ps2::mmio_read32(ctx, phys);
+    if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
+        return ps2::mmio_read32(ctx, phys);
+    }
     mem_log_unmapped(addr, false);
     return 0;
 }
 
-inline u64 mem_read64(Ctx* ctx, u32 addr) {
+inline u64 mem_read64(Ctx* ctx, u32 addr, u32 pending = 0) {
     if (u8* p = mem_host_ptr(ctx, addr, 8)) {
         u64 v;
         std::memcpy(&v, p, sizeof v);
         return v;
     }
     const u32 phys = addr & kPhysMask;
-    if (mem_is_mmio(addr)) return ps2::mmio_read64(ctx, phys);
+    if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
+        return ps2::mmio_read64(ctx, phys);
+    }
     mem_log_unmapped(addr, false);
     return 0;
 }
 
 /// lq: the low 4 address bits are ignored.
-inline u128 mem_read128(Ctx* ctx, u32 addr) {
+inline u128 mem_read128(Ctx* ctx, u32 addr, u32 pending = 0) {
     addr &= ~0xFu;
     u128 v;
     if (u8* p = mem_host_ptr(ctx, addr, 16)) {
@@ -132,6 +161,7 @@ inline u128 mem_read128(Ctx* ctx, u32 addr) {
     }
     const u32 phys = addr & kPhysMask;
     if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
         v.d[0] = ps2::mmio_read64(ctx, phys);
         v.d[1] = ps2::mmio_read64(ctx, phys + 8);
         return v;
@@ -143,52 +173,56 @@ inline u128 mem_read128(Ctx* ctx, u32 addr) {
 
 // --------------------------------------------------------------------------------- writes
 
-inline void mem_write8(Ctx* ctx, u32 addr, u8 value) {
+inline void mem_write8(Ctx* ctx, u32 addr, u8 value, u32 pending = 0) {
     if (u8* p = mem_host_ptr(ctx, addr, 1)) {
         *p = value;
         return;
     }
     const u32 phys = addr & kPhysMask;
     if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
         ps2::mmio_write8(ctx, phys, value);
         return;
     }
     mem_log_unmapped(addr, true);
 }
 
-inline void mem_write16(Ctx* ctx, u32 addr, u16 value) {
+inline void mem_write16(Ctx* ctx, u32 addr, u16 value, u32 pending = 0) {
     if (u8* p = mem_host_ptr(ctx, addr, 2)) {
         std::memcpy(p, &value, sizeof value);
         return;
     }
     const u32 phys = addr & kPhysMask;
     if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
         ps2::mmio_write16(ctx, phys, value);
         return;
     }
     mem_log_unmapped(addr, true);
 }
 
-inline void mem_write32(Ctx* ctx, u32 addr, u32 value) {
+inline void mem_write32(Ctx* ctx, u32 addr, u32 value, u32 pending = 0) {
     if (u8* p = mem_host_ptr(ctx, addr, 4)) {
         std::memcpy(p, &value, sizeof value);
         return;
     }
     const u32 phys = addr & kPhysMask;
     if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
         ps2::mmio_write32(ctx, phys, value);
         return;
     }
     mem_log_unmapped(addr, true);
 }
 
-inline void mem_write64(Ctx* ctx, u32 addr, u64 value) {
+inline void mem_write64(Ctx* ctx, u32 addr, u64 value, u32 pending = 0) {
     if (u8* p = mem_host_ptr(ctx, addr, 8)) {
         std::memcpy(p, &value, sizeof value);
         return;
     }
     const u32 phys = addr & kPhysMask;
     if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
         ps2::mmio_write64(ctx, phys, value);
         return;
     }
@@ -196,7 +230,7 @@ inline void mem_write64(Ctx* ctx, u32 addr, u64 value) {
 }
 
 /// sq: the low 4 address bits are ignored.
-inline void mem_write128(Ctx* ctx, u32 addr, const u128& value) {
+inline void mem_write128(Ctx* ctx, u32 addr, const u128& value, u32 pending = 0) {
     addr &= ~0xFu;
     if (u8* p = mem_host_ptr(ctx, addr, 16)) {
         std::memcpy(p, &value, sizeof value);
@@ -204,6 +238,7 @@ inline void mem_write128(Ctx* ctx, u32 addr, const u128& value) {
     }
     const u32 phys = addr & kPhysMask;
     if (mem_is_mmio(addr)) {
+        const MmioClock at(ctx, pending);
         ps2::mmio_write64(ctx, phys, value.d[0]);
         ps2::mmio_write64(ctx, phys + 8, value.d[1]);
         return;

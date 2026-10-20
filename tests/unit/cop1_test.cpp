@@ -1500,8 +1500,8 @@ TEST_CASE("cop1: the emitter calls the interpreter's helper with the same operan
         {XFER(c1::MTC1, 2, 1), "ctx->fpr[1] = u32(ctx->gpr[2].d[0]);"},
         {XFER(c1::CFC1, 2, 31), "ctx->gpr[2].d[0] = ops::sext32(ops::cfc1(ctx->fcr31, 31u));"},
         {XFER(c1::CTC1, 2, 31), "ctx->fcr31 = ops::ctc1(ctx->fcr31, 31u, u32(ctx->gpr[2].d[0]));"},
-        {LWC1(1, 4, 8), "ctx->fpr[1] = rt::mem_read32(ctx, ea);"},
-        {SWC1(1, 4, -8), "rt::mem_write32(ctx, ea, ctx->fpr[1]);"},
+        {LWC1(1, 4, 8), "ctx->fpr[1] = rt::mem_read32(ctx, ea, "},  // + the block's cycles so far (#61)
+        {SWC1(1, 4, -8), "rt::mem_write32(ctx, ea, ctx->fpr[1], "},
     };
     for (const E& e : rows) {
         INFO(e.want);
@@ -1513,7 +1513,7 @@ TEST_CASE("cop1: the emitter calls the interpreter's helper with the same operan
     CHECK(has(emit_words({LWC1(1, 4, 8)}), "const u32 ea = u32(ctx->gpr[4].d[0]) + 8u;"));
     const std::string sw = emit_words({SWC1(1, 4, -8)});
     CHECK(has(sw, "const u32 ea = u32(ctx->gpr[4].d[0]) + u32(-8);"));
-    CHECK(has(sw, "if (ctx->exited) {"));  // the store may hit the debug exit port
+    CHECK(has(sw, "if (ctx->exited || ctx->cycles + "));  // the debug exit port, or an event made due (#61)
     // MFC1/CFC1 to $zero: the write is dropped.
     CHECK(has(emit_words({XFER(c1::MFC1, 0, 1)}), "// write to $zero dropped"));
     CHECK(has(emit_words({XFER(c1::CFC1, 0, 31)}), "// write to $zero dropped"));

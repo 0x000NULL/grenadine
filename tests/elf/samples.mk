@@ -16,7 +16,9 @@
 # what no sample exercises: thread scheduling and semaphores, the INTC VBLANK handler, kernel alarms
 # (SetAlarm / iSetAlarm / ReleaseAlarm), a DMAC handler, and (padscript, M4.1, linked with -lpad)
 # the per-field pad state a --pad-script drives; mctest (M4.3, -lmc) drives libmc through the memory
-# card server, built a second time as mctestold for the old MCSERV protocol. rpc/pad (rom0:PADMAN, libpad) and rpc/padx
+# card server, built a second time as mctestold for the old MCSERV protocol; clockmodes (M4.5) reads
+# the EE timers inside a basic block and takes timer interrupts inside a loop body, so that
+# tests/e2e/clock_modes.cmake can require the same clock in both modes (DECISIONS #61). rpc/pad (rom0:PADMAN, libpad) and rpc/padx
 # (rom0:XPADMAN, libpadx) are ps2sdk's own pad samples: modes, DualShock, pressure. Each is built by a generated
 # two-line Makefile that includes the same Makefile.pref/Makefile.eeglobal as the samples, so
 # both families use identical flags, crt0 and libraries. Their .expected files are hand-written
@@ -46,7 +48,7 @@ SAMPLES_PS2SDK_LIST := \
   playwav:rpc/audsrv/playwav:playwav.elf \
   playwav2:rpc/audsrv/playwav2:playwav2.elf \
   mc_example:rpc/memorycard:mc_example.elf
-SAMPLES_OWN := kthread kintr padscript audtone mctest mctestold
+SAMPLES_OWN := kthread kintr padscript audtone mctest mctestold clockmodes
 # Extra libraries of an own program (its generated Makefile's EE_LIBS line; none = no line).
 SAMPLES_OWN_LIBS_padscript := -lpad
 SAMPLES_OWN_LIBS_audtone := -laudsrv

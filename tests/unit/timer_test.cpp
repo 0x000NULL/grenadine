@@ -166,6 +166,20 @@ TEST_CASE("timer: the 16-bit counter model (compare, overflow, ZRET)") {
     CHECK(s.count == 3);
     CHECK_FALSE(s.overflow);
     CHECK(counter_distance(10, 10, true, false) == 11);
+    // Synced while it shows COMP (a guest's handler clearing EQUF right after the match): the
+    // next tick is 0, not COMP + 1 (which would run it up to FFFF and wrap first). clockmodes.c.
+    s = counter_advance(10, 10, true, 1);
+    CHECK(s.count == 0);
+    CHECK_FALSE(s.compare);
+    s = counter_advance(10, 10, true, 11);
+    CHECK(s.count == 10);
+    CHECK(s.compare);
+    s = counter_advance(10, 10, true, 12);
+    CHECK(s.count == 0);
+    s = counter_advance(0xFFFF, 0xFFFF, true, 1);
+    CHECK(s.count == 0);
+    CHECK(s.overflow);
+    CHECK_FALSE(s.compare);
     CHECK(counter_distance(3, 10, true, true) == clk::kNever);
     // ZRET with the counter above COMP: runs up, overflows, then reaches COMP.
     s = counter_advance(0xFFFE, 3, true, 2);

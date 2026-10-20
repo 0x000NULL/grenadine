@@ -108,8 +108,10 @@ u32 pending(Ctx* ctx);
 void ack(Ctx* ctx, int channel);
 /// Sets or clears CIM bit `channel` (_EnableDmac / _DisableDmac). Returns the old state.
 bool set_mask(int channel, bool enabled);
-/// CPCOND0 (BC0F/BC0T), after sync to ctx->cycles.
-bool cpcond0(Ctx* ctx);
+/// CPCOND0 (BC0F/BC0T), after sync to ctx->cycles + `pending` (translated code passes its
+/// block's cycles up to and including the branch, like the memory helpers: rt::MmioClock,
+/// DECISIONS #61; the interpreter passes 0).
+bool cpcond0(Ctx* ctx, u32 pending = 0);
 
 /// ResetEE(INIT_DMAC): stops channels 0-4/8/9 without completing them and zeroes their
 /// registers and CIS bits. The SIF channels keep their state (the HLE IOP link stays up).

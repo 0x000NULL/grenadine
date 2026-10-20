@@ -148,6 +148,11 @@ CounterStep counter_advance(u16 count, u16 comp, bool zret, u64 ticks) {
         c = 0;
         if (k == 0) s.compare = true;  // the wrap itself made it equal to COMP
     }
+    if (c == k && k != 0 && n >= 1) {  // it shows COMP: the next tick makes it 0 (M4.5, DECISIONS #61)
+        if (k == 0xFFFFu) s.overflow = true;
+        c = 0;
+        n -= 1;
+    }
     const u64 period = k + 1u;
     const u64 d = c < k ? k - c : period;
     if (n < d) {

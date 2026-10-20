@@ -13,8 +13,11 @@
 //     ctx->hi whole from the helper's struct. Same helper, same operand order as interp.cpp.
 //   * Loads/stores: effective address = low 32 bits of base + sign-extended offset; the
 //     unaligned family reads the aligned word/doubleword and merges with ops::*_merge.
-//   * Every store is followed by `if (ctx->exited)` -> account cycles, set pc to what the
-//     interpreter would have left there and return. (The debug exit port is a store; hello's
+//   * Every rt::mem_* call gets a last argument: the block's cycles up to and including the
+//     instruction, so an MMIO access sees the interpreter's cycle (rt::MmioClock; DECISIONS #61).
+//     BC0x passes the same to ps2::dmac::cpcond0.
+//   * Every store is followed by `if (ctx->exited || <event due>)` -> account cycles, set pc to
+//     what the interpreter would have left there and return. (The debug exit port is a store; hello's
 //     crt0 spins forever after it, so the check is what ends the process.)
 //   * COP0: MFC0/MTC0 (incl. the performance-counter forms MFPS/MFPC/MTPS/MTPC) call
 //     ops::cop0_mfc0 / ops::cop0_mtc0 with the instruction word and the block's cycles so far
@@ -25,6 +28,10 @@
 //   * COP1 (M1.5) and COP2 macro mode (M1.7): the ps2::ops COP1/COP2 helpers, flags passed by
 //     reference (ctx->fcr31; ctx->vi[17]/[16] for VU0 MAC/status). VF0 renders as ops::kVf0,
 //     writes to vf0/vi0 are dropped. VCALLMS/VCALLMSR and CTC2 to CMSAR1/FBRST hand over.
+//   * Every block starts with RECOMP_BLOCK_GUARD(ctx, cycles, start): if an event falls due
+//     inside the block, the interpreter runs it instead, and after every store, EI and MTC0 the
+//     same clock test leaves for the dispatcher, so events are serviced at the instruction the
+//     interpreter services them at (M4.5, DECISIONS #61).
 //   * Back-edges (a goto to a block at or before the current one) poll the virtual clock first:
 //     RECOMP_POLL returns to the dispatcher at the loop head once ctx->cycles >= ctx->next_event
 //     (M2.2, ps2/events.h). Every other exit already returns to the dispatcher.
@@ -281,6 +288,9 @@ private:
         close();
     }
 
+    /// The trailing `pending` argument of an rt::mem_* call (recomp/mem.h, rt::MmioClock).
+    static std::string mem_at(u32 cyc_after) { return fmt(", %uu", cyc_after); }
+
     void cycles(u32 n) {
         if (n != 0) line(fmt("RECOMP_BLOCK_CYCLES(ctx, %uu);", n));
     }
@@ -319,7 +329,7 @@ private:
         if (show_branch) line("// " + disasm(t));
         line("// " + disasm(b.insts.back()));
         open();
-        line("const bool cond = " + branch_cond(t.d) + ";");
+        line("const bool cond = " + branch_cond(t.d, cyc + t.d.cycles) + ";");
         line("if (cond) {");
         ++indent_;
         handover(t.pc, cyc, why);
@@ -333,9 +343,11 @@ private:
         return true;
     }
 
-    /// After a store: the write may have hit the debug exit port.
+    /// After a store, EI or MTC0: the write may have hit the debug exit port, or made an event
+    /// due (a device or Status write lowers ctx->next_event). The interpreter checks the clock
+    /// before its next unit, so translated code leaves for the dispatcher here too (DECISIONS #61).
     void exit_check(u32 cyc_after, const std::string& next_expr) {
-        line("if (ctx->exited) {");
+        line(fmt("if (ctx->exited || ctx->cycles + %uu >= ctx->next_event) {", cyc_after));
         ++indent_;
         cycles(cyc_after);
         line("RECOMP_RETURN_TO(ctx, " + next_expr + ");");
@@ -383,7 +395,9 @@ private:
 
     // ------------------------------------------------------------------ conditions
 
-    static std::string branch_cond(const Decoded& d) {
+    /// `pending` = the block's cycles up to and including the branch (BC0x reads the DMAC at
+    /// the interpreter's cycle, like the memory helpers; DECISIONS #61).
+    static std::string branch_cond(const Decoded& d, u32 pending) {
         switch (d.op) {
         case Op::BEQ:
         case Op::BEQL:
@@ -415,10 +429,10 @@ private:
             return "ops::fpu_cond(ctx->fcr31)";
         case Op::BC0F:
         case Op::BC0FL:
-            return "!ps2::dmac::cpcond0(ctx)";
+            return fmt("!ps2::dmac::cpcond0(ctx, %uu)", pending);
         case Op::BC0T:
         case Op::BC0TL:
-            return "ps2::dmac::cpcond0(ctx)";
+            return fmt("ps2::dmac::cpcond0(ctx, %uu)", pending);
         case Op::BC2F:
         case Op::BC2FL:
             return "!ops::vu0_busy(ctx->vi[29])";
@@ -490,6 +504,7 @@ private:
     /// operands, same order (interp.cpp "COP2"). MAC = vi[17], status = vi[16], clip = vi[18],
     /// R = vi[20], I = vi[21], Q = vi[22], VPU-STAT = vi[29].
     bool emit_cop2(const IrInst& i, u32 cyc_before, u32 cyc_after, const std::string& next_expr) {
+        const std::string at = mem_at(cyc_after);
         const Decoded& d = i.d;
         const std::string dest = fmt("%uu", unsigned(d.dest));
         const std::string flags = "ctx->vi[17], ctx->vi[16]";
@@ -514,13 +529,13 @@ private:
         case Op::LQC2:
             open();
             line(ea);
-            set_vf(d.ft, "rt::mem_read128(ctx, ea)");
+            set_vf(d.ft, "rt::mem_read128(ctx, ea" + at + ")");
             close();
             return true;
         case Op::SQC2:
             open();
             line(ea);
-            line("rt::mem_write128(ctx, ea, " + vf(d.ft) + ");");
+            line("rt::mem_write128(ctx, ea, " + vf(d.ft) + at + ");");
             exit_check(cyc_after, next_expr);
             close();
             return true;
@@ -706,6 +721,9 @@ private:
         const u8 rs = d.rs, rt = d.rt, rd = d.rd, sa = d.sa;
         const s32 imm = d.imm;
         const u32 cyc_before = cyc_after - d.cycles;
+        // Memory helpers get the block's cycles up to and including this instruction, so an
+        // MMIO access sees the interpreter's cycle (rt::MmioClock, DECISIONS #61).
+        const std::string at = mem_at(cyc_after);
 
         switch (d.group) {
         case Group::Cop2Macro:
@@ -1047,11 +1065,11 @@ private:
             open();
             line(ea());
             if (rt == 0) {
-                line(std::string("(void)") + reader + "(ctx, ea);  // load into $zero: the read still happens");
+                line(std::string("(void)") + reader + "(ctx, ea" + at + ");  // load into $zero: the read still happens");
             } else if (*wrap) {
-                set_gpr(rt, std::string(wrap) + "(" + reader + "(ctx, ea))");
+                set_gpr(rt, std::string(wrap) + "(" + reader + "(ctx, ea" + at + "))");
             } else {
-                set_gpr(rt, std::string(reader) + "(ctx, ea)");
+                set_gpr(rt, std::string(reader) + "(ctx, ea" + at + ")");
             }
             close();
             return true;
@@ -1060,9 +1078,9 @@ private:
             open();
             line(ea());
             if (rt == 0) {
-                line("(void)rt::mem_read128(ctx, ea);  // load into $zero: the read still happens");
+                line("(void)rt::mem_read128(ctx, ea" + at + ");  // load into $zero: the read still happens");
             } else {
-                line(fmt("ctx->gpr[%u] = rt::mem_read128(ctx, ea);", unsigned(rt)));
+                line(fmt("ctx->gpr[%u] = rt::mem_read128(ctx, ea", unsigned(rt)) + at + ");");
             }
             close();
             return true;
@@ -1070,7 +1088,7 @@ private:
         case Op::LWR: {
             open();
             line(ea());
-            line("const u32 word = rt::mem_read32(ctx, ea & ~3u);");
+            line("const u32 word = rt::mem_read32(ctx, ea & ~3u" + at + ");");
             if (rt == 0) {
                 line("(void)word;  // load into $zero: the read still happens");
             } else if (d.op == Op::LWL) {
@@ -1087,7 +1105,7 @@ private:
             const char* merge = d.op == Op::LDL ? "ops::ldl_merge" : "ops::ldr_merge";
             open();
             line(ea());
-            line("const u64 dw = rt::mem_read64(ctx, ea & ~7u);");
+            line("const u64 dw = rt::mem_read64(ctx, ea & ~7u" + at + ");");
             if (rt == 0) {
                 line("(void)dw;  // load into $zero: the read still happens");
             } else {
@@ -1101,35 +1119,35 @@ private:
         case Op::SB:
             open();
             line(ea());
-            line("rt::mem_write8(ctx, ea, u8(" + r32(rt) + "));");
+            line("rt::mem_write8(ctx, ea, u8(" + r32(rt) + ")" + at + ");");
             store_tail();
             close();
             return true;
         case Op::SH:
             open();
             line(ea());
-            line("rt::mem_write16(ctx, ea, u16(" + r32(rt) + "));");
+            line("rt::mem_write16(ctx, ea, u16(" + r32(rt) + ")" + at + ");");
             store_tail();
             close();
             return true;
         case Op::SW:
             open();
             line(ea());
-            line("rt::mem_write32(ctx, ea, " + r32(rt) + ");");
+            line("rt::mem_write32(ctx, ea, " + r32(rt) + at + ");");
             store_tail();
             close();
             return true;
         case Op::SD:
             open();
             line(ea());
-            line("rt::mem_write64(ctx, ea, " + r64(rt) + ");");
+            line("rt::mem_write64(ctx, ea, " + r64(rt) + at + ");");
             store_tail();
             close();
             return true;
         case Op::SQ:
             open();
             line(ea());
-            line(fmt("rt::mem_write128(ctx, ea, ctx->gpr[%u]);", unsigned(rt)));
+            line(fmt("rt::mem_write128(ctx, ea, ctx->gpr[%u]", unsigned(rt)) + at + ");");
             store_tail();
             close();
             return true;
@@ -1139,8 +1157,8 @@ private:
             open();
             line(ea());
             line("const u32 a = ea & ~3u;");
-            line("const u32 mem = rt::mem_read32(ctx, a);");
-            line(std::string("rt::mem_write32(ctx, a, ") + merge + "(" + r32(rt) + ", ea & 3u, mem));");
+            line("const u32 mem = rt::mem_read32(ctx, a" + at + ");");
+            line(std::string("rt::mem_write32(ctx, a, ") + merge + "(" + r32(rt) + ", ea & 3u, mem)" + at + ");");
             store_tail();
             close();
             return true;
@@ -1151,8 +1169,8 @@ private:
             open();
             line(ea());
             line("const u32 a = ea & ~7u;");
-            line("const u64 mem = rt::mem_read64(ctx, a);");
-            line(std::string("rt::mem_write64(ctx, a, ") + merge + "(" + r64(rt) + ", ea & 7u, mem));");
+            line("const u64 mem = rt::mem_read64(ctx, a" + at + ");");
+            line(std::string("rt::mem_write64(ctx, a, ") + merge + "(" + r64(rt) + ", ea & 7u, mem)" + at + ");");
             store_tail();
             close();
             return true;
@@ -1164,13 +1182,13 @@ private:
         case Op::LWC1:
             open();
             line(ea());
-            line(fpr(d.ft) + " = rt::mem_read32(ctx, ea);");
+            line(fpr(d.ft) + " = rt::mem_read32(ctx, ea" + at + ");");
             close();
             return true;
         case Op::SWC1:
             open();
             line(ea());
-            line("rt::mem_write32(ctx, ea, " + fpr(d.ft) + ");");
+            line("rt::mem_write32(ctx, ea, " + fpr(d.ft) + at + ");");
             store_tail();
             close();
             return true;
@@ -1271,10 +1289,12 @@ private:
                 return false;
             }
             line(fmt("ops::cop0_mtc0(ctx, 0x%08xu, ", i.word) + r32(rt) + fmt(", %uu);", cyc_after));
+            exit_check(cyc_after, next_expr);
             return true;
         }
         case Op::EI:
             line("ops::cop0_ei(ctx);");
+            exit_check(cyc_after, next_expr);
             return true;
         case Op::DI:
             line("ctx->cop0_status &= ~ops::kCop0StatusEie;");
@@ -1304,6 +1324,9 @@ private:
         out_ += "\n";
         indent_ = 1;
         open();
+        u32 span = 0;  // the block's cycles on its longest path (every instruction executed)
+        for (const IrInst& i : b.insts) span += i.d.cycles;
+        line(fmt("RECOMP_BLOCK_GUARD(ctx, %uu, 0x%08xu);", span, b.start));
 
         const std::size_t n = b.insts.size();
         u32 cyc = 0;  // cycles of this block executed natively so far
@@ -1428,7 +1451,7 @@ private:
         switch (b.term) {
         case Term::Branch: {
             open();
-            const std::string cond = branch_cond(d);
+            const std::string cond = branch_cond(d, cyc_t);
             line("const bool cond = " + cond + ";");
             if (d.op == Op::BLTZAL || d.op == Op::BGEZAL) set_gpr(31, link);
             std::string next_expr;
@@ -1451,7 +1474,7 @@ private:
         }
         case Term::BranchLikely: {
             open();
-            line("const bool cond = " + branch_cond(d) + ";");
+            line("const bool cond = " + branch_cond(d, cyc_t) + ";");
             if (d.op == Op::BLTZALL || d.op == Op::BGEZALL) set_gpr(31, link);
             line("if (cond) {");
             ++indent_;

@@ -111,6 +111,13 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
               -DMODE=${_mc_mode} -DOUT=${CMAKE_BINARY_DIR}/e2e/memcard -P ${CMAKE_SOURCE_DIR}/tests/e2e/memcard.cmake)
     set_tests_properties(e2e_memcard_${_mc_mode} PROPERTIES LABELS e2e TIMEOUT 1200)
   endforeach()
+  # One clock in both modes (STATUS.md M4.5, DECISIONS #61): clockmodes reads TIMER0 mid-block and
+  # takes TIMER1 interrupts in a loop body; interp and translated runs of one build must print
+  # clockmodes.expected and write identical hash.json (tests/e2e/clock_modes.cmake).
+  add_test(NAME e2e_clock_modes
+    COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
+            -DOUT=${CMAKE_BINARY_DIR}/e2e/clock_modes -P ${CMAKE_SOURCE_DIR}/tests/e2e/clock_modes.cmake)
+  set_tests_properties(e2e_clock_modes PROPERTIES LABELS e2e TIMEOUT 1200)
   # Samples floor (STATUS.md M2.5/M2.6): `recomp verify --samples` in interp mode over every
   # tests/elf/bin/samples/<name>.elf with a .run spec: 3 --deterministic runs with identical
   # hash.json, stdout == .expected where one is frozen; fails below tests/elf/bin/samples/FLOOR.

@@ -61,6 +61,7 @@ extern "C" void fn_00100068(rt::Ctx* ctx) {
     }
 B_00100068:
     {
+        RECOMP_BLOCK_GUARD(ctx, 14u, 0x00100068u);
         // 0x00100068: 27bdffb0  addiu $sp, $sp, -80
         ctx->gpr[29].d[0] = ops::add32(u32(ctx->gpr[29].d[0]), u32(-80));
         // 0x0010006c: 3c020010  lui $v0, 0x10
@@ -74,8 +75,8 @@ B_00100068:
         // 0x0010007c: ffbf0048  sd $ra, 72($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 72u;
-            rt::mem_write64(ctx, ea, ctx->gpr[31].d[0]);
-            if (ctx->exited) {
+            rt::mem_write64(ctx, ea, ctx->gpr[31].d[0], 6u);
+            if (ctx->exited || ctx->cycles + 6u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 6u);
                 RECOMP_RETURN_TO(ctx, 0x00100080u);
             }
@@ -83,8 +84,8 @@ B_00100068:
         // 0x00100080: ffb30040  sd $s3, 64($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 64u;
-            rt::mem_write64(ctx, ea, ctx->gpr[19].d[0]);
-            if (ctx->exited) {
+            rt::mem_write64(ctx, ea, ctx->gpr[19].d[0], 7u);
+            if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 7u);
                 RECOMP_RETURN_TO(ctx, 0x00100084u);
             }
@@ -94,8 +95,8 @@ B_00100068:
         // 0x00100088: ffb20038  sd $s2, 56($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 56u;
-            rt::mem_write64(ctx, ea, ctx->gpr[18].d[0]);
-            if (ctx->exited) {
+            rt::mem_write64(ctx, ea, ctx->gpr[18].d[0], 9u);
+            if (ctx->exited || ctx->cycles + 9u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 9u);
                 RECOMP_RETURN_TO(ctx, 0x0010008cu);
             }
@@ -105,8 +106,8 @@ B_00100068:
         // 0x00100090: ffb10030  sd $s1, 48($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 48u;
-            rt::mem_write64(ctx, ea, ctx->gpr[17].d[0]);
-            if (ctx->exited) {
+            rt::mem_write64(ctx, ea, ctx->gpr[17].d[0], 11u);
+            if (ctx->exited || ctx->cycles + 11u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 11u);
                 RECOMP_RETURN_TO(ctx, 0x00100094u);
             }
@@ -116,8 +117,8 @@ B_00100068:
         // 0x00100098: ffb00028  sd $s0, 40($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 40u;
-            rt::mem_write64(ctx, ea, ctx->gpr[16].d[0]);
-            if (ctx->exited) {
+            rt::mem_write64(ctx, ea, ctx->gpr[16].d[0], 13u);
+            if (ctx->exited || ctx->cycles + 13u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 13u);
                 RECOMP_RETURN_TO(ctx, 0x0010009cu);
             }
@@ -128,13 +129,14 @@ B_00100068:
     }
 B_001000a0:
     {
+        RECOMP_BLOCK_GUARD(ctx, 5u, 0x001000a0u);
         // 0x001000a0: 24420001  addiu $v0, $v0, 1
         ctx->gpr[2].d[0] = ops::add32(u32(ctx->gpr[2].d[0]), 1u);
         // 0x001000a4: a0830000  sb $v1, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 2u);
+            if (ctx->exited || ctx->cycles + 2u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 2u);
                 RECOMP_RETURN_TO(ctx, 0x001000a8u);
             }
@@ -142,7 +144,7 @@ B_001000a0:
         // 0x001000a8: 80430000  lb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            ctx->gpr[3].d[0] = ops::sext8(rt::mem_read8(ctx, ea));
+            ctx->gpr[3].d[0] = ops::sext8(rt::mem_read8(ctx, ea, 3u));
         }
         // 0x001000ac: 1445fffc  bne $v0, $a1, 0x001000a0
         {
@@ -158,6 +160,7 @@ B_001000a0:
     }
 B_001000b4:
     {
+        RECOMP_BLOCK_GUARD(ctx, 11u, 0x001000b4u);
         // 0x001000b4: 24020062  addiu $v0, $zero, 98
         ctx->gpr[2].d[0] = ops::add32(0u, 98u);
         // 0x001000b8: 24030073  addiu $v1, $zero, 115
@@ -165,8 +168,8 @@ B_001000b4:
         // 0x001000bc: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 3u);
+            if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 3u);
                 RECOMP_RETURN_TO(ctx, 0x001000c0u);
             }
@@ -178,8 +181,8 @@ B_001000b4:
         // 0x001000c8: a0830000  sb $v1, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 6u);
+            if (ctx->exited || ctx->cycles + 6u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 6u);
                 RECOMP_RETURN_TO(ctx, 0x001000ccu);
             }
@@ -189,8 +192,8 @@ B_001000b4:
         // 0x001000d0: a0830000  sb $v1, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 8u);
+            if (ctx->exited || ctx->cycles + 8u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 8u);
                 RECOMP_RETURN_TO(ctx, 0x001000d4u);
             }
@@ -202,8 +205,8 @@ B_001000b4:
         // 0x001000dc: a0850000  sb $a1, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])), 11u);
+            if (ctx->exited || ctx->cycles + 11u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 11u);
                 RECOMP_RETURN_TO(ctx, 0x001000e0u);
             }
@@ -213,13 +216,14 @@ B_001000b4:
     }
 B_001000e0:
     {
+        RECOMP_BLOCK_GUARD(ctx, 4u, 0x001000e0u);
         // 0x001000e0: 2610ffff  addiu $s0, $s0, -1
         ctx->gpr[16].d[0] = ops::add32(u32(ctx->gpr[16].d[0]), u32(-1));
         // 0x001000e4: a0430000  sb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 2u);
+            if (ctx->exited || ctx->cycles + 2u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 2u);
                 RECOMP_RETURN_TO(ctx, 0x001000e8u);
             }
@@ -238,6 +242,7 @@ B_001000e0:
     }
 B_001000f0:
     {
+        RECOMP_BLOCK_GUARD(ctx, 10u, 0x001000f0u);
         // 0x001000f0: 2403000a  addiu $v1, $zero, 10
         ctx->gpr[3].d[0] = ops::add32(0u, 10u);
         // 0x001000f4: 3c050010  lui $a1, 0x10
@@ -245,8 +250,8 @@ B_001000f0:
         // 0x001000f8: a0430000  sb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 3u);
+            if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 3u);
                 RECOMP_RETURN_TO(ctx, 0x001000fcu);
             }
@@ -269,13 +274,14 @@ B_001000f0:
     }
 B_00100118:
     {
+        RECOMP_BLOCK_GUARD(ctx, 5u, 0x00100118u);
         // 0x00100118: 24420001  addiu $v0, $v0, 1
         ctx->gpr[2].d[0] = ops::add32(u32(ctx->gpr[2].d[0]), 1u);
         // 0x0010011c: a0830000  sb $v1, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 2u);
+            if (ctx->exited || ctx->cycles + 2u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 2u);
                 RECOMP_RETURN_TO(ctx, 0x00100120u);
             }
@@ -283,7 +289,7 @@ B_00100118:
         // 0x00100120: 80430000  lb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            ctx->gpr[3].d[0] = ops::sext8(rt::mem_read8(ctx, ea));
+            ctx->gpr[3].d[0] = ops::sext8(rt::mem_read8(ctx, ea, 3u));
         }
         // 0x00100124: 1445fffc  bne $v0, $a1, 0x00100118
         {
@@ -299,6 +305,7 @@ B_00100118:
     }
 B_0010012c:
     {
+        RECOMP_BLOCK_GUARD(ctx, 11u, 0x0010012cu);
         // 0x0010012c: 24020032  addiu $v0, $zero, 50
         ctx->gpr[2].d[0] = ops::add32(0u, 50u);
         // 0x00100130: 3c110010  lui $s1, 0x10
@@ -306,8 +313,8 @@ B_0010012c:
         // 0x00100134: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 3u);
+            if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 3u);
                 RECOMP_RETURN_TO(ctx, 0x00100138u);
             }
@@ -332,6 +339,7 @@ B_0010012c:
     }
 B_00100158:
     {
+        RECOMP_BLOCK_GUARD(ctx, 7u, 0x00100158u);
         // 0x00100158: 00651006  srlv $v0, $a1, $v1
         ctx->gpr[2].d[0] = ops::srl32(u32(ctx->gpr[5].d[0]), u32(ctx->gpr[3].d[0]));
         // 0x0010015c: 2463fffc  addiu $v1, $v1, -4
@@ -343,7 +351,7 @@ B_00100158:
         // 0x00100168: 90420000  lbu $v0, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea));
+            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea, 5u));
         }
         // 0x0010016c: 1466fffa  bne $v1, $a2, 0x00100158
         {
@@ -351,8 +359,8 @@ B_00100158:
             // 0x00100170: a0820000  sb $v0, 0($a0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 7u);
+                if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 7u);
                     RECOMP_RETURN_TO(ctx, cond ? 0x00100158u : 0x00100174u);
                 }
@@ -367,6 +375,7 @@ B_00100158:
     }
 B_00100174:
     {
+        RECOMP_BLOCK_GUARD(ctx, 9u, 0x00100174u);
         // 0x00100174: 24020061  addiu $v0, $zero, 97
         ctx->gpr[2].d[0] = ops::add32(0u, 97u);
         // 0x00100178: 3c05abcd  lui $a1, 0xabcd
@@ -374,8 +383,8 @@ B_00100174:
         // 0x0010017c: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 3u);
+            if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 3u);
                 RECOMP_RETURN_TO(ctx, 0x00100180u);
             }
@@ -396,6 +405,7 @@ B_00100174:
     }
 B_00100198:
     {
+        RECOMP_BLOCK_GUARD(ctx, 7u, 0x00100198u);
         // 0x00100198: 00651006  srlv $v0, $a1, $v1
         ctx->gpr[2].d[0] = ops::srl32(u32(ctx->gpr[5].d[0]), u32(ctx->gpr[3].d[0]));
         // 0x0010019c: 2463fffc  addiu $v1, $v1, -4
@@ -407,7 +417,7 @@ B_00100198:
         // 0x001001a8: 90420000  lbu $v0, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea));
+            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea, 5u));
         }
         // 0x001001ac: 1466fffa  bne $v1, $a2, 0x00100198
         {
@@ -415,8 +425,8 @@ B_00100198:
             // 0x001001b0: a0820000  sb $v0, 0($a0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 7u);
+                if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 7u);
                     RECOMP_RETURN_TO(ctx, cond ? 0x00100198u : 0x001001b4u);
                 }
@@ -431,6 +441,7 @@ B_00100198:
     }
 B_001001b4:
     {
+        RECOMP_BLOCK_GUARD(ctx, 23u, 0x001001b4u);
         // 0x001001b4: 2402000a  addiu $v0, $zero, 10
         ctx->gpr[2].d[0] = ops::add32(0u, 10u);
         // 0x001001b8: 3c031000  lui $v1, 0x1000
@@ -438,8 +449,8 @@ B_001001b4:
         // 0x001001bc: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 3u);
+            if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 3u);
                 RECOMP_RETURN_TO(ctx, 0x001001c0u);
             }
@@ -449,8 +460,8 @@ B_001001b4:
         // 0x001001c4: afbd0010  sw $sp, 16($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 16u;
-            rt::mem_write32(ctx, ea, u32(ctx->gpr[29].d[0]));
-            if (ctx->exited) {
+            rt::mem_write32(ctx, ea, u32(ctx->gpr[29].d[0]), 5u);
+            if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 5u);
                 RECOMP_RETURN_TO(ctx, 0x001001c8u);
             }
@@ -460,8 +471,8 @@ B_001001b4:
         // 0x001001cc: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 7u);
+            if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 7u);
                 RECOMP_RETURN_TO(ctx, 0x001001d0u);
             }
@@ -471,8 +482,8 @@ B_001001b4:
         // 0x001001d4: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 9u);
+            if (ctx->exited || ctx->cycles + 9u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 9u);
                 RECOMP_RETURN_TO(ctx, 0x001001d8u);
             }
@@ -482,8 +493,8 @@ B_001001b4:
         // 0x001001dc: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 11u);
+            if (ctx->exited || ctx->cycles + 11u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 11u);
                 RECOMP_RETURN_TO(ctx, 0x001001e0u);
             }
@@ -493,8 +504,8 @@ B_001001b4:
         // 0x001001e4: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 13u);
+            if (ctx->exited || ctx->cycles + 13u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 13u);
                 RECOMP_RETURN_TO(ctx, 0x001001e8u);
             }
@@ -504,8 +515,8 @@ B_001001b4:
         // 0x001001ec: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 15u);
+            if (ctx->exited || ctx->cycles + 15u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 15u);
                 RECOMP_RETURN_TO(ctx, 0x001001f0u);
             }
@@ -519,8 +530,8 @@ B_001001b4:
         // 0x001001fc: afa20000  sw $v0, 0($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 0u;
-            rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]));
-            if (ctx->exited) {
+            rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]), 19u);
+            if (ctx->exited || ctx->cycles + 19u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 19u);
                 RECOMP_RETURN_TO(ctx, 0x00100200u);
             }
@@ -530,8 +541,8 @@ B_001001b4:
         // 0x00100204: a7a20004  sh $v0, 4($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 4u;
-            rt::mem_write16(ctx, ea, u16(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write16(ctx, ea, u16(u32(ctx->gpr[2].d[0])), 21u);
+            if (ctx->exited || ctx->cycles + 21u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 21u);
                 RECOMP_RETURN_TO(ctx, 0x00100208u);
             }
@@ -541,8 +552,8 @@ B_001001b4:
         // 0x0010020c: a3a20006  sb $v0, 6($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 6u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 23u);
+            if (ctx->exited || ctx->cycles + 23u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 23u);
                 RECOMP_RETURN_TO(ctx, 0x00100210u);
             }
@@ -552,28 +563,29 @@ B_001001b4:
     }
 B_00100210:
     {
+        RECOMP_BLOCK_GUARD(ctx, 9u, 0x00100210u);
         // 0x00100210: 8fa20010  lw $v0, 16($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 16u;
-            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 1u));
         }
         // 0x00100214: 8fa40010  lw $a0, 16($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 16u;
-            ctx->gpr[4].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[4].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 2u));
         }
         // 0x00100218: 90420006  lbu $v0, 6($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 6u;
-            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea));
+            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea, 3u));
         }
         // 0x0010021c: 2484ffff  addiu $a0, $a0, -1
         ctx->gpr[4].d[0] = ops::add32(u32(ctx->gpr[4].d[0]), u32(-1));
         // 0x00100220: afa40010  sw $a0, 16($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 16u;
-            rt::mem_write32(ctx, ea, u32(ctx->gpr[4].d[0]));
-            if (ctx->exited) {
+            rt::mem_write32(ctx, ea, u32(ctx->gpr[4].d[0]), 5u);
+            if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 5u);
                 RECOMP_RETURN_TO(ctx, 0x00100224u);
             }
@@ -581,8 +593,8 @@ B_00100210:
         // 0x00100224: a0620000  sb $v0, 0($v1)
         {
             const u32 ea = u32(ctx->gpr[3].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 6u);
+            if (ctx->exited || ctx->cycles + 6u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 6u);
                 RECOMP_RETURN_TO(ctx, 0x00100228u);
             }
@@ -590,7 +602,7 @@ B_00100210:
         // 0x00100228: 8fa20010  lw $v0, 16($sp)
         {
             const u32 ea = u32(ctx->gpr[29].d[0]) + 16u;
-            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 7u));
         }
         // 0x0010022c: 14a2fff8  bne $a1, $v0, 0x00100210
         {
@@ -606,6 +618,7 @@ B_00100210:
     }
 B_00100234:
     {
+        RECOMP_BLOCK_GUARD(ctx, 6u, 0x00100234u);
         // 0x00100234: 2402000a  addiu $v0, $zero, 10
         ctx->gpr[2].d[0] = ops::add32(0u, 10u);
         // 0x00100238: 3c050010  lui $a1, 0x10
@@ -613,8 +626,8 @@ B_00100234:
         // 0x0010023c: a0620000  sb $v0, 0($v1)
         {
             const u32 ea = u32(ctx->gpr[3].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 3u);
+            if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 3u);
                 RECOMP_RETURN_TO(ctx, 0x00100240u);
             }
@@ -622,7 +635,7 @@ B_00100234:
         // 0x00100240: 8ca40570  lw $a0, 1392($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 1392u;
-            ctx->gpr[4].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[4].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 4u));
         }
         // 0x00100244: 1080000a  beq $a0, $zero, 0x00100270
         {
@@ -637,6 +650,7 @@ B_00100234:
     }
 B_0010024c:
     {
+        RECOMP_BLOCK_GUARD(ctx, 3u, 0x0010024cu);
         // 0x0010024c: 00002025  or $a0, $zero, $zero
         ctx->gpr[4].d[0] = 0ull | 0ull;
         // 0x00100250: 24020001  addiu $v0, $zero, 1
@@ -647,12 +661,13 @@ B_0010024c:
     }
 B_00100258:
     {
+        RECOMP_BLOCK_GUARD(ctx, 6u, 0x00100258u);
         // 0x00100258: 00822021  addu $a0, $a0, $v0
         ctx->gpr[4].d[0] = ops::add32(u32(ctx->gpr[4].d[0]), u32(ctx->gpr[2].d[0]));
         // 0x0010025c: 8ca30570  lw $v1, 1392($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 1392u;
-            ctx->gpr[3].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[3].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 2u));
         }
         // 0x00100260: 24420001  addiu $v0, $v0, 1
         ctx->gpr[2].d[0] = ops::add32(u32(ctx->gpr[2].d[0]), 1u);
@@ -672,6 +687,7 @@ B_00100258:
     }
 B_00100270:
     {
+        RECOMP_BLOCK_GUARD(ctx, 12u, 0x00100270u);
         // 0x00100270: 3c051000  lui $a1, 0x1000
         ctx->gpr[5].d[0] = ops::lui(0x1000u);
         // 0x00100274: 24020073  addiu $v0, $zero, 115
@@ -683,8 +699,8 @@ B_00100270:
         // 0x00100280: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 5u);
+            if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 5u);
                 RECOMP_RETURN_TO(ctx, 0x00100284u);
             }
@@ -694,8 +710,8 @@ B_00100270:
         // 0x00100288: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 7u);
+            if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 7u);
                 RECOMP_RETURN_TO(ctx, 0x0010028cu);
             }
@@ -705,8 +721,8 @@ B_00100270:
         // 0x00100290: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 9u);
+            if (ctx->exited || ctx->cycles + 9u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 9u);
                 RECOMP_RETURN_TO(ctx, 0x00100294u);
             }
@@ -718,8 +734,8 @@ B_00100270:
         // 0x0010029c: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 12u);
+            if (ctx->exited || ctx->cycles + 12u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 12u);
                 RECOMP_RETURN_TO(ctx, 0x001002a0u);
             }
@@ -729,6 +745,7 @@ B_00100270:
     }
 B_001002a0:
     {
+        RECOMP_BLOCK_GUARD(ctx, 7u, 0x001002a0u);
         // 0x001002a0: 00641006  srlv $v0, $a0, $v1
         ctx->gpr[2].d[0] = ops::srl32(u32(ctx->gpr[4].d[0]), u32(ctx->gpr[3].d[0]));
         // 0x001002a4: 2463fffc  addiu $v1, $v1, -4
@@ -740,7 +757,7 @@ B_001002a0:
         // 0x001002b0: 90420000  lbu $v0, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea));
+            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea, 5u));
         }
         // 0x001002b4: 1466fffa  bne $v1, $a2, 0x001002a0
         {
@@ -748,8 +765,8 @@ B_001002a0:
             // 0x001002b8: a0a20000  sb $v0, 0($a1)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 7u);
+                if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 7u);
                     RECOMP_RETURN_TO(ctx, cond ? 0x001002a0u : 0x001002bcu);
                 }
@@ -764,6 +781,7 @@ B_001002a0:
     }
 B_001002bc:
     {
+        RECOMP_BLOCK_GUARD(ctx, 11u, 0x001002bcu);
         // 0x001002bc: 2402000a  addiu $v0, $zero, 10
         ctx->gpr[2].d[0] = ops::add32(0u, 10u);
         // 0x001002c0: 3c120010  lui $s2, 0x10
@@ -771,8 +789,8 @@ B_001002bc:
         // 0x001002c4: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 3u);
+            if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 3u);
                 RECOMP_RETURN_TO(ctx, 0x001002c8u);
             }
@@ -782,7 +800,7 @@ B_001002bc:
         // 0x001002cc: 8e424580  lw $v0, 17792($s2)
         {
             const u32 ea = u32(ctx->gpr[18].d[0]) + 17792u;
-            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 5u));
         }
         // 0x001002d0: 26730560  addiu $s3, $s3, 1376
         ctx->gpr[19].d[0] = ops::add32(u32(ctx->gpr[19].d[0]), 1376u);
@@ -793,7 +811,7 @@ B_001002bc:
         // 0x001002dc: 8c420000  lw $v0, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 9u));
         }
         // 0x001002e0: 0040f809  jalr $ra, $v0
         {
@@ -807,10 +825,11 @@ B_001002bc:
     }
 B_001002e8:
     {
+        RECOMP_BLOCK_GUARD(ctx, 7u, 0x001002e8u);
         // 0x001002e8: 8e434580  lw $v1, 17792($s2)
         {
             const u32 ea = u32(ctx->gpr[18].d[0]) + 17792u;
-            ctx->gpr[3].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[3].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 1u));
         }
         // 0x001002ec: 00402025  or $a0, $v0, $zero
         ctx->gpr[4].d[0] = ctx->gpr[2].d[0] | 0ull;
@@ -821,7 +840,7 @@ B_001002e8:
         // 0x001002f8: 8c420004  lw $v0, 4($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 4u;
-            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 5u));
         }
         // 0x001002fc: 0040f809  jalr $ra, $v0
         {
@@ -834,6 +853,7 @@ B_001002e8:
     }
 B_00100304:
     {
+        RECOMP_BLOCK_GUARD(ctx, 3u, 0x00100304u);
         // 0x00100304: 2403002b  addiu $v1, $zero, 43
         ctx->gpr[3].d[0] = ops::add32(0u, 43u);
         // 0x00100308: 10430079  beq $v0, $v1, 0x001004f0
@@ -849,6 +869,7 @@ B_00100304:
     }
 B_00100310:
     {
+        RECOMP_BLOCK_GUARD(ctx, 2u, 0x00100310u);
         // 0x00100310: 3c030010  lui $v1, 0x10
         ctx->gpr[3].d[0] = ops::lui(0x10u);
         // 0x00100314: 24630518  addiu $v1, $v1, 1304
@@ -858,6 +879,7 @@ B_00100310:
     }
 B_00100318:
     {
+        RECOMP_BLOCK_GUARD(ctx, 4u, 0x00100318u);
         // 0x00100318: 3c051000  lui $a1, 0x1000
         ctx->gpr[5].d[0] = ops::lui(0x1000u);
         // 0x0010031c: 24020066  addiu $v0, $zero, 102
@@ -870,13 +892,14 @@ B_00100318:
     }
 B_00100328:
     {
+        RECOMP_BLOCK_GUARD(ctx, 5u, 0x00100328u);
         // 0x00100328: 24630001  addiu $v1, $v1, 1
         ctx->gpr[3].d[0] = ops::add32(u32(ctx->gpr[3].d[0]), 1u);
         // 0x0010032c: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 2u);
+            if (ctx->exited || ctx->cycles + 2u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 2u);
                 RECOMP_RETURN_TO(ctx, 0x00100330u);
             }
@@ -884,7 +907,7 @@ B_00100328:
         // 0x00100330: 80620000  lb $v0, 0($v1)
         {
             const u32 ea = u32(ctx->gpr[3].d[0]) + 0u;
-            ctx->gpr[2].d[0] = ops::sext8(rt::mem_read8(ctx, ea));
+            ctx->gpr[2].d[0] = ops::sext8(rt::mem_read8(ctx, ea, 3u));
         }
         // 0x00100334: 1440fffc  bne $v0, $zero, 0x00100328
         {
@@ -900,6 +923,7 @@ B_00100328:
     }
 B_0010033c:
     {
+        RECOMP_BLOCK_GUARD(ctx, 15u, 0x0010033cu);
         // 0x0010033c: 24020073  addiu $v0, $zero, 115
         ctx->gpr[2].d[0] = ops::add32(0u, 115u);
         // 0x00100340: 3c060010  lui $a2, 0x10
@@ -907,8 +931,8 @@ B_0010033c:
         // 0x00100344: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 3u);
+            if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 3u);
                 RECOMP_RETURN_TO(ctx, 0x00100348u);
             }
@@ -918,8 +942,8 @@ B_0010033c:
         // 0x0010034c: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 5u);
+            if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 5u);
                 RECOMP_RETURN_TO(ctx, 0x00100350u);
             }
@@ -933,8 +957,8 @@ B_0010033c:
         // 0x0010035c: a0a20000  sb $v0, 0($a1)
         {
             const u32 ea = u32(ctx->gpr[5].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 9u);
+            if (ctx->exited || ctx->cycles + 9u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 9u);
                 RECOMP_RETURN_TO(ctx, 0x00100360u);
             }
@@ -955,10 +979,11 @@ B_0010033c:
     }
 B_00100378:
     {
+        RECOMP_BLOCK_GUARD(ctx, 5u, 0x00100378u);
         // 0x00100378: 8e424580  lw $v0, 17792($s2)
         {
             const u32 ea = u32(ctx->gpr[18].d[0]) + 17792u;
-            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 1u));
         }
         // 0x0010037c: 00501021  addu $v0, $v0, $s0
         ctx->gpr[2].d[0] = ops::add32(u32(ctx->gpr[2].d[0]), u32(ctx->gpr[16].d[0]));
@@ -977,6 +1002,7 @@ B_00100378:
     }
 B_0010038c:
     {
+        RECOMP_BLOCK_GUARD(ctx, 5u, 0x0010038cu);
         // 0x0010038c: 00021080  sll $v0, $v0, 2
         ctx->gpr[2].d[0] = ops::sll32(u32(ctx->gpr[2].d[0]), 2u);
         // 0x00100390: 00c21021  addu $v0, $a2, $v0
@@ -984,7 +1010,7 @@ B_0010038c:
         // 0x00100394: 8c420000  lw $v0, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea));
+            ctx->gpr[2].d[0] = ops::sext32(rt::mem_read32(ctx, ea, 3u));
         }
         // 0x00100398: 00400008  jr $v0
         {
@@ -996,6 +1022,7 @@ B_0010038c:
     }
 B_001003a0:
     {
+        RECOMP_BLOCK_GUARD(ctx, 2u, 0x001003a0u);
         // 0x001003a0: 24020008  addiu $v0, $zero, 8
         ctx->gpr[2].d[0] = ops::add32(0u, 8u);
         // 0x001003a4: 00000000  nop
@@ -1004,13 +1031,14 @@ B_001003a0:
     }
 B_001003a8:
     {
+        RECOMP_BLOCK_GUARD(ctx, 4u, 0x001003a8u);
         // 0x001003a8: 2442ffff  addiu $v0, $v0, -1
         ctx->gpr[2].d[0] = ops::add32(u32(ctx->gpr[2].d[0]), u32(-1));
         // 0x001003ac: a0880000  sb $t0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[8].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[8].d[0])), 2u);
+            if (ctx->exited || ctx->cycles + 2u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 2u);
                 RECOMP_RETURN_TO(ctx, 0x001003b0u);
             }
@@ -1029,13 +1057,14 @@ B_001003a8:
     }
 B_001003b8:
     {
+        RECOMP_BLOCK_GUARD(ctx, 6u, 0x001003b8u);
         // 0x001003b8: 3c071000  lui $a3, 0x1000
         ctx->gpr[7].d[0] = ops::lui(0x1000u);
         // 0x001003bc: a08c0000  sb $t4, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[12].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[12].d[0])), 2u);
+            if (ctx->exited || ctx->cycles + 2u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 2u);
                 RECOMP_RETURN_TO(ctx, 0x001003c0u);
             }
@@ -1053,6 +1082,7 @@ B_001003b8:
     }
 B_001003d0:
     {
+        RECOMP_BLOCK_GUARD(ctx, 7u, 0x001003d0u);
         // 0x001003d0: 006b1006  srlv $v0, $t3, $v1
         ctx->gpr[2].d[0] = ops::srl32(u32(ctx->gpr[11].d[0]), u32(ctx->gpr[3].d[0]));
         // 0x001003d4: 2463fffc  addiu $v1, $v1, -4
@@ -1064,7 +1094,7 @@ B_001003d0:
         // 0x001003e0: 90420000  lbu $v0, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea));
+            ctx->gpr[2].d[0] = u64(rt::mem_read8(ctx, ea, 5u));
         }
         // 0x001003e4: 146afffa  bne $v1, $t2, 0x001003d0
         {
@@ -1072,8 +1102,8 @@ B_001003d0:
             // 0x001003e8: a0e20000  sb $v0, 0($a3)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[7].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 7u);
+                if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 7u);
                     RECOMP_RETURN_TO(ctx, cond ? 0x001003d0u : 0x001003ecu);
                 }
@@ -1088,6 +1118,7 @@ B_001003d0:
     }
 B_001003ec:
     {
+        RECOMP_BLOCK_GUARD(ctx, 3u, 0x001003ecu);
         // 0x001003ec: 26100001  addiu $s0, $s0, 1
         ctx->gpr[16].d[0] = ops::add32(u32(ctx->gpr[16].d[0]), 1u);
         // 0x001003f0: 1609ffe1  bne $s0, $t1, 0x00100378
@@ -1096,8 +1127,8 @@ B_001003ec:
             // 0x001003f4: a0850000  sb $a1, 0($a0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])), 3u);
+                if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 3u);
                     RECOMP_RETURN_TO(ctx, cond ? 0x00100378u : 0x001003f8u);
                 }
@@ -1112,13 +1143,14 @@ B_001003ec:
     }
 B_001003f8:
     {
+        RECOMP_BLOCK_GUARD(ctx, 6u, 0x001003f8u);
         // 0x001003f8: 2402003f  addiu $v0, $zero, 63
         ctx->gpr[2].d[0] = ops::add32(0u, 63u);
         // 0x001003fc: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 2u);
+            if (ctx->exited || ctx->cycles + 2u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 2u);
                 RECOMP_RETURN_TO(ctx, 0x00100400u);
             }
@@ -1128,8 +1160,8 @@ B_001003f8:
         // 0x00100404: a0850000  sb $a1, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])), 4u);
+            if (ctx->exited || ctx->cycles + 4u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 4u);
                 RECOMP_RETURN_TO(ctx, 0x00100408u);
             }
@@ -1137,8 +1169,8 @@ B_001003f8:
         // 0x00100408: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 5u);
+            if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 5u);
                 RECOMP_RETURN_TO(ctx, 0x0010040cu);
             }
@@ -1146,8 +1178,8 @@ B_001003f8:
         // 0x0010040c: ac800e70  sw $zero, 3696($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 3696u;
-            rt::mem_write32(ctx, ea, 0u);
-            if (ctx->exited) {
+            rt::mem_write32(ctx, ea, 0u, 6u);
+            if (ctx->exited || ctx->cycles + 6u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 6u);
                 RECOMP_RETURN_TO(ctx, 0x00100410u);
             }
@@ -1157,6 +1189,7 @@ B_001003f8:
     }
 B_00100410:
     {
+        RECOMP_BLOCK_GUARD(ctx, 2u, 0x00100410u);
         // 0x00100410: 1000ffff  beq $zero, $zero, 0x00100410
         {
             const bool cond = true;
@@ -1171,6 +1204,7 @@ B_00100410:
     }
 B_00100418:
     {
+        RECOMP_BLOCK_GUARD(ctx, 6u, 0x00100418u);
         // 0x00100418: 3c021000  lui $v0, 0x1000
         ctx->gpr[2].d[0] = ops::lui(0x1000u);
         // 0x0010041c: 24030049  addiu $v1, $zero, 73
@@ -1180,8 +1214,8 @@ B_00100418:
         // 0x00100424: a0430000  sb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 4u);
+            if (ctx->exited || ctx->cycles + 4u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 4u);
                 RECOMP_RETURN_TO(ctx, 0x00100428u);
             }
@@ -1191,8 +1225,8 @@ B_00100418:
         // 0x0010042c: a0430000  sb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 6u);
+            if (ctx->exited || ctx->cycles + 6u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 6u);
                 RECOMP_RETURN_TO(ctx, 0x00100430u);
             }
@@ -1202,6 +1236,7 @@ B_00100418:
     }
 B_00100430:
     {
+        RECOMP_BLOCK_GUARD(ctx, 3u, 0x00100430u);
         // 0x00100430: 26100001  addiu $s0, $s0, 1
         ctx->gpr[16].d[0] = ops::add32(u32(ctx->gpr[16].d[0]), 1u);
         // 0x00100434: 1609ffd0  bne $s0, $t1, 0x00100378
@@ -1210,8 +1245,8 @@ B_00100430:
             // 0x00100438: a0850000  sb $a1, 0($a0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])), 3u);
+                if (ctx->exited || ctx->cycles + 3u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 3u);
                     RECOMP_RETURN_TO(ctx, cond ? 0x00100378u : 0x0010043cu);
                 }
@@ -1226,13 +1261,14 @@ B_00100430:
     }
 B_0010043c:
     {
+        RECOMP_BLOCK_GUARD(ctx, 7u, 0x0010043cu);
         // 0x0010043c: 2402003f  addiu $v0, $zero, 63
         ctx->gpr[2].d[0] = ops::add32(0u, 63u);
         // 0x00100440: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 2u);
+            if (ctx->exited || ctx->cycles + 2u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 2u);
                 RECOMP_RETURN_TO(ctx, 0x00100444u);
             }
@@ -1242,8 +1278,8 @@ B_0010043c:
         // 0x00100448: a0850000  sb $a1, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[5].d[0])), 4u);
+            if (ctx->exited || ctx->cycles + 4u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 4u);
                 RECOMP_RETURN_TO(ctx, 0x0010044cu);
             }
@@ -1251,8 +1287,8 @@ B_0010043c:
         // 0x0010044c: a0820000  sb $v0, 0($a0)
         {
             const u32 ea = u32(ctx->gpr[4].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[2].d[0])), 5u);
+            if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 5u);
                 RECOMP_RETURN_TO(ctx, 0x00100450u);
             }
@@ -1263,8 +1299,8 @@ B_0010043c:
             // 0x00100454: ac800e70  sw $zero, 3696($a0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[4].d[0]) + 3696u;
-                rt::mem_write32(ctx, ea, 0u);
-                if (ctx->exited) {
+                rt::mem_write32(ctx, ea, 0u, 7u);
+                if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 7u);
                     RECOMP_RETURN_TO(ctx, 0x00100410u);
                 }
@@ -1279,6 +1315,7 @@ B_0010043c:
     }
 B_00100458:
     {
+        RECOMP_BLOCK_GUARD(ctx, 7u, 0x00100458u);
         // 0x00100458: 3c021000  lui $v0, 0x1000
         ctx->gpr[2].d[0] = ops::lui(0x1000u);
         // 0x0010045c: 2403002d  addiu $v1, $zero, 45
@@ -1288,8 +1325,8 @@ B_00100458:
         // 0x00100464: a0430000  sb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 4u);
+            if (ctx->exited || ctx->cycles + 4u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 4u);
                 RECOMP_RETURN_TO(ctx, 0x00100468u);
             }
@@ -1302,8 +1339,8 @@ B_00100458:
             // 0x00100470: a0430000  sb $v1, 0($v0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 7u);
+                if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 7u);
                     RECOMP_RETURN_TO(ctx, 0x00100430u);
                 }
@@ -1318,6 +1355,7 @@ B_00100458:
     }
 B_00100474:
     {
+        RECOMP_BLOCK_GUARD(ctx, 5u, 0x00100474u);
         // 0x00100474: 3c021000  lui $v0, 0x1000
         ctx->gpr[2].d[0] = ops::lui(0x1000u);
         // 0x00100478: 24030032  addiu $v1, $zero, 50
@@ -1330,8 +1368,8 @@ B_00100474:
             // 0x00100484: a0430000  sb $v1, 0($v0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 5u);
+                if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 5u);
                     RECOMP_RETURN_TO(ctx, 0x00100430u);
                 }
@@ -1346,6 +1384,7 @@ B_00100474:
     }
 B_00100488:
     {
+        RECOMP_BLOCK_GUARD(ctx, 9u, 0x00100488u);
         // 0x00100488: 3c021000  lui $v0, 0x1000
         ctx->gpr[2].d[0] = ops::lui(0x1000u);
         // 0x0010048c: 2403006f  addiu $v1, $zero, 111
@@ -1355,8 +1394,8 @@ B_00100488:
         // 0x00100494: a0430000  sb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 4u);
+            if (ctx->exited || ctx->cycles + 4u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 4u);
                 RECOMP_RETURN_TO(ctx, 0x00100498u);
             }
@@ -1366,8 +1405,8 @@ B_00100488:
         // 0x0010049c: a0430000  sb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 6u);
+            if (ctx->exited || ctx->cycles + 6u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 6u);
                 RECOMP_RETURN_TO(ctx, 0x001004a0u);
             }
@@ -1380,8 +1419,8 @@ B_00100488:
             // 0x001004a8: a0430000  sb $v1, 0($v0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 9u);
+                if (ctx->exited || ctx->cycles + 9u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 9u);
                     RECOMP_RETURN_TO(ctx, 0x00100430u);
                 }
@@ -1396,6 +1435,7 @@ B_00100488:
     }
 B_001004ac:
     {
+        RECOMP_BLOCK_GUARD(ctx, 5u, 0x001004acu);
         // 0x001004ac: 3c021000  lui $v0, 0x1000
         ctx->gpr[2].d[0] = ops::lui(0x1000u);
         // 0x001004b0: 2403007a  addiu $v1, $zero, 122
@@ -1408,8 +1448,8 @@ B_001004ac:
             // 0x001004bc: a0430000  sb $v1, 0($v0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 5u);
+                if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 5u);
                     RECOMP_RETURN_TO(ctx, 0x00100430u);
                 }
@@ -1424,6 +1464,7 @@ B_001004ac:
     }
 B_001004c0:
     {
+        RECOMP_BLOCK_GUARD(ctx, 7u, 0x001004c0u);
         // 0x001004c0: 3c021000  lui $v0, 0x1000
         ctx->gpr[2].d[0] = ops::lui(0x1000u);
         // 0x001004c4: 24030036  addiu $v1, $zero, 54
@@ -1433,8 +1474,8 @@ B_001004c0:
         // 0x001004cc: a0430000  sb $v1, 0($v0)
         {
             const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-            if (ctx->exited) {
+            rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 4u);
+            if (ctx->exited || ctx->cycles + 4u >= ctx->next_event) {
                 RECOMP_BLOCK_CYCLES(ctx, 4u);
                 RECOMP_RETURN_TO(ctx, 0x001004d0u);
             }
@@ -1447,8 +1488,8 @@ B_001004c0:
             // 0x001004d8: a0430000  sb $v1, 0($v0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 7u);
+                if (ctx->exited || ctx->cycles + 7u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 7u);
                     RECOMP_RETURN_TO(ctx, 0x00100430u);
                 }
@@ -1463,6 +1504,7 @@ B_001004c0:
     }
 B_001004dc:
     {
+        RECOMP_BLOCK_GUARD(ctx, 5u, 0x001004dcu);
         // 0x001004dc: 3c021000  lui $v0, 0x1000
         ctx->gpr[2].d[0] = ops::lui(0x1000u);
         // 0x001004e0: 2403003f  addiu $v1, $zero, 63
@@ -1475,8 +1517,8 @@ B_001004dc:
             // 0x001004ec: a0430000  sb $v1, 0($v0)  ; delay slot
             {
                 const u32 ea = u32(ctx->gpr[2].d[0]) + 0u;
-                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])));
-                if (ctx->exited) {
+                rt::mem_write8(ctx, ea, u8(u32(ctx->gpr[3].d[0])), 5u);
+                if (ctx->exited || ctx->cycles + 5u >= ctx->next_event) {
                     RECOMP_BLOCK_CYCLES(ctx, 5u);
                     RECOMP_RETURN_TO(ctx, 0x00100430u);
                 }
@@ -1491,6 +1533,7 @@ B_001004dc:
     }
 B_001004f0:
     {
+        RECOMP_BLOCK_GUARD(ctx, 3u, 0x001004f0u);
         // 0x001004f0: 3c030010  lui $v1, 0x10
         ctx->gpr[3].d[0] = ops::lui(0x10u);
         // 0x001004f4: 1000ff88  beq $zero, $zero, 0x00100318

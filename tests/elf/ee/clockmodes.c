@@ -1,0 +1,120 @@
+/* M4.5 own test (TARGETS.md #2, DECISIONS.md #61): the EE clock as a guest sees it must be the
+ * same in the interpreter and in translated code. Built by tests/elf/samples.mk against the
+ * image's ps2sdk; run in both modes by tests/e2e/clock_modes.cmake, which requires equal stdout
+ * and equal hash.json (every per-field record and the final state).
+ *
+ * Phase 1, timer reads inside a basic block: T0 counts BUSCLK (one tick per 2 EE cycles) and
+ * COP0 Count counts EE cycles. sample() is one straight-line block: 16 nops, Count, a T0_COUNT
+ * load, Count. The load must see the clock between the two Count reads, so 2 * T0 must lie
+ * between their distances from the T0 reset (2 ticks of slack each way for the reset store and
+ * the prescaler phase). Translated code that let the load see its block's start cycle reads T0
+ * about 8 ticks early and fails the check.
+ *
+ * Phase 2, interrupt position: a TIMER1 compare interrupt every 2002 cycles while main runs a
+ * loop whose body is 32 increments of g_progress with no branch. The handler records g_progress.
+ * The interrupt must be taken at the instruction at which it is due, as in the interpreter, not
+ * at the loop's back-edge; the recorded values are not printed (they come from the cycle model)
+ * but they are in the state hash the e2e test compares across modes.
+ *
+ * Expected output (bin/samples/clockmodes.expected) is DERIVED FROM THE TIMER/COP0 SEMANTICS,
+ * NOT CAPTURED ON HARDWARE: every read inside its window, exactly 16 interrupts, done. */
+#include <kernel.h>
+#include <stdio.h>
+
+#define T0_COUNT ((volatile u32 *)0x10000000)
+#define T0_MODE  ((volatile u32 *)0x10000010)
+#define T1_COUNT ((volatile u32 *)0x10000800)
+#define T1_MODE  ((volatile u32 *)0x10000810)
+#define T1_COMP  ((volatile u32 *)0x10000820)
+
+#define MODE_ZRET (1u << 6)
+#define MODE_CUE  (1u << 7)
+#define MODE_CMPE (1u << 8)
+#define MODE_EQUF (1u << 10)
+#define MODE_OVFF (1u << 11)
+
+#define SAMPLES 32
+#define INTERRUPTS 16
+
+static u32 g_cw[SAMPLES], g_c0[SAMPLES], g_t[SAMPLES], g_c1[SAMPLES];
+static volatile u32 g_progress;
+static volatile u32 g_nint;
+static u32 g_seen[INTERRUPTS];
+
+/* T0 = 0, then Count. */
+static __attribute__((noinline)) u32 reset_t0(void)
+{
+    u32 cw;
+    __asm__ __volatile__(".set push\n.set noreorder\n"
+                         "sw $zero, 0(%1)\n"
+                         "mfc0 %0, $9\n"
+                         ".set pop\n"
+                         : "=&r"(cw)
+                         : "r"(T0_COUNT)
+                         : "memory");
+    return cw;
+}
+
+/* One basic block: 16 nops, Count, T0_COUNT, Count. */
+static __attribute__((noinline)) void sample(u32 *c0, u32 *t, u32 *c1)
+{
+    u32 a, b, v;
+    __asm__ __volatile__(".set push\n.set noreorder\n"
+                         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
+                         "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\n"
+                         "mfc0 %0, $9\n"
+                         "lw %2, 0(%3)\n"
+                         "mfc0 %1, $9\n"
+                         ".set pop\n"
+                         : "=&r"(a), "=&r"(b), "=&r"(v)
+                         : "r"(T0_COUNT)
+                         : "memory");
+    *c0 = a;
+    *t = v;
+    *c1 = b;
+}
+
+static s32 t1_handler(s32 cause)
+{
+    (void)cause;
+    *T1_MODE = MODE_CUE | MODE_CMPE | MODE_ZRET | MODE_EQUF; /* clear EQUF, keep counting */
+    if (g_nint < INTERRUPTS) g_seen[g_nint] = g_progress;
+    g_nint = g_nint + 1;
+    ExitHandler();
+    return 0;
+}
+
+#define INC4 g_progress++; g_progress++; g_progress++; g_progress++;
+
+int main(void)
+{
+    int i, ok = 0, h;
+
+    /* phase 1 */
+    *T0_MODE = MODE_CUE | MODE_EQUF | MODE_OVFF; /* BUSCLK, counting, flags cleared */
+    for (i = 0; i < SAMPLES; i++) {
+        g_cw[i] = reset_t0();
+        sample(&g_c0[i], &g_t[i], &g_c1[i]);
+    }
+    for (i = 0; i < SAMPLES; i++) {
+        const u32 lo = g_c0[i] - g_cw[i], hi = g_c1[i] - g_cw[i], twice = 2u * (g_t[i] & 0xFFFFu);
+        if (twice + 4u >= lo && twice <= hi + 4u) ok++;
+    }
+    printf("clockmodes: timer reads inside their Count window %d/%d\n", ok, SAMPLES);
+
+    /* phase 2 */
+    h = AddIntcHandler(INTC_TIM1, t1_handler, 0);
+    *T1_COMP = 1000;
+    *T1_COUNT = 0;
+    *T1_MODE = MODE_CUE | MODE_CMPE | MODE_ZRET | MODE_EQUF | MODE_OVFF;
+    EnableIntc(INTC_TIM1);
+    while (g_nint < INTERRUPTS) {
+        INC4 INC4 INC4 INC4 INC4 INC4 INC4 INC4
+    }
+    DisableIntc(INTC_TIM1);
+    *T1_MODE = MODE_EQUF | MODE_OVFF; /* stopped */
+    RemoveIntcHandler(INTC_TIM1, h);
+    printf("clockmodes: timer interrupts %d\n", g_nint >= INTERRUPTS ? INTERRUPTS : -1);
+    printf("clockmodes: done\n");
+    return 0;
+}

@@ -5,7 +5,9 @@
 // one of its block starts, runs natively until control leaves the function (or reaches something
 // it does not translate), sets ctx->pc to the next guest address and returns to the dispatch
 // loop. Per block it adds the block's cycle estimate to ctx->cycles and, when tracing, to
-// ctx->trace->cycles_translated (RECOMP_BLOCK_CYCLES).
+// ctx->trace->cycles_translated (RECOMP_BLOCK_CYCLES). A block that an event falls due inside
+// runs in the interpreter instead (RECOMP_BLOCK_GUARD), so events are serviced at the same
+// instruction in both modes (DECISIONS #61).
 #pragma once
 #include "common/types.h"
 #include "ps2/r5900_ops.h"
@@ -46,6 +48,21 @@ inline void gen_block_cycles(Ctx* ctx, u64 n) {
             (ctx)->pc = (next);                          \
             return;                                      \
         }                                                \
+    } while (0)
+
+/// Block guard (M4.5, DECISIONS #61), first statement of every block: the block runs natively
+/// only if no event falls due inside it, i.e. ctx->cycles + n <= ctx->next_event with `n` the
+/// block's cycles on its longest path. Otherwise it returns to the dispatcher at the block start
+/// `here`: with an event already due, the dispatcher services it first (and re-enters here);
+/// else the block goes to the interpreter (RECOMP_REQUEST_INTERP), which checks the clock
+/// between units and services the event at the same instruction as a --no-translate run.
+#define RECOMP_BLOCK_GUARD(ctx, n, here)                                \
+    do {                                                                \
+        if ((ctx)->cycles + (n) > (ctx)->next_event) {                  \
+            if ((ctx)->cycles < (ctx)->next_event) (ctx)->handover = 1u; \
+            (ctx)->pc = (here);                                         \
+            return;                                                     \
+        }                                                               \
     } while (0)
 
 /// A hand-over is `RECOMP_REQUEST_INTERP(ctx);` immediately followed by

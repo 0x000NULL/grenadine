@@ -338,8 +338,8 @@ TEST_CASE("emit: a synthetic function with every Term kind renders each transfer
     CHECK(text.find("not taken: the delay slot is annulled") != std::string::npos);
     // Jump in-function -> goto; the store in its slot carries an exit check with the static next pc.
     CHECK(text.find("goto B_00300024;") != std::string::npos);
-    CHECK(text.find("rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]));") != std::string::npos);
-    CHECK(text.find("if (ctx->exited) {") != std::string::npos);
+    CHECK(text.find("rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]), ") != std::string::npos);  // + cycles so far (#61)
+    CHECK(text.find("if (ctx->exited || ctx->cycles + ") != std::string::npos);  // exit port or event due (#61)
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300024u);") != std::string::npos);
     // Syscall: hand over at the syscall's own pc (with Ctx::handover set, M1.13).
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300020u);") != std::string::npos);
@@ -368,6 +368,7 @@ TEST_CASE("emit: a synthetic function with every Term kind renders each transfer
     // One label + one switch case per block; any other entry pc reports and stops (M1.13).
     CHECK(count_of(text, "case 0x") == fn.blocks.size());
     CHECK(count_of(text, "\nB_") == fn.blocks.size());
+    CHECK(count_of(text, "RECOMP_BLOCK_GUARD(ctx, ") == fn.blocks.size());  // one per block (#61)
     CHECK(text.find("    default: RECOMP_BAD_ENTRY(ctx, 0x00300000u);") != std::string::npos);
     CHECK(text.find("default: return;") == std::string::npos);
 }
@@ -419,7 +420,7 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB and
     CHECK(text.find(buf) != std::string::npos);
     CHECK(hands_over_at(text, e.pc_tlbwi));
     // BC0F: a translated branch on CPCOND0, no hand-over at it (M3.6c).
-    CHECK(text.find("const bool cond = !ps2::dmac::cpcond0(ctx);") != std::string::npos);
+    CHECK(text.find("const bool cond = !ps2::dmac::cpcond0(ctx, ") != std::string::npos);  // + cycles (#61)
     CHECK_FALSE(hands_over_at(text, e.pc_bc0f));
     CHECK(text.find("#include \"ps2/dmac.h\"") != std::string::npos);
     // jr with an untranslated slot: hand over at the jr, before the target read.
@@ -448,7 +449,7 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB and
     CHECK(text.find("ops::sext32(ops::lwl_merge(word, ea & 3u, u32(ctx->gpr[2].d[0])))") != std::string::npos);
     CHECK(text.find("ops::sdr_merge(ctx->gpr[2].d[0], ea & 7u, mem)") != std::string::npos);
     CHECK(text.find("ctx->sa = ops::mtsah(u32(ctx->gpr[4].d[0]), u32(-2));") != std::string::npos);
-    CHECK(text.find("(void)rt::mem_read32(ctx, ea);") != std::string::npos);  // lw $zero still reads
+    CHECK(text.find("(void)rt::mem_read32(ctx, ea, ") != std::string::npos);  // lw $zero still reads
     CHECK(text.find("ctx->gpr[0].d[0] =") == std::string::npos);
     CHECK(text.find("ctx->gpr[0] =") == std::string::npos);
     CHECK(count_of(text, "case 0x") == fn.blocks.size());
@@ -511,7 +512,7 @@ TEST_CASE("emit: a function that is not liftable is skipped, not an error") {
     CHECK(table.find("g_recomp_entries = {nullptr, 0u};") != std::string::npos);
     const std::string manifest = read_file(dir / "gen" / "manifest.json");
     CHECK(manifest.find("\"skipped\": [\n    {\"name\": \"bad\"") != std::string::npos);
-    CHECK(manifest.find("\"abi_version\": 7") != std::string::npos);  // ABI 7: UCAB decode (M3.3)
+    CHECK(manifest.find("\"abi_version\": 8") != std::string::npos);  // ABI 8: MMIO pending cycles (M4.5)
     fs::remove_all(dir);
 }
 

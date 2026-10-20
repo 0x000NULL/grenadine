@@ -8,6 +8,7 @@
 #include "ps2/gif.h"
 #include "ps2/gs.h"
 #include "ps2/sif.h"
+#include "recomp/mem.h"
 
 namespace ps2::dmac {
 
@@ -397,7 +398,8 @@ void ack(Ctx*, int channel) {
 
 bool set_mask(int channel, bool enabled) { return sif::dmac_set_mask(channel, enabled); }
 
-bool cpcond0(Ctx* ctx) {
+bool cpcond0(Ctx* ctx, u32 pending) {
+    const recomp::rt::MmioClock at(ctx, pending);
     const u32 cpc = static_cast<u32>(sif::mmio_read(ctx, kDPcr, 4)) & kCisMask;
     return ((~cpc | stat(ctx)) & kCisMask) == kCisMask;
 }

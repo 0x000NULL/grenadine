@@ -93,10 +93,12 @@ strong evidence, not proof: running doomdemo.elf on another PS2 implementation w
 (M4.5, item 1).
 
 **Other observations.**
-- doom.elf interp vs translated: the final state hashes differ (`c972ec55...` vs `0e625c6d...`)
-  and so do cycles_total (5278788849 vs 5278789100, a 251-cycle gap over 1200 fields), while
-  stdout is identical. doom.elf reads the EE timer (real clock), so it sees the cycle-accounting
-  difference between the two modes. doomdemo does not, because its clock is virtual.
+- doom.elf interp vs translated (M4.4): the final state hashes differed (`c972ec55...` vs
+  `0e625c6d...`) and so did cycles_total (5278788849 vs 5278789100), while stdout was identical.
+  **Fixed in M4.5 (DECISIONS #61):** translated code read the timers at its block's start cycle
+  and took interrupts and the --frames stop only at back-edges. Now both modes write the same
+  hash.json for 1200 fields (every per-field record; final state `c972ec55...`, cycles_total
+  5278788849); doomdemo too (all 5417 records, final `ce56892e...`, unchanged).
 - IOP/kernel lines, all expected:
   - `SetSyscall`/`GetEntryAddress`/`SetGsCrt`/`_SetTLBEntry` HLE notes;
   - libcglue's `rom:ROMVER` probe;

@@ -1,0 +1,2 @@
+# Own program tests/elf/ee/clockmodes.c; exits by itself (60 fields is only a guard).
+frames = 60
