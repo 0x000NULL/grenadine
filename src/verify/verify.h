@@ -44,6 +44,8 @@ struct DeterminismOptions {
     bool no_translate = false;
     std::filesystem::path host_dir;
     std::vector<std::string> extra_args;
+    /// Each run also gets `--audio-wav <work_dir>/runN/audio.wav` (M4.2).
+    bool audio_wav = false;
     int timeout_seconds = 600;  // wall-clock cap per run
     /// Runs executed at the same time (Linux host tool only; each run is one single-threaded
     /// process). 1 = one after another.

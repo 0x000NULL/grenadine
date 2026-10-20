@@ -189,6 +189,10 @@ DeterminismReport verify_determinism_hash(const DeterminismOptions& opts) {
         r.po.extra_args = {"--deterministic", "--hash-out", slashes(fs::absolute(r.hash, ec)), "--host-dir",
                            slashes(fs::absolute(host, ec))};
         if (opts.no_translate) r.po.extra_args.push_back("--no-translate");
+        if (opts.audio_wav) {
+            r.po.extra_args.push_back("--audio-wav");
+            r.po.extra_args.push_back(slashes(fs::absolute(dir / "audio.wav", ec)));
+        }
         for (const std::string& a : opts.extra_args) r.po.extra_args.push_back(a);
     }
     auto run_one = [](Run* r) {

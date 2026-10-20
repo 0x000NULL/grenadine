@@ -94,6 +94,13 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
               -DMODE=${_pad_mode} -DOUT=${CMAKE_BINARY_DIR}/e2e/pad_script -P ${CMAKE_SOURCE_DIR}/tests/e2e/pad_script.cmake)
     set_tests_properties(e2e_pad_script_${_pad_mode} PROPERTIES LABELS e2e TIMEOUT 1200)
   endforeach()
+  # Audio (STATUS.md M4.2, DECISIONS #57): audtone (64 s of guest time), playwav, playwav2 through
+  # the HLE audsrv, interpreter and translated: every --audio-wav dump non-silent, byte-identical
+  # across runs and modes, no underrun (tests/e2e/audio.cmake, tools/wav-stats.py).
+  add_test(NAME e2e_audio
+    COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
+            -DOUT=${CMAKE_BINARY_DIR}/e2e/audio -P ${CMAKE_SOURCE_DIR}/tests/e2e/audio.cmake)
+  set_tests_properties(e2e_audio PROPERTIES LABELS e2e TIMEOUT 2400)
   # Samples floor (STATUS.md M2.5/M2.6): `recomp verify --samples` in interp mode over every
   # tests/elf/bin/samples/<name>.elf with a .run spec: 3 --deterministic runs with identical
   # hash.json, stdout == .expected where one is frozen; fails below tests/elf/bin/samples/FLOOR.

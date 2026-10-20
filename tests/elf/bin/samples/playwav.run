@@ -1,0 +1,6 @@
+# ps2sdk rpc/audsrv/playwav (M4.2): rom0:LIBSD + host:audsrv.irx (HLE), 22050 Hz 16-bit stereo
+# from host:song_22k.wav (ours, tests/elf/audio/gen_song_22k.py: 4 s), wait_audio + play_audio
+# per 2048-byte chunk, then audsrv_quit and exits. 600 fields = 10 s is only a guard.
+frames = 600
+host = host-audio
+audio = wav

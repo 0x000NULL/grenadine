@@ -27,8 +27,9 @@ namespace ps2 {
 void events_service(recomp::rt::Ctx* ctx);
 
 /// Earliest cycle > the last device sync at which something could wake an idle guest: the
-/// --frames stop, the next kernel alarm, the next DMA completion, or a VBLANK/timer edge on an
-/// INTC line that is unmasked and has a handler. clock::kNever when nothing is scheduled (a real
+/// --frames stop, the next kernel alarm, the next DMA completion, a VBLANK/timer edge on an
+/// INTC line that is unmasked and has a handler, or an audsrv period that answers a blocked
+/// call or sends a callback (ps2/sif.h iop_next_wake). clock::kNever when nothing is scheduled (a real
 /// deadlock).
 u64 events_next_wake(const recomp::rt::Ctx* ctx);
 

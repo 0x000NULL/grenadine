@@ -88,6 +88,11 @@ struct QueuedPacket {
     bool irq = true;  // a command packet: consumes the SIF0 arming and raises channel 5
 };
 
+/// A CALL whose server answered kReplyDeferred: everything its end packet needs.
+struct DeferredCall {
+    u32 sid, rec_id, pkt_addr, rpc_id, cd, recvbuf, recv_size, rmode;
+};
+
 struct State {
     u32 chan[3][16] = {};  // ch5/6/7 registers, index = (offset >> 4) & 15 (CHCR, MADR, QWC, ...)
     u32 dctl[16] = {};     // 0x1000E000.. by (offset >> 4) & 15; D_STAT kept in dstat
@@ -104,6 +109,7 @@ struct State {
     u32 iop_sregs[32] = {};
     std::deque<QueuedPacket> to_ee;
     std::vector<std::pair<u32, u32>> bind_misses;  // (sid, count)
+    std::vector<DeferredCall> deferred;
 };
 
 State& S() {
@@ -218,6 +224,9 @@ void rpc_bind(Ctx* ctx, const u8* pkt) {
     send_to_ee(ctx, kCmdRpcEnd, make_rend(rec_id, pkt_addr, rpc_id, cd, kCmdRpcBind, sd, buf, 0), 0, 0, 0);
 }
 
+void send_call_end(Ctx* ctx, u32 rec_id, u32 pkt_addr, u32 rpc_id, u32 cd, u32 recvbuf, u32 recv_size, u32 rmode,
+                   u32 reply);
+
 void rpc_call(Ctx* ctx, const u8* pkt) {
     const u32 rec_id = packet_word(pkt, 4), pkt_addr = packet_word(pkt, 5), rpc_id = packet_word(pkt, 6);
     const u32 cd = packet_word(pkt, 7), fno = packet_word(pkt, 8), send_size = packet_word(pkt, 9);
@@ -226,9 +235,29 @@ void rpc_call(Ctx* ctx, const u8* pkt) {
     u32 reply = 0;
     if (const iop::Server* srv = iop::find_server_by_sd(sd)) {
         reply = srv->call(ctx, fno, srv->buf, send_size);
+        if (reply == iop::kReplyDeferred) {
+            // The server thread blocks (audsrv_wait_audio): the end packet waits for
+            // iop::rpc_complete. The EE client serializes its calls, so one per server suffices.
+            State& s = S();
+            DeferredCall d{srv->sid, rec_id, pkt_addr, rpc_id, cd, recvbuf, recv_size, rmode};
+            bool replaced = false;
+            for (DeferredCall& o : s.deferred)
+                if (o.sid == srv->sid) {
+                    log_unknown("second blocking RPC call to one server", srv->sid, "the first one is dropped");
+                    o = d;
+                    replaced = true;
+                }
+            if (!replaced) s.deferred.push_back(d);
+            return;
+        }
     } else {
         log_unknown("RPC call to unknown server data address", sd, "answered with no data");
     }
+    send_call_end(ctx, rec_id, pkt_addr, rpc_id, cd, recvbuf, recv_size, rmode, reply);
+}
+
+void send_call_end(Ctx* ctx, u32 rec_id, u32 pkt_addr, u32 rpc_id, u32 cd, u32 recvbuf, u32 recv_size, u32 rmode,
+                   u32 reply) {
     const u32 extra = reply ? recv_size : 0;
     if (rmode) {
         send_to_ee(ctx, kCmdRpcEnd, make_rend(rec_id, pkt_addr, rpc_id, cd, kCmdRpcCall, 0, 0, 0), reply, recvbuf,
@@ -289,6 +318,10 @@ void iop_handle_command(Ctx* ctx) {
     case kCmdRpcRdata:
         rpc_rdata(ctx, pkt);
         break;
+    case kCmdRpcEnd:
+        // The EE answers an RPC the IOP made to an EE server (audsrv's callbacks).
+        iop::ee_rpc_end(ctx, pkt);
+        break;
     default:
         log_unknown("unknown SIF command", h.cid, "ignored");
         break;
@@ -296,6 +329,31 @@ void iop_handle_command(Ctx* ctx) {
 }
 
 }  // namespace
+
+// ------------------------------------------------------------- HLE server helpers
+}  // namespace sif
+
+namespace iop {
+
+bool rpc_complete(Ctx* ctx, u32 sid, u32 reply) {
+    sif::State& s = sif::S();
+    for (std::size_t i = 0; i < s.deferred.size(); ++i) {
+        if (s.deferred[i].sid != sid) continue;
+        const sif::DeferredCall d = s.deferred[i];
+        s.deferred.erase(s.deferred.begin() + static_cast<std::ptrdiff_t>(i));
+        sif::send_call_end(ctx, d.rec_id, d.pkt_addr, d.rpc_id, d.cd, d.recvbuf, d.recv_size, d.rmode, reply);
+        return true;
+    }
+    return false;
+}
+
+void send_cmd_to_ee(Ctx* ctx, u32 cid, const u8* packet, u32 size) {
+    sif::send_to_ee(ctx, cid, std::vector<u8>(packet, packet + size), 0, 0, 0);
+}
+
+}  // namespace iop
+
+namespace sif {
 
 // ------------------------------------------------------------------ packet helpers
 u32 packet_word(const u8* packet, u32 index) {
@@ -492,7 +550,14 @@ u8* iop_ram() { return iop::ram_data(); }
 
 std::size_t pending_packets() { return S().to_ee.size(); }
 
-void iop_sync(Ctx* ctx) { iop::pad_sync(ctx); }
+void iop_sync(Ctx* ctx) {
+    iop::pad_sync(ctx);
+    iop::audsrv_sync(ctx);
+}
+
+u64 iop_next_event() { return iop::audsrv_next_event(false); }
+
+u64 iop_next_wake() { return iop::audsrv_next_event(true); }
 
 void reset() {
     S() = State{};

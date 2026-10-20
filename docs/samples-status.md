@@ -11,7 +11,7 @@ Regenerate:
     recomp verify --determinism <binary> [--runs 3] [--frames N] [--no-translate] [--host-dir <dir>]
 
 `make check` runs interp mode as ctest `samples_gate`, which fails when the number of passing
-samples drops below `tests/elf/bin/samples/FLOOR` (**13**, every sample; 10 until M4.1 added pad, padx and padscript, docs/pad-script.md). Translated mode takes
+samples drops below `tests/elf/bin/samples/FLOOR` (**16**, every sample; 10 until M4.1 added pad, padx and padscript, docs/pad-script.md; 13 until M4.2 added audtone, playwav and playwav2, DECISIONS #57). Translated mode takes
 far longer (a fixed-point profile loop per sample) and is run by hand for this report.
 
 ## 1. Determinism audit (M2.5)
@@ -51,7 +51,9 @@ Defined in one place: platforms/ps2/include/ps2/state_hash.h serializes, little-
 2. `RAM1` + EE RAM (32 MB); 3. `SPR1` + scratchpad (16 KB);
 4. `GS01` + GS privileged bank 0 and 1 (CSR computed at `cycles`), general registers
    0x00-0x7F, the internal PACKED Q;
-5. `VU01` + VU0 micro/data, VU1 micro/data.
+5. `VU01` + VU0 micro/data, VU1 micro/data; since then `GSM1` (GS local memory, M3.4), `PAD1`
+   (the pad script's digest, M4.1) and `AUD1` (audio periods, underruns and the digest of the
+   output, M4.2): ps2/state_hash.h is the authoritative list.
 
 runtime/include/recomp/state_hash.h runs, at every VBLANK start (the first safe point at or after
 it, before `--frames` applies and before an interrupt is delivered; an idle jump over several
@@ -258,6 +260,23 @@ the fixture directory and the host: device's rules (no `.`/`..`), as for regress
 - **graph.** Prints nothing. Its drawing state is in the hashed GS register file; determinism
   only.
 - kthread and kintr keep their M2.1 derived expecteds (docs/samples-baseline.md), unchanged.
+
+### Audio (M4.2, DECISIONS #57)
+
+- **audtone.expected** (own program, frames 4200 as a guard; it exits after 64 s): derived from
+  tests/elf/ee/audtone.c: the module loads, `audsrv_init 0`, `set_volume 5` (ps2sdk 3304cd8's
+  EE library sends 0x3FFF for MAX_VOLUME and its IOP server rejects anything above 100 with
+  AUDSRV_ERR_ARGS: a ps2sdk quirk, kept), and per format the byte/chunk totals the loop's
+  arithmetic gives (48000 x 32 x 4 / 2048 = 3000 chunks; 22050 x 32 frames of 2 bytes in
+  1024-frame chunks = 690 chunks, 1413120 bytes). Checked equal to the first run.
+- **playwav.expected / playwav2.expected** (ps2sdk rpc/audsrv samples, host = host-audio): frozen
+  from the first interp run after checking every line against the source: the module ids are the
+  HLE's (32 = LIBSD, 33 = audsrv, the first two loads), `set format returned 0`, "No error"; the
+  4 s song_22k.wav (352844 bytes, the samples skip 0x30) gives 172 whole 2048-byte chunks: 21 dots
+  (every 8th chunk) in playwav, 21 `\r<16384 k> bytes sent..` in playwav2, then the partial
+  chunk, `sample: stopping audsrv`, `sample: ended`.
+- Every run of these three also dumps its audio (`audio = wav`); tests/e2e/audio.cmake checks the
+  dumps (non-silent, identical across runs and modes, no underrun).
 
 ## 6. Windows vs Linux
 

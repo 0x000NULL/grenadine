@@ -13,6 +13,7 @@
 
 #include "ps2/clock.h"
 #include "ps2/events.h"
+#include "ps2/iop/audio.h"
 #include "ps2/iop/pad.h"
 #include "ps2/kernel.h"
 #include "ps2/mmio.h"
@@ -213,9 +214,8 @@ TEST_CASE("iop: LOADFILE resolves rom0:/host: names against the HLE table and re
 
     // Not in the table: fails like a missing module file (KE_NOFILE), servers stay absent.
     CHECK(load_module(c, lf, "rom0:MCMAN") == -203);
-    CHECK(load_module(c, lf, "rom0:LIBSD") == -203);
     CHECK(load_module(c, lf, "rom0:FONTM") == -203);
-    CHECK(load_module(c, lf, "host:audsrv.irx") == -203);
+    CHECK(load_module(c, lf, "host:audsrv2.irx") == -203);
     // A bare ROM entry name is only a ROM entry on rom0:.
     CHECK(load_module(c, lf, "host:PADMAN") == -203);
     // ps2sdk's padman.irx (freepad, XPADMAN protocol) from any device, any case, ISO version.
@@ -460,4 +460,184 @@ TEST_CASE("iop: padman XPADMAN protocol - INIT, open, the 128-byte pad area libp
     CHECK(recv_word(c, 3) == 2);
     pad_cmd(c, p, 0x0F);  // END
     CHECK(recv_word(c, 3) == 1);
+}
+
+// ------------------------------------------------------------------------------ audsrv (M4.2)
+namespace {
+
+constexpr u32 kAudsrv = 0x0870884Eu;
+constexpr u32 kIopIrx = 0x00140000u;  // where SifExecModuleBuffer's heap copy would sit
+
+/// A minimal IRX in IOP RAM: ELF header, PT 0x70000080 (.iopmod) and PT_LOAD program headers,
+/// the IOPMOD record pointing at an IRX_ID {name, version} whose name pointer is relative to the
+/// LOAD segment (as in ps2sdk's built audsrv.irx).
+void put_irx(const char* name) {
+    u8* r = sif::iop_ram();
+    auto w32 = [&](u32 at, u32 v) {
+        for (int i = 0; i < 4; ++i) r[kIopIrx + at + i] = static_cast<u8>(v >> (8 * i));
+    };
+    std::memset(r + kIopIrx, 0, 0x400);
+    w32(0, 0x464C457Fu);
+    w32(28, 52);                    // e_phoff
+    w32(42, 32u | (2u << 16));      // e_phentsize = 32, e_phnum = 2
+    w32(52, 0x70000080u);           // PT_SCE_IOPMOD
+    w32(56, 0x74);                  // p_offset
+    w32(84, 1);                     // PT_LOAD
+    w32(88, 0x100);                 // p_offset
+    w32(0x74, 0x40);                // IOPMOD moduleinfo = vaddr of the IRX_ID
+    w32(0x100 + 0x40, 0x80);        // IRX_ID.name = vaddr 0x80
+    w32(0x100 + 0x44, 0x104);       // version
+    for (u32 i = 0; i <= std::strlen(name); ++i) r[kIopIrx + 0x100 + 0x80 + i] = static_cast<u8>(name[i]);
+}
+
+/// SifLoadModuleBuffer: {ptr, arg_len, unused[252], args[252]} -> {result, modres}.
+s32 load_buffer(Ctx* c, const Client& lf, u32 iop_addr) {
+    for (u32 i = 0; i < 512; i += 4) mem_write32(c, kArg + i, 0);
+    mem_write32(c, kArg, iop_addr);
+    call(c, lf, 6, 512, 8);
+    return recv_word(c, 0);
+}
+
+/// Sends a CALL like `call` but does not acknowledge: the packet now in the EE command buffer is
+/// whatever the IOP queued first.
+void call_noack(Ctx* c, const Client& cl, u32 fno, u32 send_size, u32 recv_size) {
+    for (u32 i = 0; i < recv_size; i += 4) mem_write32(c, kRecv + i, 0xEEEEEEEEu);
+    clear_packet(c);
+    mem_write32(c, kPkt + 20, kPkt);
+    mem_write32(c, kPkt + 28, kCd);
+    mem_write32(c, kPkt + 32, fno);
+    mem_write32(c, kPkt + 36, send_size);
+    mem_write32(c, kPkt + 40, kRecv);
+    mem_write32(c, kPkt + 44, recv_size);
+    mem_write32(c, kPkt + 48, 1);
+    mem_write32(c, kPkt + 52, cl.sd);
+    REQUIRE(send(c, sif::kCmdRpcCall, 64, kArg, cl.buf, send_size) != 0);
+}
+
+/// One-word audsrv call (call_rpc_1): {arg} -> {ret}.
+s32 au_call(Ctx* c, const Client& a, u32 fno, s32 arg = 0) {
+    mem_write32(c, kArg, static_cast<u32>(arg));
+    call(c, a, fno, 4, 4);
+    return recv_word(c, 0);
+}
+
+/// The EE's sifrpc answering the IOP: an RPC_END packet {.., cd, cid, sd} sent to the IOP.
+void ee_rpc_end(Ctx* c, u32 cd, u32 cid, u32 sd) {
+    clear_packet(c);
+    mem_write32(c, kPkt + 28, cd);
+    mem_write32(c, kPkt + 32, cid);
+    mem_write32(c, kPkt + 36, sd);
+    REQUIRE(send(c, sif::kCmdRpcEnd, 64) != 0);
+}
+
+u64 au_period_cycle(u64 k) { return k * ps2::iop::audio::kPeriodCycles; }
+
+void period(Ctx* c, u64 k) {
+    c->cycles = k * ps2::iop::audio::kPeriodCycles;
+    sif::iop_sync(c);
+}
+
+}  // namespace
+
+TEST_CASE("iop: audsrv - loaded from a file or an IRX buffer, wait_audio blocks until a period frees space") {
+    Env e;
+    Ctx* c = e.ctx;
+    init_sif(c);
+    const Client lf = bind(c, sif::kServerLoadfile);
+    CHECK(bind(c, kAudsrv).sd == 0);  // not before audsrv.irx is loaded
+    CHECK(load_module(c, lf, "rom0:LIBSD") > 0);
+    put_irx("not-audsrv");
+    CHECK(load_buffer(c, lf, kIopIrx) == -1);  // an IRX the HLE does not have
+    put_irx("audsrv");
+    const s32 id = load_buffer(c, lf, kIopIrx);
+    CHECK(id > 0);
+    CHECK(load_module(c, lf, "host:audsrv.irx") == id);  // the same resident module
+    const Client a = bind(c, kAudsrv);
+    REQUIRE(a.sd != 0);
+
+    // INIT (64 bytes each way): the IOP first binds the EE's callback server, then answers.
+    c->cycles = 1000;
+    for (u32 i = 0; i < 64; i += 4) mem_write32(c, kArg + i, 0);
+    call_noack(c, a, 0, 64, 64);
+    CHECK(mem_read32(c, kPktBuf + 8) == sif::kCmdRpcBind);
+    CHECK(mem_read32(c, kPktBuf + 32) == kAudsrv);           // sid
+    const u32 cb_cd = mem_read32(c, kPktBuf + 28);           // the IOP's client data
+    ack(c);                                                  // -> the INIT end packet
+    CHECK(mem_read32(c, kPktBuf + 32) == sif::kCmdRpcCall);
+    CHECK(recv_word(c, 0) == 0);
+    ack(c);
+
+    // 48000/16/2: ring 20480 bytes, 10240 of silence queued.
+    CHECK(au_call(c, a, 0x1A) == 10240);  // AVAILABLE
+    CHECK(au_call(c, a, 0x1B) == 10240);  // QUEUED
+    mem_write32(c, kArg + 0, 8000);
+    mem_write32(c, kArg + 4, 16);
+    mem_write32(c, kArg + 8, 2);
+    call(c, a, 3, 12, 4);
+    CHECK(recv_word(c, 0) == -3);  // SET_FORMAT 8000 Hz: -AUDSRV_ERR_FORMAT_NOT_SUPPORTED
+    CHECK(au_call(c, a, 7, 0x3FFF) == 5);   // SET_VOLUME above 100: AUDSRV_ERR_ARGS (audsrv.c)
+    CHECK(au_call(c, a, 5, 30000) == 5);    // WAIT_AUDIO for more than the ring: AUDSRV_ERR_ARGS
+    CHECK(au_call(c, a, 8, 20000) == 5);    // SET_THRESHOLD above half the ring
+    CHECK(au_call(c, a, 0x17) == -3);       // LOAD_ADPCM: not supported
+    CHECK(au_call(c, a, 0x0D) == -6);       // GET_NUMTRACKS: no disc
+
+    // PLAY_AUDIO {bytes, data}: 2048 bytes -> 12288 queued, 8192 free.
+    mem_write32(c, kArg, 2048);
+    for (u32 i = 0; i < 2048; i += 4) mem_write32(c, kArg + 4 + i, 0x10001000u);
+    call(c, a, 4, 4 + 2048, 4);
+    CHECK(recv_word(c, 0) == 2048);
+    // WAIT_AUDIO(12288): blocks; each period plays 512 frames = 2048 bytes.
+    mem_write32(c, kArg, 12288);
+    call(c, a, 5, 4, 4);
+    CHECK(mem_read32(c, kRecv) == 0xEEEEEEEEu);  // no answer yet
+    CHECK(sif::iop_next_wake() == au_period_cycle(1));
+    period(c, 1);
+    CHECK(mem_read32(c, kRecv) == 0xEEEEEEEEu);  // 10240 free
+    period(c, 2);
+    CHECK(recv_word(c, 0) == 0);  // 12288 free: answered
+    CHECK(sif::iop_next_wake() == ps2::clock::kNever);  // nothing blocked, no callback armed
+    CHECK(sif::iop_next_event() == au_period_cycle(3));
+    const ps2::iop::audio::Stats st = ps2::iop::audio::stats();
+    CHECK(st.used);
+    CHECK(st.periods == 2u);  // emitted from the first played period on
+    CHECK(st.underruns == 0u);
+    ack(c);
+
+    // The EE had no callback server yet: sd = NULL, the IOP binds again at the next period.
+    ee_rpc_end(c, cb_cd, sif::kCmdRpcBind, 0);
+    period(c, 3);
+    CHECK(mem_read32(c, kPktBuf + 8) == sif::kCmdRpcBind);
+    ee_rpc_end(c, cb_cd, sif::kCmdRpcBind, 0x00345600u);
+    ack(c);
+    // SET_THRESHOLD(2048): after the next period the IOP calls EE function 1 on that server.
+    CHECK(au_call(c, a, 8, 2048) == 0);
+    CHECK(sif::iop_next_wake() == au_period_cycle(4));
+    period(c, 4);
+    CHECK(mem_read32(c, kPktBuf + 8) == sif::kCmdRpcCall);
+    CHECK(mem_read32(c, kPktBuf + 32) == 1u);           // AUDSRV_FILLBUF_CALLBACK
+    CHECK(mem_read32(c, kPktBuf + 52) == 0x00345600u);  // the EE server
+    ack(c);
+    period(c, 5);  // the previous callback has not ended: none sent
+    CHECK(sif::pending_packets() == 0u);
+    CHECK(mem_read32(c, kPktBuf + 8) == sif::kCmdRpcCall);
+    mem_write32(c, kPktBuf + 8, 0);
+    ee_rpc_end(c, cb_cd, sif::kCmdRpcCall, 0);
+    period(c, 6);
+    CHECK(mem_read32(c, kPktBuf + 8) == sif::kCmdRpcCall);
+    ack(c);
+    // Period 6 played the last 2048 bytes exactly (no underrun); period 7 finds the ring empty.
+    CHECK(ps2::iop::audio::stats().underruns == 0u);
+    period(c, 7);
+    CHECK(ps2::iop::audio::stats().underruns == 1u);
+    CHECK(ps2::iop::audio::stats().periods == 7u);
+    // STOP_AUDIO: silence, no more underruns, the callback is off.
+    CHECK(au_call(c, a, 6) == 0);
+    period(c, 8);
+    period(c, 9);
+    const u64 before = 1;
+    CHECK(ps2::iop::audio::stats().underruns == before);
+    CHECK(sif::iop_next_wake() == ps2::clock::kNever);
+    // QUIT: no more periods.
+    CHECK(au_call(c, a, 1) == 0);
+    CHECK(sif::iop_next_event() == ps2::clock::kNever);
 }

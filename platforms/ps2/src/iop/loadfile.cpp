@@ -19,6 +19,16 @@
 // already handle a failed load (modetest prints "sifLoadModule ... failed" and stops); claiming
 // success for code that never runs would instead leave the caller binding a server that never
 // appears, i.e. the RPC livelock stop (exit 248) with no hint of the cause.
+//
+// MOD_BUF_LOAD (SifExecModuleBuffer / SifLoadModuleBuffer: an IRX the EE copied into IOP memory,
+// typically embedded in the ELF with bin2c; M4.2) recognizes the module by the name in its
+// module info (IRX_ID): the IRX's PT 0x70000080 (.iopmod) program header gives the module-info
+// address, whose first word points at the name, both relative to the LOAD segment
+// (ps2sdk common/include/irx.h, iop/kernel/include/loadcore.h). A buffer that is not an IRX, or
+// whose module is not in the table, answers KE_ERROR and is logged once per name.
+//
+// LIBSD / ps2sdk's freesd (libsd.irx) is an HLE module with no server (M4.2): audsrv needs it
+// loaded, and the HLE audsrv drives no SPU2 registers, so nothing else is needed.
 #include <cctype>
 #include <cstdio>
 #include <set>
@@ -44,15 +54,23 @@ struct HleModule {
     const char* name;       // module name (IRX module-info name, lower case)
     const char* files[4];   // accepted file names: rom0 entries and IRX file names, upper case
     u32 servers[2];         // RPC servers it registers (0 = none)
+    const char* irx[2];     // IRX module-info names accepted from a buffer (MOD_BUF_LOAD)
 };
 
 // rom0:PADMAN speaks the old libpad protocol; XPADMAN and ps2sdk's padman.irx (freepad) the new
 // one (ps2sdk iop/input/padman builds as XPADMAN by default). SIO2MAN only provides the SIO2
 // driver the pad modules sit on.
+// libsd: rom0:LIBSD and ps2sdk's libsd.irx (freesd, module name "freesd"). audsrv: ps2sdk's
+// audsrv.irx (module name "audsrv"), server 0x0870884E (audsrv.cpp).
 constexpr HleModule kModules[] = {
-    {"sio2man", {"SIO2MAN", "XSIO2MAN", "SIO2MAN.IRX", nullptr}, {0, 0}},
-    {"padman", {"PADMAN", nullptr, nullptr, nullptr}, {sif::kServerPadOld1, sif::kServerPadOld2}},
-    {"xpadman", {"XPADMAN", "PADMAN.IRX", "FREEPAD.IRX", "XPADMAN.IRX"}, {sif::kServerPadNew1, sif::kServerPadNew2}},
+    {"sio2man", {"SIO2MAN", "XSIO2MAN", "SIO2MAN.IRX", nullptr}, {0, 0}, {nullptr, nullptr}},
+    {"padman", {"PADMAN", nullptr, nullptr, nullptr}, {sif::kServerPadOld1, sif::kServerPadOld2}, {nullptr, nullptr}},
+    {"xpadman",
+     {"XPADMAN", "PADMAN.IRX", "FREEPAD.IRX", "XPADMAN.IRX"},
+     {sif::kServerPadNew1, sif::kServerPadNew2},
+     {nullptr, nullptr}},
+    {"libsd", {"LIBSD", "LIBSD.IRX", "FREESD.IRX", nullptr}, {0, 0}, {"freesd", "libsd"}},
+    {"audsrv", {"AUDSRV.IRX", nullptr, nullptr, nullptr}, {sif::kServerAudsrv, 0}, {"audsrv", nullptr}},
 };
 constexpr std::size_t kModuleCount = sizeof kModules / sizeof kModules[0];
 
@@ -101,6 +119,24 @@ int find_module(const std::string& path) {
     return -1;
 }
 
+/// Makes module `m` resident (once) and answers {id, MODULE_RESIDENT_END} at `buf`. `what` names
+/// the source in the log line (the quoted path, or the IRX buffer's module name).
+u32 make_resident(u32 buf, int m, const std::string& what) {
+    LoadfileState& s = L();
+    if (!s.id[m]) {
+        s.id[m] = s.next_id++;
+        for (u32 sid : kModules[m].servers)
+            if (sid) register_server(sid);
+        if (s.logged.insert(what).second)
+            std::fprintf(stderr, "iop: loadfile: %s -> HLE module %s, id %u\n", what.c_str(), kModules[m].name,
+                         s.id[m]);
+    }
+    // A second load of a resident module answers the same id (the HLE keeps one instance).
+    ram_write32(buf, s.id[m]);
+    ram_write32(buf + 4, kModuleResidentEnd);
+    return buf;
+}
+
 /// MOD_LOAD / MG_MOD_LOAD: {int arg_len; int modres; char path[252]; char args[252]}.
 u32 mod_load(u32 buf) {
     const std::string path = read_iop_string(buf + 8, 252);
@@ -114,17 +150,53 @@ u32 mod_load(u32 buf) {
         ram_write32(buf + 4, 0);
         return buf;
     }
-    if (!s.id[m]) {
-        s.id[m] = s.next_id++;
-        for (u32 sid : kModules[m].servers)
-            if (sid) register_server(sid);
-        if (s.logged.insert(path).second)
-            std::fprintf(stderr, "iop: loadfile: \"%s\" -> HLE module %s, id %u\n", path.c_str(), kModules[m].name,
-                         s.id[m]);
+    return make_resident(buf, m, "\"" + path + "\"");
+}
+
+}  // namespace
+
+std::string irx_module_name(u32 addr) {
+    // ELF32 header: e_ident "\x7fELF", e_phoff at 28, e_phentsize at 42, e_phnum at 44.
+    if (ram_read32(addr) != 0x464C457Fu) return {};
+    const u32 phoff = ram_read32(addr + 28);
+    const u32 phentsize = ram_read32(addr + 42) & 0xFFFFu;
+    const u32 phnum = ram_read32(addr + 44) & 0xFFFFu;
+    if (phentsize < 32 || phnum == 0 || phnum > 16) return {};
+    u32 iopmod = 0, load = 0;
+    bool have_iopmod = false, have_load = false;
+    for (u32 i = 0; i < phnum; ++i) {
+        const u32 ph = addr + phoff + i * phentsize;
+        const u32 type = ram_read32(ph);
+        if (type == 0x70000080u && !have_iopmod) {
+            iopmod = ram_read32(ph + 4);  // p_offset
+            have_iopmod = true;
+        } else if (type == 1u && !have_load) {
+            load = ram_read32(ph + 4);
+            have_load = true;
+        }
     }
-    // A second load of a resident module answers the same id (the HLE keeps one instance).
-    ram_write32(buf, s.id[m]);
-    ram_write32(buf + 4, kModuleResidentEnd);
+    if (!have_iopmod || !have_load) return {};
+    const u32 module_info = ram_read32(addr + iopmod);  // IOPMOD moduleinfo: vaddr of the IRX_ID
+    if (module_info == 0xFFFFFFFFu) return {};
+    const u32 name_vaddr = ram_read32(addr + load + module_info);
+    return read_iop_string(addr + load + name_vaddr, 64);
+}
+
+namespace {
+
+/// MOD_BUF_LOAD: {void *ptr; int arg_len; char unused[252]; char args[252]} -> {result, modres}.
+u32 mod_buf_load(u32 buf) {
+    const u32 ptr = ram_read32(buf);
+    const std::string name = irx_module_name(ptr);
+    LoadfileState& s = L();
+    for (std::size_t m = 0; m < kModuleCount; ++m)
+        for (const char* n : kModules[m].irx)
+            if (n && !name.empty() && name == n) return make_resident(buf, static_cast<int>(m), "IRX buffer \"" + name + "\"");
+    const std::string what = name.empty() ? std::string("IRX buffer that is not an IRX") : "IRX buffer \"" + name + "\"";
+    if (s.logged.insert(what).second)
+        std::fprintf(stderr, "iop: loadfile: %s is not an HLE module: load fails with KE_ERROR (-1)\n", what.c_str());
+    ram_write32(buf, static_cast<u32>(kKeError));
+    ram_write32(buf + 4, 0);
     return buf;
 }
 
@@ -135,6 +207,8 @@ u32 loadfile_call(Ctx*, u32 fno, u32 buf, u32) {
     case 0:  // LF_F_MOD_LOAD
     case 4:  // LF_F_MG_MOD_LOAD (encrypted MagicGate module: same table, same answers)
         return mod_load(buf);
+    case 6:  // LF_F_MOD_BUF_LOAD
+        return mod_buf_load(buf);
     case 2: {  // LF_F_SET_ADDR {u32 iop_addr; int type; u32 val} -> {int result}
         const u32 addr = ram_read32(buf), type = ram_read32(buf + 4), val = ram_read32(buf + 8);
         if (type == 0) {
@@ -165,8 +239,7 @@ u32 loadfile_call(Ctx*, u32 fno, u32 buf, u32) {
         return reply_int(buf, static_cast<s32>(kLoadfileVersion));
     default:
         // ELF_LOAD / MG_ELF_LOAD (an EE ELF loaded by the IOP: ExecPS2 territory, out of scope),
-        // MOD_BUF_LOAD (IRX bytes in IOP memory: nothing can run them), MOD_STOP/UNLOAD,
-        // SEARCH_MOD_BY_ADDRESS: not modelled, answer KE_ERROR.
+        // MOD_STOP/UNLOAD, SEARCH_MOD_BY_ADDRESS: not modelled, answer KE_ERROR.
         log_once("loadfile function (not modelled)", fno, "answers KE_ERROR (-1)");
         ram_write32(buf + 4, 0);
         return reply_int(buf, kKeError);

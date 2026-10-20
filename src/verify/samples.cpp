@@ -157,8 +157,14 @@ bool parse_spec(const std::string& text, const fs::path& base, Spec& out, std::s
                 return false;
             }
             s.pad = (base / value).lexically_normal();
+        } else if (key == "audio") {
+            if (value != "wav") {
+                error = "line " + std::to_string(line_no) + ": audio must be 'wav', got '" + value + "'";
+                return false;
+            }
+            s.audio_wav = true;
         } else {
-            error = "line " + std::to_string(line_no) + ": unknown key '" + key + "' (frames, host, pad)";
+            error = "line " + std::to_string(line_no) + ": unknown key '" + key + "' (frames, host, pad, audio)";
             return false;
         }
         if (end == text.size()) break;
@@ -248,6 +254,7 @@ std::vector<Result> run_all(const Options& opts, const fs::path& recomp_root, st
                     d.no_translate = mode == Mode::Interp;
                     d.host_dir = spec.host;
                     if (!spec.pad.empty()) d.extra_args = {"--pad-script", slashes(fs::absolute(spec.pad, ec))};
+                    d.audio_wav = spec.audio_wav;
                     d.timeout_seconds = opts.timeout_seconds;
                     d.jobs = opts.jobs;
                     const auto t1 = std::chrono::steady_clock::now();

@@ -8,7 +8,9 @@ endif()
 
 add_executable(recomp_fuzz main.cpp gen.cpp state.cpp harness.cpp)
 target_include_directories(recomp_fuzz PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(recomp_fuzz PRIVATE recomp_core recomp_runtime recomp_ps2 ${CMAKE_DL_LIBS})
+# recomp_core again after recomp_ps2: the platform's audio output hashes with src/common's SHA-256,
+# which the host build keeps in recomp_core (as tests/unit does).
+target_link_libraries(recomp_fuzz PRIVATE recomp_core recomp_runtime recomp_ps2 recomp_core ${CMAKE_DL_LIBS})
 # The loaded batch resolves the runtime (dispatch, memory/MMIO, ps2float, logging) from this
 # executable, so its symbols are exported. The fuzzer runs the interpreter and the dispatcher, which
 # reference everything emitted code calls; dlopen(RTLD_NOW) fails loudly if that ever changes.

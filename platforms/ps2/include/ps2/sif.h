@@ -21,7 +21,11 @@
 //   0x80000593 cdvdfsv S-commands (sceCdReadClock answers a fixed clock, 2000-01-01 00:00:00),
 //   0x8000010F/0x8000011F padman (rom0:PADMAN protocol) and 0x80000100/0x80000101 (XPADMAN /
 //              ps2sdk padman.irx protocol), registered by loadfile; one DualShock 2 on port 0,
-//              state STABLE, buttons from ps2/iop/pad.h (none pressed by default).
+//              state STABLE, buttons from ps2/iop/pad.h (none pressed by default),
+//   0x0870884E audsrv (ps2sdk's open audsrv IRX, registered by loadfile; ps2/iop/audio.h): the PCM
+//              ring drained once per 512-frame period of the virtual clock; audsrv_wait_audio
+//              blocks (its end packet waits for the period that frees the space), and the
+//              fill-buffer callback is an IOP -> EE RPC to the EE's own server 0x0870884E.
 // IOP->EE packets queue until SIF0 is armed (SifSetDChain), are then "DMAed" into EE memory
 // (extra data first, then the packet into the EE command buffer) and raise DMAC channel 5.
 // Every unknown command id, server id or function number is logged once (the backlog).
@@ -70,6 +74,7 @@ inline constexpr u32 kServerPadOld1 = 0x8000010Fu;  // rom0:PADMAN
 inline constexpr u32 kServerPadOld2 = 0x8000011Fu;
 inline constexpr u32 kServerPadNew1 = 0x80000100u;  // rom0:XPADMAN, ps2sdk padman.irx
 inline constexpr u32 kServerPadNew2 = 0x80000101u;
+inline constexpr u32 kServerAudsrv = 0x0870884Eu;  // ps2sdk audsrv.irx; also the EE callback server
 
 inline constexpr u32 kIopRamSize = 2u << 20;
 /// IOP address of the IOP sifcmd receive buffer (published in SMCOM).
@@ -124,9 +129,18 @@ u8* iop_ram();
 /// Number of IOP->EE packets waiting for SIF0 to be armed.
 std::size_t pending_packets();
 /// Brings the HLE IOP's own periodic work up to ctx->cycles: once per VBLANK start, padman DMAs
-/// the state of every open pad into its EE pad area. Called by events_service and
-/// events_idle_advance (every VBLANK start is a scheduled event, ps2/timer.h).
+/// the state of every open pad into its EE pad area; once per audio period (ps2/iop/audio.h),
+/// audsrv drains its ring and answers a blocked wait / sends its callback. Called by
+/// events_service and events_idle_advance (every VBLANK start is a scheduled event, ps2/timer.h;
+/// the audio periods are iop_next_event()).
 void iop_sync(Ctx* ctx);
+/// Cycle of the next audio period while audsrv runs, else clock::kNever (ps2/events.h adds it to
+/// Ctx::next_event).
+u64 iop_next_event();
+/// The same, but only when that period can wake an idle guest (a blocked audsrv_wait_audio or an
+/// armed fill-buffer callback); kNever otherwise, so a guest that sleeps forever still ends as a
+/// deadlock instead of idling from period to period. Skipped periods are caught up by iop_sync.
+u64 iop_next_wake();
 /// Forgets everything (registers, IOP RAM, queues, servers' state, logged-once sets).
 void reset();
 

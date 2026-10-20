@@ -1,0 +1,6 @@
+# ps2sdk rpc/audsrv/playwav2 (M4.2): as playwav, but paced by audsrv_on_fillbuf (the IOP calls the
+# EE's callback server once 2048 bytes are free; the callback signals a semaphore). 600 fields
+# is only a guard.
+frames = 600
+host = host-audio
+audio = wav

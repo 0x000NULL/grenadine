@@ -26,6 +26,12 @@
 // starts. The script's bytes enter the state hash. Without a script and without --deterministic
 // the platform's live host input is used where it exists (Windows: XInput + keyboard); a
 // deterministic run without a script has no input at all (nothing pressed, sticks centred).
+// --audio-wav <file> (M4.2): the guest's audio output (ps2sdk audsrv, platforms/ps2
+// ps2/iop/audio.h: 48000 Hz 16-bit stereo, drained on the virtual clock) is also written there as
+// a WAV file; its bytes are a pure function of the guest and the virtual clock. Without
+// --deterministic the platform's live output plays it too where it exists (Windows: waveOut),
+// which paces the run to the audio device. At exit "recomp: audio: ..." on stderr reports the
+// periods played and the underrun count whenever the guest used audsrv.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -37,6 +43,7 @@
 
 #include "ps2/events.h"
 #include "ps2/gs/display.h"
+#include "ps2/iop/audio.h"
 #include "ps2/iop/fileio.h"
 #include "ps2/iop/pad.h"
 #include "ps2/mmio.h"
@@ -72,7 +79,7 @@ void usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s [--headless] [--frames N] [--trace <path>] [--dump-dir <dir>] "
                  "[--dump-frames a,b,c] [--host-dir <dir>] [--no-translate] [--deterministic] [--hash-out <path>]\n"
-                 "       [--pad-script <file>]\n",
+                 "       [--pad-script <file>] [--audio-wav <file>]\n",
                  argv0);
 }
 
@@ -166,6 +173,7 @@ int main(int argc, char** argv) {
     const char* dump_dir = nullptr;
     const char* dump_frames_arg = nullptr;
     const char* pad_script = nullptr;
+    const char* audio_wav = nullptr;
     bool deterministic = false;
     bool translate = true;
     for (int i = 1; i < argc; ++i) {
@@ -179,7 +187,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--frames") == 0 || std::strcmp(a, "--dump-dir") == 0 ||
                    std::strcmp(a, "--trace") == 0 || std::strcmp(a, "--host-dir") == 0 ||
                    std::strcmp(a, "--hash-out") == 0 || std::strcmp(a, "--dump-frames") == 0 ||
-                   std::strcmp(a, "--pad-script") == 0) {
+                   std::strcmp(a, "--pad-script") == 0 || std::strcmp(a, "--audio-wav") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "recomp: %s needs an argument\n", a);
                 usage(argv[0]);
@@ -203,6 +211,7 @@ int main(int argc, char** argv) {
             if (std::strcmp(a, "--dump-dir") == 0) dump_dir = value;
             if (std::strcmp(a, "--dump-frames") == 0) dump_frames_arg = value;
             if (std::strcmp(a, "--pad-script") == 0) pad_script = value;
+            if (std::strcmp(a, "--audio-wav") == 0) audio_wav = value;
         } else {
             std::fprintf(stderr, "recomp: unknown option %s\n", a);
             usage(argv[0]);
@@ -236,6 +245,15 @@ int main(int argc, char** argv) {
     } else if (!deterministic) {
         ps2::iop::pad::enable_live_input();
     }
+
+    if (audio_wav) {
+        std::string error;
+        if (!ps2::iop::audio::set_wav_path(audio_wav, error)) {
+            std::fprintf(stderr, "recomp: --audio-wav: %s\n", error.c_str());
+            return 2;
+        }
+    }
+    if (!deterministic) ps2::iop::audio::enable_live_output();
 
     FrameDump dump;
     if (dump_frames_arg && !dump_dir) {
@@ -283,6 +301,7 @@ int main(int argc, char** argv) {
     const int exit_code = run(ctx, g_recomp_entries, translate);
     ps2::mmio_flush(ctx);
     std::fflush(stdout);
+    ps2::iop::audio::finish();
 
     int rc = exit_code;
     if (dump_dir) {

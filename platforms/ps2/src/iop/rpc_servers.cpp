@@ -168,6 +168,7 @@ constexpr Server kServers[] = {
     server(5, sif::kServerPadOld2, "padman (rom0:PADMAN) 2", pad_call_aux),
     server(6, sif::kServerPadNew1, "padman (XPADMAN) 1", pad_call),
     server(7, sif::kServerPadNew2, "padman (XPADMAN) 2", pad_call_aux),
+    server(8, sif::kServerAudsrv, "audsrv", audsrv_call),
 };
 constexpr std::size_t kServerCount = sizeof kServers / sizeof kServers[0];
 constexpr std::size_t kBoot = 4;
@@ -241,6 +242,7 @@ void servers_reset() {
     fileio::reset();
     loadfile_reset();
     pad_reset();
+    audsrv_reset();
 }
 
 }  // namespace ps2::iop

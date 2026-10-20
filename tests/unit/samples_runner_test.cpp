@@ -36,7 +36,7 @@ std::string read_file(const fs::path& path) {
 
 }  // namespace
 
-TEST_CASE("samples: parse_spec reads frames, host and pad, ignores comments, rejects anything else") {
+TEST_CASE("samples: parse_spec reads frames, host, pad and audio, ignores comments, rejects anything else") {
     Spec s;
     std::string err;
     REQUIRE(parse_spec("# a comment\nframes = 600   # trailing\n\nhost = host\n", "/base", s, err));
@@ -52,6 +52,10 @@ TEST_CASE("samples: parse_spec reads frames, host and pad, ignores comments, rej
     CHECK(s.host.empty());
     CHECK(s.pad.empty());
     CHECK_FALSE(parse_spec("pad =\n", "/base", s, err));
+    CHECK_FALSE(s.audio_wav);
+    REQUIRE(parse_spec("audio = wav\n", "/base", s, err));  // M4.2: --audio-wav per run
+    CHECK(s.audio_wav);
+    CHECK_FALSE(parse_spec("audio = on\n", "/base", s, err));
 
     REQUIRE(parse_spec("frames=3\r\n", "/base", s, err));  // CRLF tolerated
     CHECK(s.frames == 3);

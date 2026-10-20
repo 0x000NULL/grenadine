@@ -1,0 +1,9 @@
+sample: kicking IRXs
+libsd loadmodule 32
+sample: loading audsrv
+audsrv loadmodule 33
+set format returned 0
+audsrv returned error string: No error
+starting play loop
+16384 bytes sent..32768 bytes sent..49152 bytes sent..65536 bytes sent..81920 bytes sent..98304 bytes sent..114688 bytes sent..131072 bytes sent..147456 bytes sent..163840 bytes sent..180224 bytes sent..196608 bytes sent..212992 bytes sent..229376 bytes sent..245760 bytes sent..262144 bytes sent..278528 bytes sent..294912 bytes sent..311296 bytes sent..327680 bytes sent..344064 bytes sent..sample: stopping audsrv
+sample: ended

@@ -1,0 +1,5 @@
+# Own program tests/elf/ee/audtone.c (M4.2, DECISIONS #57): libsd + embedded audsrv.irx, 32 s of
+# 48000 Hz stereo then 32 s of 22050 Hz mono through audsrv_wait_audio/play_audio, then exits by
+# itself (64 s = 3836 fields; 4200 is only a guard). Every run dumps its audio (runN/audio.wav).
+frames = 4200
+audio = wav

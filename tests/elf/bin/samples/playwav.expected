@@ -1,0 +1,9 @@
+sample: kicking IRXs
+libsd loadmodule 32
+sample: loading audsrv
+audsrv loadmodule 33
+set format returned 0
+audsrv returned error string: No error
+starting play loop
+.....................sample: stopping audsrv
+sample: ended

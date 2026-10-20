@@ -30,6 +30,9 @@
 //      without one (M4.1, ps2/iop/pad.h input_digest, DECISIONS #54): the script is an input of
 //      the run, so two runs with different scripts never share a hash by accident, even before
 //      the guest reads the pad.
+//   8. "AUD1" then the audio output so far (M4.2, ps2/iop/audio.h state_bytes, DECISIONS #57):
+//      periods emitted (u64), underruns (u64), SHA-256 (32 bytes) of every emitted frame (the
+//      `--audio-wav` data bytes), so a run's sound and its underrun count are part of every record.
 // The 4-byte tags keep a component from sliding into its neighbour.
 //
 // Reading the state has no side effects (CSR is computed with gs::csr_read, which does not sync
@@ -45,7 +48,7 @@ namespace ps2 {
 /// Receives the serialized state in pieces (any sizes). `user` is the caller's pointer.
 using StateFeed = void (*)(void* user, const u8* data, std::size_t len);
 
-/// Feeds items 1-7 above, in order, to `feed`.
+/// Feeds items 1-8 above, in order, to `feed`.
 void state_serialize(const recomp::rt::Ctx* ctx, StateFeed feed, void* user);
 
 /// Item 1 alone (the architectural Ctx fields), for tests and the field list's own checks.

@@ -62,7 +62,7 @@ u64 min_u64(u64 a, u64 b) { return a < b ? a : b; }
 void events_service(Ctx* ctx) {
     hw::sync(ctx->cycles);
     dmac::sync(ctx->cycles);  // DMA completions (CIS, STR, GS events) due by now
-    sif::iop_sync(ctx);       // padman's per-field pad-area DMA (M3.3)
+    sif::iop_sync(ctx);       // padman's per-field pad-area DMA (M3.3), audsrv's periods (M4.2)
     observe_frames(ctx);
     if (check_frames(ctx)) return;
     kernel_deliver_interrupt(ctx);
@@ -75,6 +75,7 @@ void events_service(Ctx* ctx) {
     u64 next = min_u64(hw::next_event(), alarm);
     next = min_u64(next, dmac::next_event());
     next = min_u64(next, frame_stop_cycle());
+    next = min_u64(next, sif::iop_next_event());  // audsrv drains its ring once per period
     ctx->next_event = next;
 }
 
@@ -82,6 +83,7 @@ u64 events_next_wake(const Ctx* ctx) {
     (void)ctx;
     u64 t = min_u64(frame_stop_cycle(), kernel_next_alarm_cycle());
     t = min_u64(t, dmac::next_event());  // a DMA completion may raise a DMAC handler
+    t = min_u64(t, sif::iop_next_wake());  // audsrv answering a blocked wait / its callback
     const u32 mask = hw::intc_mask();
     for (int line = 0; line < 15; ++line) {
         if (!(mask & (1u << line)) || !kernel_intc_has_handler(line)) continue;
