@@ -17,7 +17,7 @@ EE_LDFLAGS:= -nostdlib -T ee/link.ld -Wl,--gc-sections
 EE_TESTS := hello
 EE_ELFS  := $(addprefix bin/,$(addsuffix .elf,$(EE_TESTS))) $(addprefix bin/,$(addsuffix _sym.elf,$(EE_TESTS)))
 
-all: $(EE_ELFS) autotests samples gskit
+all: $(EE_ELFS) autotests samples gskit doom
 
 # ps2autotests (submodule) -> bin/autotests/; see autotests.mk.
 include autotests.mk
@@ -28,6 +28,9 @@ include samples.mk
 # gsKit examples -> bin/gskit/; see gskit.mk.
 include gskit.mk
 
+# Doom (doomgeneric + our GPL-2 layer) -> bin/doom/; see doom.mk.
+include doom.mk
+
 bin/%_sym.elf: ee/%.c ee/crt0.S ee/link.ld ee/ps2test.h
 	@mkdir -p bin
 	$(EE_CC) $(EE_CFLAGS) $(EE_LDFLAGS) -o $@ ee/crt0.S $<
@@ -36,7 +39,7 @@ bin/%.elf: bin/%_sym.elf
 	cp $< $@
 	$(EE_STRIP) --strip-all $@
 
-clean: autotests-clean samples-clean gskit-clean
+clean: autotests-clean samples-clean gskit-clean doom-clean
 	rm -f bin/*.elf
 
 .PHONY: all clean
