@@ -1,0 +1,11 @@
+# M4 Windows results (DECISIONS #63). One row per Windows run, tab-separated; for each check the LAST row counts.
+# tools/m4-gate.sh reads it: a result counts only if result == the check's token, commit is an ancestor of HEAD with no
+# product/input change since (scopes in tools/m4-gate.py WIN_CHECKS), and dirty == no (audio-live: scope only).
+# New rows: the RECORD lines check-all.ps1 prints (out/m4-win/m4-win.zip from tools/m4-gate.sh --windows-packages).
+# Rows before M4.6 predate the traced packages: dirty "unknown"; audio/memcard commits inferred from the zip time.
+check	package	package_sha256	commit	dirty	result	date	who	note
+pad	m41-pad-check.zip	9b5ec8e48308ad2266b442bfdea5d118c74ef5d3dad634f594220513889d7ec7	1404905	unknown	M41_WIN_OK	2026-10-19	a run on the Windows PC	check.ps1 names 1404905; scripted stdout fc /b identical; live_none/live_cross/live_start_lup OK in an interactive desktop session (steps run by hand with a focus check before each key press); XInput untested: no controller present
+audio	m42-audio-check.zip	57fc132b92f7d70d8f4f18a70572fe927d8fb70827f05bd2a45ecc417b0ac0bb	efcc125	unknown	M42_WIN_OK	2026-10-19	a run on the Windows PC	deterministic: stdout fc /b identical, WAV sha256 == Linux, 0 underruns; live run exit 0; commit inferred (zip 2026-10-19 20:15, efcc125 committed 20:15:43)
+audio-live	m42-audio-check.zip	57fc132b92f7d70d8f4f18a70572fe927d8fb70827f05bd2a45ecc417b0ac0bb	efcc125	unknown	APPROVED	2026-10-20	ear	test 2, waveOut ~64 s sweep: "Audio sounds good from recomp" (DECISIONS #59)
+memcard	m43-memcard-check.zip	7440a51d434c0684e490b6b299151a694412747ada77b3b432551507b111f01b	8226d61	unknown	M43_WIN_OK	2026-10-19	a run on the Windows PC	run1/run2 stdout identical, exe-relative memcard files sha256 == Linux; commit inferred (zip 2026-10-19 21:24, 8226d61 committed 21:16)
+doom	doom-win.zip	a5208d3368d0b350790b223b4110ffbbb4fb8e100e21854019d2cb222e0ad82f	4262e53c255a6189bd49b4cdab7ebd39bc4e07a3	no	DOOM_WIN_OK	2026-10-20	a run on the Windows PC	clean clone of 4262e53, recomp sha256 751c4e3a...; doomdemo translated and --no-translate 2703 DG lines == Linux, hash.json == Linux; doom.exe stdout and hash.json == Linux; field-400 main menu checked by eye
