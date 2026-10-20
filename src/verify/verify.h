@@ -32,10 +32,12 @@ VerifyReport verify_determinism(const std::filesystem::path& binary, const std::
 
 /// PLAN.md 7(d): `runs` runs of `binary`, each
 ///   <binary> --headless [--frames N] --trace <run>/trace.json --deterministic
-///            --hash-out <run>/hash.json --host-dir <run>/host [--no-translate] [extra_args]
+///            --hash-out <run>/hash.json --host-dir <run>/host [--no-translate]
+///            [--mc-dir <run>/memcard] [extra_args]
 /// with <run> = <work_dir>/run<i> and <run>/host a fresh copy of `host_dir` (an empty directory
 /// when `host_dir` is empty), so a guest that writes to host: starts from the same files every
-/// time. Every hash.json must equal run 1's byte for byte, and every exit code run 1's.
+/// time; likewise every run gets its own empty memory card folder (M4.3) unless `extra_args`
+/// names an `--mc-dir`. Every hash.json must equal run 1's byte for byte, and every exit code run 1's.
 struct DeterminismOptions {
     std::filesystem::path binary;
     std::filesystem::path work_dir;

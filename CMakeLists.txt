@@ -101,6 +101,16 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
     COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
             -DOUT=${CMAKE_BINARY_DIR}/e2e/audio -P ${CMAKE_SOURCE_DIR}/tests/e2e/audio.cmake)
   set_tests_properties(e2e_audio PROPERTIES LABELS e2e TIMEOUT 2400)
+  # Memory card (STATUS.md M4.3, DECISIONS #58): mctest (XMCSERV) in both modes and mctestold (old
+  # MCSERV) in the interpreter on fresh card folders: stdout == expected, deterministic; then two
+  # runs of mctest on one folder (persistence) and the save checked byte for byte on the host side
+  # (tests/e2e/memcard.cmake).
+  foreach(_mc_mode interp translated)
+    add_test(NAME e2e_memcard_${_mc_mode}
+      COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
+              -DMODE=${_mc_mode} -DOUT=${CMAKE_BINARY_DIR}/e2e/memcard -P ${CMAKE_SOURCE_DIR}/tests/e2e/memcard.cmake)
+    set_tests_properties(e2e_memcard_${_mc_mode} PROPERTIES LABELS e2e TIMEOUT 1200)
+  endforeach()
   # Samples floor (STATUS.md M2.5/M2.6): `recomp verify --samples` in interp mode over every
   # tests/elf/bin/samples/<name>.elf with a .run spec: 3 --deterministic runs with identical
   # hash.json, stdout == .expected where one is frozen; fails below tests/elf/bin/samples/FLOOR.

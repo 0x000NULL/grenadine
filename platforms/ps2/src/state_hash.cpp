@@ -5,6 +5,7 @@
 #include "ps2/gs/local_memory.h"
 #include "ps2/gs/transfer.h"
 #include "ps2/iop/audio.h"
+#include "ps2/iop/memcard.h"
 #include "ps2/iop/pad.h"
 
 namespace ps2 {
@@ -126,6 +127,11 @@ void state_serialize(const Ctx* ctx, StateFeed feed, void* user) {
     u8 audio[48];
     iop::audio::state_bytes(audio);
     w.bytes(audio, sizeof audio);
+
+    w.tag("MC01");
+    u8 cards[72];
+    iop::mc::state_bytes(cards);
+    w.bytes(cards, sizeof cards);
 }
 
 }  // namespace ps2

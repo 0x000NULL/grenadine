@@ -73,11 +73,15 @@ u32 cdvd_scmd_call(Ctx* ctx, u32 fno, u32 buf, u32 size); // cdvd.cpp, 0x8000059
 u32 pad_call(Ctx* ctx, u32 fno, u32 buf, u32 size);       // padman.cpp, 0x8000010F / 0x80000100
 u32 pad_call_aux(Ctx* ctx, u32 fno, u32 buf, u32 size);   // padman.cpp, 0x8000011F / 0x80000101
 u32 audsrv_call(Ctx* ctx, u32 fno, u32 buf, u32 size);    // audsrv.cpp, 0x0870884E
+u32 mcserv_call(Ctx* ctx, u32 fno, u32 buf, u32 size);    // mcserv.cpp, 0x80000400
+/// The memory card server's protocol: true = XMCSERV (both numberings), false = old MCSERV.
+void mcserv_set_protocol(bool x);
 /// The module-info name of the IRX at IOP address `addr` ("" if it is not an IRX; loadfile.cpp).
 std::string irx_module_name(u32 addr);
 void loadfile_reset();
 void pad_reset();
 void audsrv_reset();
+void mcserv_reset();
 /// audsrv's per-period work up to ctx->cycles (audsrv.cpp); next period cycle or kNever.
 void audsrv_sync(Ctx* ctx);
 u64 audsrv_next_event(bool wake_only);

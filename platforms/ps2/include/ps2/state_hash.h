@@ -33,6 +33,11 @@
 //   8. "AUD1" then the audio output so far (M4.2, ps2/iop/audio.h state_bytes, DECISIONS #57):
 //      periods emitted (u64), underruns (u64), SHA-256 (32 bytes) of every emitted frame (the
 //      `--audio-wav` data bytes), so a run's sound and its underrun count are part of every record.
+//   9. "MC01" then the memory cards (M4.3, ps2/iop/memcard.h state_bytes, DECISIONS #58): per port
+//      0 and 1 a u32 state (0 not touched by the guest yet, 1 empty port, 2 unformatted, 3
+//      formatted) and the SHA-256 of the card tree (every entry's path, kind, mode, attr, times,
+//      size and bytes; 32 zero bytes unless formatted), as it is at the record. A card the guest
+//      never touched hashes as zeros, so its folder's content cannot change a run that ignores it.
 // The 4-byte tags keep a component from sliding into its neighbour.
 //
 // Reading the state has no side effects (CSR is computed with gs::csr_read, which does not sync
@@ -48,7 +53,7 @@ namespace ps2 {
 /// Receives the serialized state in pieces (any sizes). `user` is the caller's pointer.
 using StateFeed = void (*)(void* user, const u8* data, std::size_t len);
 
-/// Feeds items 1-8 above, in order, to `feed`.
+/// Feeds items 1-9 above, in order, to `feed`.
 void state_serialize(const recomp::rt::Ctx* ctx, StateFeed feed, void* user);
 
 /// Item 1 alone (the architectural Ctx fields), for tests and the field list's own checks.

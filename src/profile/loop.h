@@ -48,7 +48,9 @@ struct LoopOptions {
     /// cap kills it, which leaves no trace). Default 600 frames = 10.01 s of guest time.
     int profile_frames = 600;
     /// Extra runtime options for every profile run (ProfileOptions::extra_args), e.g. the host:
-    /// directory a test's spec names. Runtime flags only.
+    /// directory a test's spec names. Runtime flags only. Without an `--mc-dir` here, round r
+    /// gets `--mc-dir <out_dir>/profile/round<r>.memcard`, emptied first (M4.3): every round
+    /// starts from an empty memory card and nothing is written beside a packaged binary.
     std::vector<std::string> profile_args;
     /// false: a guest exit status != 0 ends the loop with an error (`recomp build`). true: the
     /// round's trace is used as usual and the status is reported (the autotests runner, where a

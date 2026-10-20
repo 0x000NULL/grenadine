@@ -15,6 +15,8 @@
 // Any other key is an error. <dir>/<name>.expected, when it exists, is the expected stdout (byte
 // for byte, LF, nothing normalised).
 //
+// Every run (determinism runs and the profile runs of a translated build) also gets a fresh, empty
+// memory card folder (`--mc-dir`, M4.3), so a sample that saves always starts from an empty card.
 // Per sample and mode:
 //   1. build it in this process (verify/autotests.h build_elf: interp = stages 1-5 with no
 //      translated function; translated = the fixed-point profile loop, whose profile runs use the

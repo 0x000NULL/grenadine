@@ -26,6 +26,8 @@
 //              ring drained once per 512-frame period of the virtual clock; audsrv_wait_audio
 //              blocks (its end packet waits for the period that frees the space), and the
 //              fill-buffer callback is an IOP -> EE RPC to the EE's own server 0x0870884E.
+//   0x80000400 mcserv (rom0:MCSERV old protocol, rom0:XMCSERV / ps2sdk mcserv.irx both; registered
+//              by loadfile; ps2/iop/memcard.h): the memory cards are host folders <mc-dir>/mc0, mc1.
 // IOP->EE packets queue until SIF0 is armed (SifSetDChain), are then "DMAed" into EE memory
 // (extra data first, then the packet into the EE command buffer) and raise DMAC channel 5.
 // Every unknown command id, server id or function number is logged once (the backlog).
@@ -75,6 +77,7 @@ inline constexpr u32 kServerPadOld2 = 0x8000011Fu;
 inline constexpr u32 kServerPadNew1 = 0x80000100u;  // rom0:XPADMAN, ps2sdk padman.irx
 inline constexpr u32 kServerPadNew2 = 0x80000101u;
 inline constexpr u32 kServerAudsrv = 0x0870884Eu;  // ps2sdk audsrv.irx; also the EE callback server
+inline constexpr u32 kServerMcserv = 0x80000400u;  // rom0:MCSERV / XMCSERV, ps2sdk mcserv.irx (libmc)
 
 inline constexpr u32 kIopRamSize = 2u << 20;
 /// IOP address of the IOP sifcmd receive buffer (published in SMCOM).

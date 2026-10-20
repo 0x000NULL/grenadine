@@ -11,7 +11,7 @@ Regenerate:
     recomp verify --determinism <binary> [--runs 3] [--frames N] [--no-translate] [--host-dir <dir>]
 
 `make check` runs interp mode as ctest `samples_gate`, which fails when the number of passing
-samples drops below `tests/elf/bin/samples/FLOOR` (**16**, every sample; 10 until M4.1 added pad, padx and padscript, docs/pad-script.md; 13 until M4.2 added audtone, playwav and playwav2, DECISIONS #57). Translated mode takes
+samples drops below `tests/elf/bin/samples/FLOOR` (**19**, every sample; 10 until M4.1 added pad, padx and padscript, docs/pad-script.md; 13 until M4.2 added audtone, playwav and playwav2, DECISIONS #57; 16 until M4.3 added mctest, mctestold and mc_example, DECISIONS #58). Translated mode takes
 far longer (a fixed-point profile loop per sample) and is run by hand for this report.
 
 ## 1. Determinism audit (M2.5)
@@ -52,8 +52,9 @@ Defined in one place: platforms/ps2/include/ps2/state_hash.h serializes, little-
 4. `GS01` + GS privileged bank 0 and 1 (CSR computed at `cycles`), general registers
    0x00-0x7F, the internal PACKED Q;
 5. `VU01` + VU0 micro/data, VU1 micro/data; since then `GSM1` (GS local memory, M3.4), `PAD1`
-   (the pad script's digest, M4.1) and `AUD1` (audio periods, underruns and the digest of the
-   output, M4.2): ps2/state_hash.h is the authoritative list.
+   (the pad script's digest, M4.1), `AUD1` (audio periods, underruns and the digest of the
+   output, M4.2) and `MC01` (each memory card's state and the digest of its folder tree, M4.3):
+   ps2/state_hash.h is the authoritative list.
 
 runtime/include/recomp/state_hash.h runs, at every VBLANK start (the first safe point at or after
 it, before `--frames` applies and before an interrupt is delivered; an idle jump over several
@@ -106,8 +107,10 @@ clock ticks.
 is an error, tests/unit/samples_runner_test.cpp), like an `.expected` file is test metadata, not
 recompiler configuration. The build is the autotests runner's (`autotests::build_elf`, now
 shared); translated mode's profile runs get the spec's frames and a copy of its host dir. Then
-`verify_determinism_hash` runs it 3 times, each with a fresh copy of the host dir, and run 1's
-stdout is compared with `<name>.expected` when it exists.
+`verify_determinism_hash` runs it 3 times, each with a fresh copy of the host dir and (M4.3) its
+own fresh, empty memory card folder (`--mc-dir runN/memcard`; the profile runs of a translated
+build get one per round under the build's `profile/`), and run 1's stdout is compared with
+`<name>.expected` when it exists.
 
 Frame budgets (each chosen so that no event the output depends on is near the stop):
 
@@ -277,6 +280,31 @@ the fixture directory and the host: device's rules (no `.`/`..`), as for regress
   chunk, `sample: stopping audsrv`, `sample: ended`.
 - Every run of these three also dumps its audio (`audio = wav`); tests/e2e/audio.cmake checks the
   dumps (non-silent, identical across runs and modes, no underrun).
+
+### Memory card (M4.3, DECISIONS #58)
+
+- **mctest.expected / mctestold.expected** (own program tests/elf/ee/mctest.c, XMCSERV / old
+  MCSERV, frames 600 as a guard; both exit before the first VBLANK, so the hash has 0 frame
+  records and only the final state): frozen from the first interp run after checking every line
+  against the card model (ps2/iop/memcard.h) and the ps2sdk mcman/mcserv/libmc sources: the first
+  mcGetInfo of card 0 answers -1 then 0, port 1 -11 (empty); free 8000 on an empty card
+  (8001 allocatable clusters, the root's first one used), 7989 after mkdir + 5000/964/100-byte
+  files (root 2 clusters, the directory's 5 entries 3, data 5 + 1 + 1), 7991 at the end; new files
+  list as 0x8497 once closed, directories 0x8427, icon.sys 0x8015 while write-protected (open for
+  writing -5); every time is the fixed RTC instant 2000-01-01 00:00:00 except the one set with
+  mcSetFileInfo; -4 / -6 / -5 / -7 / -1 where the source says; the mc0: device lists "." and ".."
+  with SCE_STM modes (0x17 files, 0x27 directories; a directory's size is its entry count). The
+  two programs differ in exactly three lines: the banner, the old protocol's "format 1" for the
+  unformatted card (libmc derives it from the result, which is 0 after the first probe), and
+  mcGetEntSpace, which libmc refuses (-1) without XMCSERV.
+- **mctest_run2.expected**: mctest's second run on the same card folder (tests/e2e/memcard.cmake
+  only; the runner gives every run a fresh card): free 7991 at the start and "previous save:
+  5000 bytes, OK", otherwise identical (the program unformats and formats before writing again).
+- **mc_example.expected** (ps2sdk rpc/memorycard, unmodified, host = host-mc): frozen from the
+  first interp run after checking every line against the source: -1 / 0 and type 2, free 8000,
+  format 1 for mc0, -11 and zeros for mc1, an empty root listing, then "No previous save
+  exists" and the two files written through fileio's mc0: device (icon.sys from its mcIcon, 964
+  bytes; ps2dev.icn = our 1200-byte placeholder from host:).
 
 ## 6. Windows vs Linux
 

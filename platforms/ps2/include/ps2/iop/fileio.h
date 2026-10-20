@@ -15,7 +15,9 @@
 //   * Devices `host:` and `host0:` map into one host directory, the root (set_host_root; the
 //     runtime's `--host-dir`, runtime/src/main_stub.cpp). `host:foo`, `host:/foo`, `host0:\foo`
 //     all name <root>/foo. `rom0:`/`rom:` is an empty device (no BIOS): every name is -ENOENT.
-//     Every other device (cdrom0:, mc0:, ...) is -ENODEV.
+//     `mc0:`/`mc1:` is mcman's ioman device once an mcman module is loaded (M4.3,
+//     ps2/iop/memcard.h: the memory card folders, mcman's errno mapping). Every other device
+//     (cdrom0:, ...) is -ENODEV.
 //   * The part after the colon is split on '/' and '\'; empty and "." components are dropped,
 //     ".." removes the previous component and is -EACCES when there is none (it would leave the
 //     root). Nothing else is ever resolved against the host: an absolute host path such as
@@ -116,6 +118,13 @@ bool set_host_root(const std::filesystem::path& dir, std::string* error);
 /// The canonical host root, empty when unset.
 const std::filesystem::path& host_root();
 
+/// A file name component that means the same file on Linux and Windows (the rule above; also
+/// the memory card's, ps2/iop/memcard.h).
+bool portable_name(std::string_view component);
+/// True when `p` exists and is a symbolic link (Windows: any reparse point); `exists` reports
+/// whether anything is there at all.
+bool is_link(const std::filesystem::path& p, bool* exists);
+
 /// Maps a guest path to a host path under the root (rules above). Returns 0, -ENOENT (rom0:),
 /// -ENODEV (not a host: path or no root set) or -EACCES (escapes the root / not portable / a symlink).
 s32 map_path(std::string_view guest, std::filesystem::path* out);
@@ -137,8 +146,9 @@ s32 dclose(s32 fd);
 /// the end.
 s32 dread(s32 fd, IoStat* st, std::string* name);
 s32 getstat(std::string_view name, IoStat* st);
-/// Accepted when the path exists (returns 0) but changes nothing: modes and times are fixed.
-s32 chstat(std::string_view name);
+/// host: accepted when the path exists (returns 0) but changes nothing: modes and times are
+/// fixed. mc0:/mc1: go to the memory card's mc_chstat with `cbit` (FIO_CST_*) and `st`.
+s32 chstat(std::string_view name, u32 cbit = 0, const IoStat& st = IoStat{});
 
 /// Closes every handle (sif::reset). The host root is configuration and is kept.
 void reset();

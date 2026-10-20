@@ -213,7 +213,8 @@ TEST_CASE("iop: LOADFILE resolves rom0:/host: names against the HLE table and re
     CHECK(bind(c, sif::kServerPadNew1).sd == 0);  // rom0:PADMAN is the old protocol only
 
     // Not in the table: fails like a missing module file (KE_NOFILE), servers stay absent.
-    CHECK(load_module(c, lf, "rom0:MCMAN") == -203);
+    CHECK(load_module(c, lf, "rom0:MTAPMAN") == -203);
+    CHECK(load_module(c, lf, "rom0:MCMAN") > 0);  // M4.3: an HLE module (DECISIONS #58)
     CHECK(load_module(c, lf, "rom0:FONTM") == -203);
     CHECK(load_module(c, lf, "host:audsrv2.irx") == -203);
     // A bare ROM entry name is only a ROM entry on rom0:.
@@ -229,7 +230,7 @@ TEST_CASE("iop: LOADFILE resolves rom0:/host: names against the HLE table and re
     put_string(c, kArg + 8, "padman");
     call(c, lf, 9, 512, 4);
     CHECK(recv_word(c, 0) == pm);
-    put_string(c, kArg + 8, "mcman");
+    put_string(c, kArg + 8, "mtapman");
     call(c, lf, 9, 512, 4);
     CHECK(recv_word(c, 0) == -202);  // KE_UNKNOWN_MODULE
     // GET_VERSION; an unmodelled function (MOD_BUF_LOAD) answers KE_ERROR.

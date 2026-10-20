@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "iop_internal.h"
+#include "ps2/iop/memcard.h"
 #include "ps2/mmio.h"
 
 #ifdef _WIN32
@@ -36,7 +37,7 @@ struct Entry {
 };
 
 struct Handle {
-    enum class Kind { Free, Tty, File, Dir };
+    enum class Kind { Free, Tty, File, Dir, Mc };  // Mc: an mcman handle (mc_fd) of mc0:/mc1:
     Kind kind = Kind::Free;
     u32 flags = 0;
     fs::path path;
@@ -44,6 +45,7 @@ struct Handle {
     recomp::u64 pos = 0;
     std::vector<Entry> entries;  // Dir: sorted snapshot taken at dopen
     std::size_t next = 0;
+    s32 mc_fd = -1;
 };
 
 struct State {
@@ -103,6 +105,8 @@ bool valid_utf8(std::string_view s) {
     return true;
 }
 
+}  // namespace
+
 /// A file name that means the same file on Linux and Windows (ps2/iop/fileio.h).
 bool portable_name(std::string_view c) {
     if (c.empty() || c == "." || c == "..") return false;
@@ -138,6 +142,8 @@ bool is_link(const fs::path& p, bool* exists) {
     return *exists && s.type() == fs::file_type::symlink;
 #endif
 }
+
+namespace {
 
 s32 reject(std::string_view guest, const char* why) {
     const std::string line = std::string(guest) + " (" + why + ")";
@@ -182,6 +188,28 @@ bool fixed_stat(const fs::path& p, IoStat* st) {
 }
 
 bool is_console_fd(s32 fd) { return fd == 1 || fd == 2; }
+
+/// `mc0:`/`mc1:` names: the port (the rest of the name in `rest`), -1 for other devices.
+/// Without a loaded mcman module the device does not exist (-ENODEV in `err`).
+int mc_name(std::string_view name, std::string_view* rest, s32* err) {
+    const std::size_t colon = name.find(':');
+    if (colon == std::string_view::npos) return -1;
+    const int port = mc::io_port(name.substr(0, colon));
+    if (port < 0) return -1;
+    *rest = name.substr(colon + 1);
+    *err = mc::device_loaded() ? 0 : -kENODEV;
+    if (*err) log_once("fileio: mc0:/mc1: but no mcman module is loaded", 0, "returns -ENODEV");
+    return port;
+}
+
+void to_iostat(const mc::Stat& m, IoStat* st) {
+    *st = IoStat{};
+    st->mode = m.mode;
+    st->attr = m.attr;
+    st->size = m.size;
+    std::memcpy(st->ctime, m.ctime, 8);
+    std::memcpy(st->mtime, m.mtime, 8);
+}
 
 }  // namespace
 
@@ -275,6 +303,20 @@ s32 open(std::string_view name, u32 flags) {
         h.flags = flags;
         return kFirstFd + slot;
     }
+    std::string_view rest;
+    s32 err = 0;
+    if (const int port = mc_name(name, &rest, &err); port >= 0) {
+        if (err) return err;
+        if (slot < 0) return -kEMFILE;
+        const s32 r = mc::io_open(port, rest, flags);
+        if (r < 0) return r;
+        Handle& h = S().handles[slot];
+        h = Handle{};
+        h.kind = Handle::Kind::Mc;
+        h.flags = flags;
+        h.mc_fd = r;
+        return kFirstFd + slot;
+    }
     fs::path p;
     if (const s32 e = map_path(name, &p); e < 0) return e;
     if (slot < 0) return -kEMFILE;
@@ -313,6 +355,11 @@ s32 open(std::string_view name, u32 flags) {
 
 s32 close(s32 fd) {
     if (fd >= 0 && fd < kFirstFd) return 0;
+    if (Handle* m = handle(fd, Handle::Kind::Mc)) {
+        const s32 r = mc::io_errno(mc::close(m->mc_fd));
+        *m = Handle{};
+        return r;
+    }
     Handle* h = handle(fd, Handle::Kind::File);
     if (!h) h = handle(fd, Handle::Kind::Tty);
     if (!h) return -kEBADF;
@@ -326,6 +373,7 @@ s32 read(s32 fd, u32 size, std::vector<u8>* out) {
         log_once("fileio: read from the console", 0, "returns 0 (end of file): there is no console input");
         return 0;
     }
+    if (Handle* m = handle(fd, Handle::Kind::Mc)) return mc::io_errno(mc::read(m->mc_fd, size, out));
     Handle* h = handle(fd, Handle::Kind::File);
     if (!h) return -kEBADF;
     if ((h->flags & 3u) == kOWronly) return -kEBADF;
@@ -347,6 +395,7 @@ s32 write(s32 fd, const u8* data, u32 size) {
         ps2::mmio_console_write(reinterpret_cast<const char*>(data), size);
         return static_cast<s32>(size);
     }
+    if (Handle* m = handle(fd, Handle::Kind::Mc)) return mc::io_errno(mc::write(m->mc_fd, data, size));
     Handle* h = handle(fd, Handle::Kind::File);
     if (!h) return -kEBADF;
     const u32 access = h->flags & 3u;
@@ -372,6 +421,7 @@ s32 write(s32 fd, const u8* data, u32 size) {
 
 s32 lseek(s32 fd, s32 offset, s32 whence) {
     if ((fd >= 0 && fd < kFirstFd) || handle(fd, Handle::Kind::Tty)) return 0;
+    if (Handle* m = handle(fd, Handle::Kind::Mc)) return mc::io_errno(mc::seek(m->mc_fd, offset, whence));
     Handle* h = handle(fd, Handle::Kind::File);
     if (!h) return -kEBADF;
     recomp::s64 base = 0;
@@ -399,6 +449,9 @@ s32 lseek(s32 fd, s32 offset, s32 whence) {
 }
 
 s32 remove(std::string_view name) {
+    std::string_view rest;
+    s32 err = 0;
+    if (const int port = mc_name(name, &rest, &err); port >= 0) return err ? err : mc::io_remove(port, rest);
     fs::path p;
     if (const s32 e = map_path(name, &p); e < 0) return e;
     std::error_code ec;
@@ -414,6 +467,9 @@ s32 remove(std::string_view name) {
 }
 
 s32 mkdir(std::string_view name) {
+    std::string_view rest;
+    s32 err = 0;
+    if (const int port = mc_name(name, &rest, &err); port >= 0) return err ? err : mc::io_mkdir(port, rest);
     fs::path p;
     if (const s32 e = map_path(name, &p); e < 0) return e;
     std::error_code ec;
@@ -424,6 +480,9 @@ s32 mkdir(std::string_view name) {
 }
 
 s32 rmdir(std::string_view name) {
+    std::string_view rest;
+    s32 err = 0;
+    if (const int port = mc_name(name, &rest, &err); port >= 0) return err ? err : mc::io_remove(port, rest);
     fs::path p;
     if (const s32 e = map_path(name, &p); e < 0) return e;
     if (p == S().root) return reject(name, "rmdir of the host root");
@@ -439,6 +498,20 @@ s32 rmdir(std::string_view name) {
 }
 
 s32 dopen(std::string_view name) {
+    std::string_view rest;
+    s32 err = 0;
+    if (const int port = mc_name(name, &rest, &err); port >= 0) {
+        if (err) return err;
+        const s32 slot = alloc_handle();
+        if (slot < 0) return -kEMFILE;
+        const s32 r = mc::io_dopen(port, rest);
+        if (r < 0) return r;
+        Handle& h = S().handles[slot];
+        h = Handle{};
+        h.kind = Handle::Kind::Mc;
+        h.mc_fd = r;
+        return kFirstFd + slot;
+    }
     fs::path p;
     if (const s32 e = map_path(name, &p); e < 0) return e;
     const s32 slot = alloc_handle();
@@ -471,6 +544,11 @@ s32 dopen(std::string_view name) {
 }
 
 s32 dclose(s32 fd) {
+    if (Handle* m = handle(fd, Handle::Kind::Mc)) {
+        const s32 r = mc::io_errno(mc::close(m->mc_fd));
+        *m = Handle{};
+        return r;
+    }
     Handle* h = handle(fd, Handle::Kind::Dir);
     if (!h) return -kEBADF;
     *h = Handle{};
@@ -478,6 +556,12 @@ s32 dclose(s32 fd) {
 }
 
 s32 dread(s32 fd, IoStat* st, std::string* name) {
+    if (Handle* m = handle(fd, Handle::Kind::Mc)) {
+        mc::Stat ms;
+        const s32 r = mc::io_dread(m->mc_fd, &ms, name);
+        if (r > 0) to_iostat(ms, st);
+        return r;
+    }
     Handle* h = handle(fd, Handle::Kind::Dir);
     if (!h) return -kEBADF;
     if (h->next >= h->entries.size()) return 0;
@@ -488,6 +572,15 @@ s32 dread(s32 fd, IoStat* st, std::string* name) {
 }
 
 s32 getstat(std::string_view name, IoStat* st) {
+    std::string_view rest;
+    s32 err = 0;
+    if (const int port = mc_name(name, &rest, &err); port >= 0) {
+        if (err) return err;
+        mc::Stat ms;
+        const s32 r = mc::io_getstat(port, rest, &ms);
+        if (r >= 0) to_iostat(ms, st);
+        return r;
+    }
     fs::path p;
     if (const s32 e = map_path(name, &p); e < 0) return e;
     std::error_code ec;
@@ -496,9 +589,20 @@ s32 getstat(std::string_view name, IoStat* st) {
     return 0;
 }
 
-s32 chstat(std::string_view name) {
-    IoStat st;
-    return getstat(name, &st);
+s32 chstat(std::string_view name, u32 cbit, const IoStat& st) {
+    std::string_view rest;
+    s32 err = 0;
+    if (const int port = mc_name(name, &rest, &err); port >= 0) {
+        if (err) return err;
+        mc::Stat ms;
+        ms.mode = st.mode;
+        ms.attr = st.attr;
+        std::memcpy(ms.ctime, st.ctime, 8);
+        std::memcpy(ms.mtime, st.mtime, 8);
+        return mc::io_chstat(port, rest, ms, cbit);
+    }
+    IoStat tmp;
+    return getstat(name, &tmp);
 }
 
 void reset() {

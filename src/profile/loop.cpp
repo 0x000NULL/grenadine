@@ -121,6 +121,15 @@ LoopResult run_loop(const Image& image, const LoopOptions& opts) {
         popts.timeout_seconds = opts.timeout_seconds;
         popts.frames = opts.profile_frames;
         popts.extra_args = opts.profile_args;
+        // Memory cards: a fresh empty folder per round under the build's output (never beside a
+        // packaged binary, never in the caller's tree), unless the caller passed --mc-dir.
+        if (std::find(popts.extra_args.begin(), popts.extra_args.end(), "--mc-dir") == popts.extra_args.end()) {
+            const fs::path mc = opts.out_dir / "profile" / ("round" + std::to_string(r) + ".memcard");
+            std::error_code mc_ec;
+            fs::remove_all(mc, mc_ec);
+            popts.extra_args.push_back("--mc-dir");
+            popts.extra_args.push_back(slashes(fs::absolute(mc, mc_ec)));
+        }
         res.prof = profile(popts);
         if (!res.prof.ok) {
             res.error = res.prof.error;

@@ -32,6 +32,10 @@
 // --deterministic the platform's live output plays it too where it exists (Windows: waveOut),
 // which paces the run to the audio device. At exit "recomp: audio: ..." on stderr reports the
 // periods played and the underrun count whenever the guest used audsrv.
+// --mc-dir <dir> (M4.3): the memory cards (platforms/ps2, ps2/iop/memcard.h): port 0 is
+// <dir>/mc0/ (created at the guest's first access), port 1 is <dir>/mc1/ while that folder
+// exists. Default `<dir of this executable>/memcard`, so a zip-and-run game saves beside itself;
+// the working directory is never used. Under --deterministic the card's tree enters the state hash.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +49,7 @@
 #include "ps2/gs/display.h"
 #include "ps2/iop/audio.h"
 #include "ps2/iop/fileio.h"
+#include "ps2/iop/memcard.h"
 #include "ps2/iop/pad.h"
 #include "ps2/mmio.h"
 #include "recomp/abi.h"
@@ -79,7 +84,7 @@ void usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s [--headless] [--frames N] [--trace <path>] [--dump-dir <dir>] "
                  "[--dump-frames a,b,c] [--host-dir <dir>] [--no-translate] [--deterministic] [--hash-out <path>]\n"
-                 "       [--pad-script <file>] [--audio-wav <file>]\n",
+                 "       [--pad-script <file>] [--audio-wav <file>] [--mc-dir <dir>]\n",
                  argv0);
 }
 
@@ -174,6 +179,7 @@ int main(int argc, char** argv) {
     const char* dump_frames_arg = nullptr;
     const char* pad_script = nullptr;
     const char* audio_wav = nullptr;
+    const char* mc_dir = nullptr;
     bool deterministic = false;
     bool translate = true;
     for (int i = 1; i < argc; ++i) {
@@ -187,7 +193,8 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--frames") == 0 || std::strcmp(a, "--dump-dir") == 0 ||
                    std::strcmp(a, "--trace") == 0 || std::strcmp(a, "--host-dir") == 0 ||
                    std::strcmp(a, "--hash-out") == 0 || std::strcmp(a, "--dump-frames") == 0 ||
-                   std::strcmp(a, "--pad-script") == 0 || std::strcmp(a, "--audio-wav") == 0) {
+                   std::strcmp(a, "--pad-script") == 0 || std::strcmp(a, "--audio-wav") == 0 ||
+                   std::strcmp(a, "--mc-dir") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "recomp: %s needs an argument\n", a);
                 usage(argv[0]);
@@ -212,6 +219,7 @@ int main(int argc, char** argv) {
             if (std::strcmp(a, "--dump-frames") == 0) dump_frames_arg = value;
             if (std::strcmp(a, "--pad-script") == 0) pad_script = value;
             if (std::strcmp(a, "--audio-wav") == 0) audio_wav = value;
+            if (std::strcmp(a, "--mc-dir") == 0) mc_dir = value;
         } else {
             std::fprintf(stderr, "recomp: unknown option %s\n", a);
             usage(argv[0]);
@@ -235,6 +243,9 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "recomp: no host: directory (%s); host: paths fail with -ENODEV\n", error.c_str());
         }
     }
+
+    // Nothing is created here: the card folders appear when the guest first touches a card.
+    ps2::iop::mc::set_root(mc_dir ? std::filesystem::path(mc_dir) : exe_dir(argv[0]) / "memcard");
 
     if (pad_script) {
         std::string error;

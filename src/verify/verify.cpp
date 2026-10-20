@@ -193,6 +193,12 @@ DeterminismReport verify_determinism_hash(const DeterminismOptions& opts) {
             r.po.extra_args.push_back("--audio-wav");
             r.po.extra_args.push_back(slashes(fs::absolute(dir / "audio.wav", ec)));
         }
+        // Every run gets its own fresh, empty memory card folder (created by the guest's first card
+        // access), unless the caller names one: a guest that saves starts from the same card.
+        if (std::find(opts.extra_args.begin(), opts.extra_args.end(), "--mc-dir") == opts.extra_args.end()) {
+            r.po.extra_args.push_back("--mc-dir");
+            r.po.extra_args.push_back(slashes(fs::absolute(dir / "memcard", ec)));
+        }
         for (const std::string& a : opts.extra_args) r.po.extra_args.push_back(a);
     }
     auto run_one = [](Run* r) {

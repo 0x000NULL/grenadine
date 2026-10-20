@@ -13,7 +13,7 @@
 // The HLE IOP runs no IRX code (Phase B, PLAN.md). "Loading" a module means: if its name is in
 // the table below, it is resident at once (start result MODULE_RESIDENT_END = 0) and its RPC
 // servers become bindable; the module file itself is never read, so it need not exist. Any other
-// module - a rom0: module the HLE does not implement (MCMAN, LIBSD, ...), an IRX on host:/cdrom0:
+// module - a rom0: module the HLE does not implement, an IRX on host:/cdrom0:
 // that is not in the table, rom0:FONTM-style data - fails exactly like a module file that is not
 // there: result KE_NOFILE, logged once per path (the backlog). Rationale: every ps2sdk caller must
 // already handle a failed load (modetest prints "sifLoadModule ... failed" and stops); claiming
@@ -35,6 +35,7 @@
 #include <string>
 
 #include "iop_internal.h"
+#include "ps2/iop/memcard.h"
 #include "ps2/sif.h"
 
 namespace ps2::iop {
@@ -52,7 +53,7 @@ constexpr u32 kLoadfileVersion = 0x30303133u;
 
 struct HleModule {
     const char* name;       // module name (IRX module-info name, lower case)
-    const char* files[4];   // accepted file names: rom0 entries and IRX file names, upper case
+    const char* files[6];   // accepted file names: rom0 entries and IRX file names, upper case
     u32 servers[2];         // RPC servers it registers (0 = none)
     const char* irx[2];     // IRX module-info names accepted from a buffer (MOD_BUF_LOAD)
 };
@@ -71,6 +72,19 @@ constexpr HleModule kModules[] = {
      {nullptr, nullptr}},
     {"libsd", {"LIBSD", "LIBSD.IRX", "FREESD.IRX", nullptr}, {0, 0}, {"freesd", "libsd"}},
     {"audsrv", {"AUDSRV.IRX", nullptr, nullptr, nullptr}, {sif::kServerAudsrv, 0}, {"audsrv", nullptr}},
+    // Memory card (M4.3, ps2/iop/memcard.h): mcman provides the `mc` ioman device, mcserv the
+    // libmc server 0x80000400. rom0:MCSERV and ps2sdk's mcserv-1300 / mcserv-old builds speak the
+    // old protocol only; rom0:XMCSERV and ps2sdk's default mcserv.irx (and its -1400 / -2000
+    // names) the XMCSERV one. An embedded mcserv IRX ("mcserv") is taken for the default build.
+    {"mcman",
+     {"MCMAN", "XMCMAN", "MCMAN.IRX", "MCMAN-OLD.IRX", "MCMAN-1300.IRX", "MCMAN-1400.IRX"},
+     {0, 0},
+     {"mcman_cex", "mcman"}},
+    {"mcserv", {"MCSERV", "MCSERV-OLD.IRX", "MCSERV-1300.IRX", nullptr}, {sif::kServerMcserv, 0}, {nullptr, nullptr}},
+    {"xmcserv",
+     {"XMCSERV", "MCSERV.IRX", "MCSERV-1400.IRX", "MCSERV-2000.IRX"},
+     {sif::kServerMcserv, 0},
+     {"mcserv", nullptr}},
 };
 constexpr std::size_t kModuleCount = sizeof kModules / sizeof kModules[0];
 
@@ -125,6 +139,9 @@ u32 make_resident(u32 buf, int m, const std::string& what) {
     LoadfileState& s = L();
     if (!s.id[m]) {
         s.id[m] = s.next_id++;
+        const std::string mod = kModules[m].name;
+        if (mod == "mcman") mc::set_device_loaded(true);
+        if (mod == "mcserv" || mod == "xmcserv") mcserv_set_protocol(mod == "xmcserv");
         for (u32 sid : kModules[m].servers)
             if (sid) register_server(sid);
         if (s.logged.insert(what).second)

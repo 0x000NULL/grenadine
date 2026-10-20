@@ -1,0 +1,4 @@
+# Own program tests/elf/ee/mctest.c (M4.3, DECISIONS #58): libmc through rom0:XMCSERV (the XMCSERV
+# protocol) on the fresh, empty card folder every run gets (the runner's --mc-dir); it writes, lists,
+# reads back and deletes a save and exits by itself (600 fields is only a guard).
+frames = 600

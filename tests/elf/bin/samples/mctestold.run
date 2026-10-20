@@ -1,0 +1,4 @@
+# Own program mctestold = tests/elf/ee/mctest.c built with -DMC_OLD_PROTOCOL (M4.3, DECISIONS #58):
+# the same steps through rom0:MCSERV, the old protocol libmc falls back to; exits by itself (600
+# fields is only a guard).
+frames = 600

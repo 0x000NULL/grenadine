@@ -1,0 +1,25 @@
+
+Memory card library example code - by Sjeep
+
+testing mcGetInfo for mc0
+mcGetInfo returned -1
+Type: 2 Free: 8000 Format: 1
+
+mcGetInfo returned 0
+Type: 2 Free: 8000 Format: 1
+
+testing mcGetInfo for mc1
+mcGetInfo returned -11
+Type: 0 Free: 0 Format: 0
+
+mcGetInfo returned -11
+Type: 0 Free: 0 Format: 0
+
+mcGetDir returned 0
+
+Listing of root directory on memory card:
+
+
+No previous save exists, creating...
+icon.sys written sucessfully.
+ps2dev.icn written sucessfully.

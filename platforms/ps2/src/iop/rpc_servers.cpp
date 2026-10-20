@@ -118,8 +118,20 @@ u32 fileio_call(Ctx* ctx, u32 fno, u32 buf, u32) {
         return reply_int(buf, r);
     }
     case 13: {  // FIO_F_CHSTAT: {int cbit; io_stat_t stat; char name[256]}
-        log_once("fileio chstat", fno, "accepted when the path exists; modes and times are fixed, nothing changes");
-        return reply_int(buf, fileio::chstat(read_iop_string(buf + 4 + fileio::kIoStatSize, 256)));
+        fileio::IoStat st;
+        st.mode = ram_read32(buf + 4);
+        st.attr = ram_read32(buf + 8);
+        st.size = ram_read32(buf + 12);
+        for (u32 i = 0; i < 8; ++i) {
+            st.ctime[i] = ram_read8(buf + 16 + i);
+            st.atime[i] = ram_read8(buf + 24 + i);
+            st.mtime[i] = ram_read8(buf + 32 + i);
+        }
+        st.hisize = ram_read32(buf + 40);
+        const std::string name = read_iop_string(buf + 4 + fileio::kIoStatSize, 256);
+        if (name.rfind("host", 0) == 0)
+            log_once("fileio chstat", fno, "host: accepted when the path exists; modes and times are fixed, nothing changes");
+        return reply_int(buf, fileio::chstat(name, ram_read32(buf), st));
     }
     default:
         log_once("fileio function (not modelled)", fno, "returns -EIO");
@@ -169,6 +181,7 @@ constexpr Server kServers[] = {
     server(6, sif::kServerPadNew1, "padman (XPADMAN) 1", pad_call),
     server(7, sif::kServerPadNew2, "padman (XPADMAN) 2", pad_call_aux),
     server(8, sif::kServerAudsrv, "audsrv", audsrv_call),
+    server(9, sif::kServerMcserv, "mcserv", mcserv_call),
 };
 constexpr std::size_t kServerCount = sizeof kServers / sizeof kServers[0];
 constexpr std::size_t kBoot = 4;
@@ -243,6 +256,7 @@ void servers_reset() {
     loadfile_reset();
     pad_reset();
     audsrv_reset();
+    mcserv_reset();
 }
 
 }  // namespace ps2::iop

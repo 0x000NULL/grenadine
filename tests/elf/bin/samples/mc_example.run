@@ -1,0 +1,6 @@
+# ps2sdk rpc/memorycard (mc_example.c, unmodified; M4.3, DECISIONS #58): rom0:XSIO2MAN/XMCMAN/XMCSERV,
+# mcGetInfo on both ports, the root listing, then (fresh card every run) mkdir mc0:PS2DEV and
+# icon.sys / ps2dev.icn written through fileio's mc0: device from host:ps2dev.icn (our placeholder
+# bytes); exits by itself (600 fields is only a guard).
+frames = 600
+host = host-mc
