@@ -17,10 +17,16 @@
 ifeq ($(RECOMP_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
 COMPOSE := docker compose
+# JOBS / BUILD_DIR given on the host command line (`make check JOBS=8 BUILD_DIR=build/t1`) are
+# passed on to the container's make; without this they were silently dropped (DECISIONS #55).
+FWD := $(foreach v,JOBS BUILD_DIR,$(if $(filter command line,$(origin $(v))),$(v)=$($(v))))
 all build configure check test legal clean:
-	$(COMPOSE) run --rm build make $@
+	$(COMPOSE) run --rm build make $@ $(FWD)
+# As the host user, and committed ELFs back to 0644 (the linker writes 0755), so a byte-identical
+# rebuild leaves `git status` clean (DECISIONS #55).
 elf:
-	$(COMPOSE) run --rm ps2dev make -C tests/elf
+	$(COMPOSE) run --rm --user "$$(id -u):$$(id -g)" ps2dev sh -c \
+	  'make -C tests/elf && find tests/elf/bin -name "*.elf" -exec chmod 644 {} +'
 image:
 	$(COMPOSE) build build
 shell:
