@@ -861,10 +861,10 @@ Exec exec(Ctx* ctx, const Decoded& d, u32 pc) {
     // M2.3; libdma's dma_wait_fast spins on it).
     case Op::BC0F:
     case Op::BC0FL:
-        return branch(d, pc, !dmac::cpcond0(ctx));
+        return branch(d, pc, !dmac::cpcond0(ctx, 0u));
     case Op::BC0T:
     case Op::BC0TL:
-        return branch(d, pc, dmac::cpcond0(ctx));
+        return branch(d, pc, dmac::cpcond0(ctx, 0u));
 
     // ------------------------------------------------------------------------ traps
     case Op::TGE:

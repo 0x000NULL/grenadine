@@ -17,7 +17,7 @@ which runs each step in its container under the heavy-work slots:
       Play! (tools/oracle/run.sh, docs/oracle.md) runs doomdemo.elf on a fresh copy of the WAD for
       ORACLE_FIELDS fields; its DG lines go to runs/doom-gate/oracle/dg.txt. Cached by KEY (ELF,
       WAD, run.sh, patch set and image id).
-  doom-gate.py compare [--no-strict-state] [--no-oracle]   (build container)
+  doom-gate.py compare [--no-strict-state] [--no-oracle] [--skip-build]   (build container)
       applies the checksum policy below; writes runs/doom-gate/summary.md and prints DOOM_GATE_OK or
       DOOM_GATE_FAIL. By default (DECISIONS #61) it also requires doom.elf's interp and translated final state
       hashes to be equal (the real-clock build; off until the timer drift fix lands, M4.5a).
@@ -46,7 +46,9 @@ whose CRC is not the native one, with its class and evidence).
   P3  the committed files agree: doomdemo.ps2.expected differs from doomdemo.expected exactly in
       the CRCs of the frames.tsv rows whose CRCs differ, with the recorded values; every addrdep
       frame is a native-unstable row.
-  P4  Play! (when the oracle step ran): its DG lines == doomdemo.ps2.expected.
+  P4  Play! (when the oracle step ran): its DG lines == doomdemo.ps2.expected. Under --no-oracle
+      an INFO row (nothing compared), as is P0 under --no-native; the summary's options line says
+      which steps ran, and an M4 gate result needs every one (tools/m4-gate.py, DECISIONS #68).
   P5  interp and translated doomdemo: identical stdout and final state hash; translated coverage
       (cycles in translated code / all cycles) >= 99%.
   P6  doom.elf smoke: both modes exit 0 at --frames, identical stdout, no unknown-syscall /
@@ -354,7 +356,37 @@ def compare_demo(c, nat, ps2, policy, mode):
     return st
 
 
-def cmd_compare(strict_state, no_oracle):
+def p0_rows(c, nlog, policy):
+    """P0 from doom-gate.sh's native.log; an INFO row when it was not re-run (--no-native). Returns
+    whether it ran. A gate summary without the two P0 rows is not an M4 gate result (m4-gate.py)."""
+    if not os.path.exists(nlog):
+        c.rows.append(("P0 native reference", "INFO", "not re-run (--no-native); doomdemo.expected as committed"))
+        return False
+    txt = open(nlog, errors="replace").read()
+    m = re.search(r"address-dependent frames under ASLR: ([0-9 ]*)", txt)
+    found = [int(x) for x in (m.group(1).split() if m else [])]
+    new = [n for n in found if policy.get(n, {}).get("class") != "native-unstable"]
+    c.add("P0 native build == doomdemo.expected (ASLR off, 2 runs)", "DOOM_NATIVE_OK" in txt.split(),
+          "DOOM_NATIVE_OK" if "DOOM_NATIVE_OK" in txt.split() else "see runs/doom-gate/native.log")
+    c.add("P0 native frames that vary under ASLR are native-unstable rows", not new,
+          "this run's ASLR runs: %s%s" % (found, "" if not new else "; NOT LISTED: %s (add them, DECISIONS #62)" % new))
+    return True
+
+
+def p4_row(c, no_oracle, odg, ps2):
+    """P4: Play!'s DG lines == the PS2 reference. Under --no-oracle nothing was compared, so the row
+    is INFO (reported, decides nothing here; m4-gate.py rejects such a summary), never PASS
+    (review S2, DECISIONS #68)."""
+    if no_oracle:
+        c.rows.append(("P4 Play! == PS2 reference", "INFO", "not run (--no-oracle): nothing compared"))
+    elif not os.path.exists(odg):
+        c.add("P4 Play! == PS2 reference", False, "no oracle result")
+    else:
+        o = dg_lines(odg)
+        c.add("P4 Play! == PS2 reference", o == ps2, "%d DG lines, %s" % (len(o), "identical" if o == ps2 else "DIFFER"))
+
+
+def cmd_compare(strict_state, no_oracle, skip_build=False):
     c = Checks()
     meta = read_kv(os.path.join(RUNS, "recomp.tsv"))
     nat = dg_lines(EXPECTED)
@@ -386,27 +418,9 @@ def cmd_compare(strict_state, no_oracle):
           (len(porder), ", ".join("%d %s" % (v, k) for k, v in sorted(classes.items())), addrdep,
            "" if not bad and not miss else "; problems: %s %s" % (bad[:10], miss)))
     # P0: the native reference was rebuilt and re-run by doom-gate.sh (tools/doom-native.sh run).
-    nlog = os.path.join(RUNS, "native.log")
-    if os.path.exists(nlog):
-        txt = open(nlog, errors="replace").read()
-        m = re.search(r"address-dependent frames under ASLR: ([0-9 ]*)", txt)
-        found = [int(x) for x in (m.group(1).split() if m else [])]
-        new = [n for n in found if policy.get(n, {}).get("class") != "native-unstable"]
-        c.add("P0 native build == doomdemo.expected (ASLR off, 2 runs)", "DOOM_NATIVE_OK" in txt.split(),
-              "DOOM_NATIVE_OK" if "DOOM_NATIVE_OK" in txt.split() else "see runs/doom-gate/native.log")
-        c.add("P0 native frames that vary under ASLR are native-unstable rows", not new,
-              "this run's ASLR runs: %s%s" % (found, "" if not new else "; NOT LISTED: %s (add them, DECISIONS #62)" % new))
-    else:
-        c.rows.append(("P0 native reference", "INFO", "not re-run (--no-native); doomdemo.expected as committed"))
+    native = p0_rows(c, os.path.join(RUNS, "native.log"), policy)
     # P4: Play!.
-    odg = os.path.join(RUNS, "oracle", "dg.txt")
-    if no_oracle:
-        c.add("P4 Play! == PS2 reference", True, "not run (--no-oracle); the committed reference is Play!'s")
-    elif not os.path.exists(odg):
-        c.add("P4 Play! == PS2 reference", False, "no oracle result")
-    else:
-        o = dg_lines(odg)
-        c.add("P4 Play! == PS2 reference", o == ps2, "%d DG lines, %s" % (len(o), "identical" if o == ps2 else "DIFFER"))
+    p4_row(c, no_oracle, os.path.join(RUNS, "oracle", "dg.txt"), ps2)
     # P1/P2 per mode, P5.
     sts = {m: compare_demo(c, nat, ps2, policy, m) or {} for m in MODES}
     same_out = all(os.path.exists(os.path.join(RUNS, "doomdemo-%s" % m, "stdout.txt")) for m in MODES) and \
@@ -421,7 +435,7 @@ def cmd_compare(strict_state, no_oracle):
           "%s / %s = %.4f%%" % (t.get("cycles_translated", "-"), t.get("cycles_total", "-"), cov * 100))
     # P6: doom.elf smoke.
     smoke(c, strict_state)
-    write_summary(c, meta, strict_state, no_oracle, sts)
+    write_summary(c, meta, strict_state, no_oracle, sts, native, skip_build)
     return c.ok()
 
 
@@ -475,13 +489,16 @@ def smoke(c, strict_state):
                                                            st["translated"].get("cycles_total"))))
 
 
-def write_summary(c, meta, strict_state, no_oracle, sts):
+def write_summary(c, meta, strict_state, no_oracle, sts, native=True, skip_build=False):
     md = ["# Doom gate (M4.5, DECISIONS #62)", "",
           "- recomp: `%s` sha256 `%s`" % (meta.get("recomp", "?"), meta.get("recomp_sha256", "?")),
           "- checkout: commit `%s`, dirty: %s" % (meta.get("commit", "?"), meta.get("dirty", "?")),
           "- doomdemo.elf `%s`, doom.elf `%s`, freedoom2.wad `%s`" %
           (meta.get("doomdemo_elf_sha256", "?")[:16], meta.get("doom_elf_sha256", "?")[:16], meta.get("wad_sha256", "?")[:16]),
-          "- options: strict-state %s, oracle %s" % ("on" if strict_state else "off", "skipped" if no_oracle else "run/cached"),
+          # m4-gate.py --reuse-doom reads this line: an M4 gate result needs all four (DECISIONS #68).
+          "- options: strict-state %s, oracle %s, native %s, build %s" % (
+              "on" if strict_state else "off", "skipped" if no_oracle else "run/cached",
+              "re-run" if native else "not re-run (--no-native)", "skipped (--skip-build)" if skip_build else "fresh"),
           ""]
     for m in MODES:
         s = sts.get(m) or {}
@@ -639,6 +656,45 @@ if ($fail -ne 0) { exit 1 }
 '''
 
 
+# The GPL-2 game code in doomdemo.exe / doom.exe travels with its licence and the way to its source
+# (review N6, DECISIONS #68): our layer's files themselves, doomgeneric by archive URL, commit and
+# identity (tools/doom-archive-check.sh).
+LAYER_FILES = ["tests/elf/doom/LICENSE", "tests/elf/doom/doomgeneric_ps2.c", "tests/elf/doom/dg_common.h",
+               "tests/elf/doom/engine.list", "tests/elf/doom.mk", "tools/doom-archive-check.sh"]
+
+
+def gpl_source(out, meta):
+    shutil.copy(os.path.join(DOOM, "LICENSE"), os.path.join(out, "DOOM-LICENSE-GPL-2.txt"))
+    chk = open(os.path.join(ROOT, "tools", "doom-archive-check.sh")).read()
+    pin = {k: re.search(r"^%s=([0-9a-f]+)$" % k, chk, re.M).group(1) for k in ("DG_COMMIT", "DG_SHA256", "DG_TREE_SHA256")}
+    src = os.path.join(out, "source")
+    lines = []
+    for rel in LAYER_FILES:
+        dst = os.path.join(src, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy(os.path.join(ROOT, rel), dst)
+        lines.append("  %s  source/%s" % (sha256_file(dst), rel))
+    with open(os.path.join(out, "SOURCE.txt"), "w", newline="\r\n") as f:
+        f.write("Source of the GPL-2 programs in this package (doomdemo.exe, doom.exe)\n\n"
+                "doomdemo.exe and doom.exe are recomp translations of doomdemo.elf and doom.elf: the Doom engine\n"
+                "doomgeneric, unmodified, plus recomp's own PS2 platform layer, both under the GNU General Public\n"
+                "License version 2 (DOOM-LICENSE-GPL-2.txt). Their corresponding source:\n\n"
+                "1. doomgeneric (engine), https://github.com/ozkl/doomgeneric\n"
+                "   commit %s\n"
+                "   archive https://github.com/ozkl/doomgeneric/archive/%s.tar.gz\n"
+                "   archive sha256 %s (as first fetched)\n"
+                "   tree sha256 %s (identity of the unpacked tree; see source/tools/doom-archive-check.sh)\n"
+                "   Built: the files listed in source/tests/elf/doom/engine.list, as source/tests/elf/doom.mk builds them.\n\n"
+                "2. recomp's PS2 platform layer, tests/elf/doom/ (GPL-2, its LICENSE), and the two recomp build\n"
+                "   files that fetch, check and compile the engine and the layer (tests/elf/doom.mk,\n"
+                "   tools/doom-archive-check.sh; recomp's own files, not relicensed by being included here),\n"
+                "   from the recomp repository at commit %s (dirty: %s), included under source/:\n"
+                % (pin["DG_COMMIT"], pin["DG_COMMIT"], pin["DG_SHA256"], pin["DG_TREE_SHA256"], meta.get("commit"), meta.get("dirty"))
+                + "\n".join(lines) + "\n\n"
+                "The ELFs also link ps2sdk, gsKit/dmaKit (AFL-2.0) and newlib: https://github.com/ps2dev .\n"
+                "The IWAD freedoom2.wad is Freedoom 0.13.0 (BSD-3-Clause, FREEDOOM-COPYING.txt).\n")
+
+
 def cmd_winpkg():
     out = os.path.join(ROOT, "out", "doom-win")
     shutil.rmtree(out, ignore_errors=True)
@@ -659,14 +715,16 @@ def cmd_winpkg():
     with open(os.path.join(out, "check.ps1"), "w", newline="\r\n") as f:
         f.write(CHECK_PS1)
     meta = read_kv(os.path.join(RUNS, "recomp.tsv"))
+    gpl_source(out, meta)
     with open(os.path.join(out, "README.txt"), "w", newline="\r\n") as f:
         f.write("recomp (Grenadine) Doom gate, Windows package (M4.5, docs/doom-gate.md)\n\n"
                 "Run: powershell -ExecutionPolicy Bypass -File .\\check.ps1   -> DOOM_WIN_OK / DOOM_WIN_FAIL\n\n"
                 "recomp commit %s (dirty: %s), recomp sha256 %s\n"
                 "doomdemo.elf %s, doom.elf %s\n"
                 "freedoom2.wad: Freedoom 0.13.0 (BSD-3-Clause, FREEDOOM-COPYING.txt, FREEDOOM-CREDITS.txt)\n"
-                "doomdemo.exe / doom.exe: recomp builds of doomgeneric (GPL-2) + recomp's GPL-2 platform layer "
-                "(tests/elf/doom/LICENSE)\n" % (meta.get("commit"), meta.get("dirty"), meta.get("recomp_sha256"),
+                "doomdemo.exe / doom.exe: recomp builds of doomgeneric (GPL-2) + recomp's GPL-2 platform layer: "
+                "GPL-2 text in DOOM-LICENSE-GPL-2.txt, where the source is in SOURCE.txt (the layer's own "
+                "source and build files are included under source/)\n" % (meta.get("commit"), meta.get("dirty"), meta.get("recomp_sha256"),
                                                meta.get("doomdemo_elf_sha256"), meta.get("doom_elf_sha256")))
     with open(os.path.join(out, "SHA256SUMS"), "w") as f:
         for base, _, files in sorted(os.walk(out)):
@@ -696,7 +754,8 @@ def main(argv):
         return 0 if cmd_oracle() else 1
     if cmd == "compare":
         # Strict by default since the M4.5a timer fix (DECISIONS #61); --no-strict-state only for diagnosis.
-        ok = cmd_compare("--no-strict-state" not in rest and os.environ.get("DOOM_STRICT_STATE") != "0", "--no-oracle" in rest)
+        ok = cmd_compare("--no-strict-state" not in rest and os.environ.get("DOOM_STRICT_STATE") != "0", "--no-oracle" in rest,
+                         "--skip-build" in rest)
         return 0 if ok else 1
     if cmd == "pixels":
         if len(rest) != 5:

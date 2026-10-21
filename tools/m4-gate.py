@@ -60,6 +60,11 @@ M4_TESTS = ["e2e_pad_script_interp", "e2e_pad_script_translated", "e2e_audio", "
 # commit makes that result stale (DECISIONS #63): the product + the check's own inputs.
 PRODUCT = ["src", "runtime", "platforms", "cmake", "CMakeLists.txt", "CMakePresets.json", "third_party",
            "docker/build.Dockerfile"]
+# The scripts that write each check's check.ps1 (and check-all.ps1) are in its scope too: a weakened
+# check script makes a recorded OK stale (review N8, DECISIONS #68). audio-live is a person's
+# judgement of the sound, not of a script, and keeps its own scope (#63).
+WIN_GENERATORS = {"pad": ["tools/m4-gate.py"], "audio": ["tools/m4-gate.py"], "audio-live": [],
+                  "memcard": ["tools/m4-gate.py"], "doom": ["tools/m4-gate.py", "tools/doom-gate.py"]}
 WIN_CHECKS = {
     "pad": {"token": "M41_WIN_OK", "scope": PRODUCT + ["tests/elf/bin/samples/padscript.elf",
             "tests/elf/bin/samples/padscript.pad", "tests/elf/bin/samples/padscript.expected"]},
@@ -74,7 +79,10 @@ WIN_CHECKS = {
     "doom": {"token": "DOOM_WIN_OK", "scope": PRODUCT + ["tests/elf/bin/doom", "tests/elf/doom/doom-menu.pad",
              "tests/elf/doom/doomdemo.ps2.expected"]},
 }
-WIN_PROGS = {"pad": ("padscript", 300), "audio": ("audtone", 4200), "memcard": ("mctest", 600)}
+for _check, _gens in WIN_GENERATORS.items():
+    WIN_CHECKS[_check]["scope"] = WIN_CHECKS[_check]["scope"] + _gens
+# audtone plays 68 s (4076 fields; DECISIONS #64) and exits by itself: 4500 = audtone.run's guard.
+WIN_PROGS = {"pad": ("padscript", 300), "audio": ("audtone", 4500), "memcard": ("mctest", 600)}
 DET_PROGRAMS = ["padscript", "audtone", "playwav", "playwav2", "mctest", "clockmodes", "doomdemo", "doom"]
 
 
@@ -341,10 +349,23 @@ PAD_PS1 = r'''# recomp M4.1 Windows check: scripted and live pad input (padscrip
 # Run from this folder in the interactive desktop session (synthesized keys reach GetAsyncKeyState
 # only in the logged-on user's session, not over SSH / session 0):
 #   powershell -ExecutionPolicy Bypass -File .\check.ps1
+# The binary reads the keyboard only while its console (or the window owning it, e.g. Windows
+# Terminal) is the foreground window (DECISIONS #68), so the live cases first bring this script's
+# console to the foreground, and live_unfocused holds a key while a window of this script has the
+# focus and requires that the binary does not see it. Do not touch the mouse or keyboard meanwhile.
 # Prints one RESULT line per test and M41_WIN_OK / M41_WIN_FAIL at the end.
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);'
+Add-Type -Namespace W -Name K -MemberDefinition @'
+[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
+[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h, uint flags);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int cmd);
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
+'@
+Add-Type -AssemblyName System.Windows.Forms
 $fail = 0
 function Run([string[]]$a, [string]$name) {
     $p = Start-Process .\padscript.exe -ArgumentList $a -NoNewWindow -Wait -PassThru `
@@ -352,27 +373,72 @@ function Run([string[]]$a, [string]$name) {
     return $p.ExitCode
 }
 function Same($a, $b) { (Test-Path $a) -and (Test-Path $b) -and ((Get-FileHash $a).Hash -eq (Get-FileHash $b).Hash) }
-# 1. scripted input: stdout == the Linux-frozen expected output, hash.json == the Linux run of the same build
-$rc = Run @('--headless','--frames','300','--pad-script','padscript.pad','--deterministic','--hash-out','scripted.hash.json') 'scripted'
-$okOut = Same 'scripted.out' 'padscript.expected'
-$okHash = Same 'scripted.hash.json' 'expected\scripted.hash.json'
-if ($rc -eq 0 -and $okOut -and $okHash) { 'RESULT scripted OK (stdout and hash.json == Linux)' } else { "RESULT scripted FAIL exit=$rc stdout=$okOut hash=$okHash"; $fail++ }
-# 2-4. live keyboard: keys are held down before the binary starts and released after it exits
-$cases = @(
-    @{ name='live_none';  keys=@();            want='start: mode 79 btns 0000 lx 80 ly 80 rx 80 ry 80' },
-    @{ name='live_cross'; keys=@(0x5A);        want='start: mode 79 btns 4000 lx 80 ly 80 rx 80 ry 80' },  # Z = cross
-    @{ name='live_start_lup'; keys=@(0x0D,0x49); want='start: mode 79 btns 0008 lx 80 ly 00 rx 80 ry 80' }  # Enter = start, I = left stick up
-)
-foreach ($c in $cases) {
+function Root([IntPtr]$h) { $r = [W.K]::GetAncestor($h, 3); if ($r -eq [IntPtr]::Zero) { $h } else { $r } }  # GA_ROOTOWNER
+# The window that has to be foreground for the binary to read keys: the console window (conhost),
+# or the window owning ConPTY's pseudo console window (Windows Terminal).
+function ConsoleTop { Root ([W.K]::GetConsoleWindow()) }
+# SetForegroundWindow is refused unless the caller may take the foreground; a synthesized Alt
+# press (down + up) is the documented way a process that received the last input event gets it.
+function Focus([IntPtr]$h) {
+    for ($i = 0; $i -lt 5; $i++) {
+        [W.K]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [W.K]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+        if ([W.K]::IsIconic($h)) { [W.K]::ShowWindow($h, 9) | Out-Null }   # SW_RESTORE, only if minimized
+        [W.K]::SetForegroundWindow($h) | Out-Null
+        Start-Sleep -Milliseconds 300
+        if ((Root ([W.K]::GetForegroundWindow())) -eq (Root $h)) { return $true }
+    }
+    return $false
+}
+function LiveCase($c) {
     foreach ($k in $c.keys) { [W.K]::keybd_event([byte]$k, 0, 0, [UIntPtr]::Zero) }
     Start-Sleep -Milliseconds 200
     try { $rc = Run @('--headless','--frames','300') $c.name }
     finally { foreach ($k in $c.keys) { [W.K]::keybd_event([byte]$k, 0, 2, [UIntPtr]::Zero) } }
     $line = (Select-String -Path "$($c.name).out" -Pattern '^start:' | Select-Object -First 1).Line
     if ($rc -eq 0 -and $line -and $line.StartsWith($c.want)) { "RESULT $($c.name) OK" }
-    else { "RESULT $($c.name) FAIL exit=$rc got: $line"; $fail++ }
+    else { "RESULT $($c.name) FAIL exit=$rc got: $line"; $script:fail++ }
 }
-# 5. XInput: informational only (a controller cannot be synthesized). Hold A on a connected pad to test by hand.
+# 1. scripted input: stdout == the Linux-frozen expected output, hash.json == the Linux run of the same build
+$rc = Run @('--headless','--frames','300','--pad-script','padscript.pad','--deterministic','--hash-out','scripted.hash.json') 'scripted'
+$okOut = Same 'scripted.out' 'padscript.expected'
+$okHash = Same 'scripted.hash.json' 'expected\scripted.hash.json'
+if ($rc -eq 0 -and $okOut -and $okHash) { 'RESULT scripted OK (stdout and hash.json == Linux)' } else { "RESULT scripted FAIL exit=$rc stdout=$okOut hash=$okHash"; $fail++ }
+# 2-4. live keyboard with the console in the foreground: keys are held down before the binary
+# starts and released after it exits
+$cases = @(
+    @{ name='live_none';  keys=@();            want='start: mode 79 btns 0000 lx 80 ly 80 rx 80 ry 80' },
+    @{ name='live_cross'; keys=@(0x5A);        want='start: mode 79 btns 4000 lx 80 ly 80 rx 80 ry 80' },  # Z = cross
+    @{ name='live_start_lup'; keys=@(0x0D,0x49); want='start: mode 79 btns 0008 lx 80 ly 00 rx 80 ry 80' }  # Enter = start, I = left stick up
+)
+$con = ConsoleTop
+"INFO console window 0x{0:x} (GetConsoleWindow 0x{1:x}), foreground 0x{2:x}" -f [int64]$con, [int64][W.K]::GetConsoleWindow(), [int64][W.K]::GetForegroundWindow()
+if (-not (Focus $con)) { "RESULT live_focus FAIL: could not bring the console window to the foreground (foreground 0x{0:x})" -f [int64][W.K]::GetForegroundWindow(); $fail++ }
+else { foreach ($c in $cases) { LiveCase $c } }
+# 5. live keyboard while another window has the focus: a form of this script (its own thread, so it
+# keeps pumping messages) is brought to the foreground and Z is held; the binary must not see it.
+$sync = [hashtable]::Synchronized(@{ hwnd = [IntPtr]::Zero; close = $false })
+$rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
+$rs.SessionStateProxy.SetVariable('sync', $sync)
+$ps = [powershell]::Create(); $ps.Runspace = $rs
+[void]$ps.AddScript({
+    Add-Type -AssemblyName System.Windows.Forms
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'recomp M4.1 focus test (closes itself)'; $f.TopMost = $true; $f.Width = 480; $f.Height = 120
+    $t = New-Object System.Windows.Forms.Timer; $t.Interval = 100
+    $t.Add_Tick({ if ($sync.close) { $t.Stop(); $f.Close() } })
+    $f.Add_Shown({ $sync.hwnd = $f.Handle; $t.Start() })
+    [System.Windows.Forms.Application]::Run($f)
+})
+$job = $ps.BeginInvoke()
+for ($i = 0; $i -lt 50 -and $sync.hwnd -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
+if ($sync.hwnd -eq [IntPtr]::Zero) { 'RESULT live_unfocused FAIL: the focus-test window did not open'; $fail++ }
+elseif (-not (Focus $sync.hwnd)) { "RESULT live_unfocused FAIL: could not give the focus-test window the foreground (foreground 0x{0:x})" -f [int64][W.K]::GetForegroundWindow(); $fail++ }
+else { LiveCase @{ name='live_unfocused'; keys=@(0x5A); want='start: mode 79 btns 0000 lx 80 ly 80 rx 80 ry 80' } }  # Z held, not seen
+$sync.close = $true
+try { $ps.EndInvoke($job) | Out-Null } catch { }
+$ps.Dispose(); $rs.Close()
+Focus $con | Out-Null
+# 6. XInput: informational only (a controller cannot be synthesized). Hold A on a connected pad to test by hand.
 $x = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'XINPUT|Xbox' }
 if ($x) { 'INFO xinput controller present: ' + ($x | Select-Object -First 1).FriendlyName } else { 'INFO no xinput controller present (keyboard path tested)' }
 if ($fail -eq 0) { 'M41_WIN_OK' } else { "M41_WIN_FAIL ($fail)"; exit 1 }
@@ -380,8 +446,9 @@ if ($fail -eq 0) { 'M41_WIN_OK' } else { "M41_WIN_FAIL ($fail)"; exit 1 }
 
 AUDIO_PS1 = r'''# recomp M4.2 Windows check: audtone.exe (translated). %(build)s From this folder:
 #   powershell -ExecutionPolicy Bypass -File .\check.ps1 [-SkipLive]
-# Test 2 plays ~64 s of sound on the default output device (a 220 -> 880 Hz sweep repeating every
-# 4 s: 32 s 48 kHz stereo, then 32 s 22050 Hz mono); run it in the interactive desktop session.
+# Test 2 plays ~68 s of sound on the default output device (a 220 -> 880 Hz sweep repeating every
+# 4 s: 32 s 48 kHz stereo, 32 s 22050 Hz mono, then 4 s 48 kHz stereo at audsrv volume 50, i.e.
+# quieter); run it in the interactive desktop session.
 param([switch]$SkipLive)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
@@ -395,22 +462,22 @@ function Run([string[]]$a, [string]$name) {
 }
 function Same($a, $b) { (Test-Path $a) -and (Test-Path $b) -and ((Get-FileHash $a).Hash -eq (Get-FileHash $b).Hash) }
 # 1. deterministic WAV dump: stdout == Linux expected, WAV sha256 and hash.json == Linux, 0 underruns
-$r = Run @('--headless','--frames','4200','--deterministic','--audio-wav','det.wav','--hash-out','det.hash.json') 'det'
+$r = Run @('--headless','--frames','%(frames)s','--deterministic','--audio-wav','det.wav','--hash-out','det.hash.json') 'det'
 $okOut = Same 'det.out' 'audtone.expected'
 $okHash = Same 'det.hash.json' 'expected\det.hash.json'
 $sha = if (Test-Path det.wav) { (Get-FileHash det.wav -Algorithm SHA256).Hash } else { 'missing' }
 $aud = (Select-String -Path det.err -Pattern 'recomp: audio:' | Select-Object -First 1).Line
 if ($r[0] -eq 0 -and $okOut -and $okHash -and $sha -eq $wantWav -and ("$aud," -match 'underruns 0,')) { "RESULT deterministic OK ($($r[1]) s; WAV, stdout, hash.json == Linux; $aud)" }
 else { "RESULT deterministic FAIL exit=$($r[0]) stdout=$okOut hash=$okHash wav=$sha audio='$aud'"; $fail++ }
-# 2. live waveOut output: exit 0, the same stdout, about the 64 s of audio it plays
+# 2. live waveOut output: exit 0, the same stdout, about the 68 s of audio it plays
 if (-not $SkipLive) {
-    $r = Run @('--headless','--frames','4200') 'live'
+    $r = Run @('--headless','--frames','%(frames)s') 'live'
     $okOut = Same 'live.out' 'audtone.expected'
     $aud = (Select-String -Path live.err -Pattern 'audio' | ForEach-Object { $_.Line }) -join ' | '
-    if ($r[0] -eq 0 -and $okOut -and $r[1] -ge 55 -and $r[1] -le 90) { "RESULT live OK ($($r[1]) s wall)" }
+    if ($r[0] -eq 0 -and $okOut -and $r[1] -ge 60 -and $r[1] -le 100) { "RESULT live OK ($($r[1]) s wall)" }
     else { "RESULT live FAIL exit=$($r[0]) stdout=$okOut wall=$($r[1]) s"; $fail++ }
     "INFO live audio lines: $aud"
-    'ASK a person at the machine: was a rising sweep (220 -> 880 Hz, repeating every 4 s) audible for ~64 s, stereo for the first ~32 s and mono after, with no clicks, stutter or gaps?'
+    'ASK a person at the machine: was a rising sweep (220 -> 880 Hz, repeating every 4 s) audible for ~68 s: stereo for the first ~32 s, mono for the next ~32 s, then ~4 s stereo again and clearly quieter (audsrv volume 50), with no clicks, stutter or gaps?'
 } else { 'INFO live test skipped (-SkipLive)' }
 if ($fail -eq 0) { 'M42_WIN_OK' } else { "M42_WIN_FAIL ($fail)"; exit 1 }
 '''
@@ -447,7 +514,7 @@ if ($fail -eq 0) { 'M43_WIN_OK' } else { "M43_WIN_FAIL ($fail)"; 'stderr run1:';
 CHECK_ALL_PS1 = r'''# recomp (Grenadine) M4 Windows checks, all packages of one build (tools/m4-gate.sh --windows-packages).
 # %(build)s
 # Run on Windows 11 from this folder, in the interactive desktop session (the pad check synthesizes
-# key presses; the audio check plays ~64 s of sound and asks a person whether it sounded right):
+# key presses; the audio check plays ~68 s of sound and asks a person whether it sounded right):
 #   powershell -ExecutionPolicy Bypass -File .\check-all.ps1 [-SkipDoomInterp] [-SkipLive]
 # For each package in manifest.tsv: sha256 of the zip == manifest, unpack into run\, run its
 # check.ps1, record the verdict. Prints one RECORD line per check (tab-separated, the columns of
@@ -531,6 +598,13 @@ def cmd_winpkg():
                       "run the Doom gate with Windows builds (m4-gate.sh --windows-packages without --reuse-doom)" % (commit, rsha))
                 ok = False
                 continue
+            # The GPL-2 text and the source pointer travel with doom.exe (review N6, DECISIONS #68).
+            gpl = [n for n in ("DOOM-LICENSE-GPL-2.txt", "SOURCE.txt", "source/tests/elf/doom/doomgeneric_ps2.c")
+                   if not os.path.exists(os.path.join(src, n))]
+            if gpl:
+                print("m4-gate: winpkg doom: out/doom-win lacks %s (doom-gate.py winpkg writes them)" % ", ".join(gpl))
+                ok = False
+                continue
             shutil.copytree(src, d)
         else:
             prog = WIN_PROGS[check][0]
@@ -550,7 +624,7 @@ def cmd_winpkg():
             elif check == "audio":
                 files = ["audtone.expected"]
                 hashes = ["det.hash.json"]
-                ps1 = AUDIO_PS1 % {"build": build, "wav": ref.get("wav_sha256", "").upper()}
+                ps1 = AUDIO_PS1 % {"build": build, "wav": ref.get("wav_sha256", "").upper(), "frames": WIN_PROGS["audio"][1]}
             else:
                 files = ["mctest.expected", "mctest_run2.expected"]
                 hashes = ["run1.hash.json", "run2.hash.json"]
@@ -769,6 +843,12 @@ def memcard_rows(R, f):
               ", ".join("%s %s" % (k, short(v["sha256"])) for k, v in sorted(e.items())) or "empty")
 
 
+# The rows of tools/doom-gate.py's summary that only a full run has (P0: --no-native, P4: --no-oracle).
+DOOM_REQUIRED_ROWS = ("P0 native build == doomdemo.expected (ASLR off, 2 runs)",
+                      "P0 native frames that vary under ASLR are native-unstable rows",
+                      "P4 Play! == PS2 reference")
+
+
 def doom_rows(R, a, meta, head, dirty):
     path = os.path.join(DOOM_RUNS, "summary.md")
     try:
@@ -790,11 +870,25 @@ def doom_rows(R, a, meta, head, dirty):
     R.add("5", "tools/doom-gate.sh (default: strict state) -> DOOM_GATE_OK", verdict == "DOOM_GATE_OK" and strict and
           a.get("doom_rc") in ("0", None, ""), "%s; %s; doom-gate.sh exit %s" % (
               verdict, "strict-state on" if strict else "strict-state OFF", a.get("doom_rc")))
+    table = {}
     for l in lines:
         mm = re.match(r"\| (P\d[^|]*|doom[^|]*) \| (PASS|FAIL|INFO) \| (.*) \|$", l)
         if mm:
+            table[mm.group(1).strip()] = mm.group(2)
             R.add("5", "doom-gate: " + mm.group(1).strip(), mm.group(2) if mm.group(2) == "INFO" else mm.group(2) == "PASS",
                   mm.group(3).strip())
+    # A complete Doom gate (review S2, DECISIONS #68): doom-gate.sh's --no-oracle, --no-native and
+    # --skip-build each leave out a step whose rows are then INFO or missing, and INFO rows decide
+    # nothing, so --reuse-doom must not accept such a summary. Required: the options line of a full
+    # run and the P0 / P4 rows present and PASS.
+    om = re.search(r"^- options: (.*)$", text, re.M)
+    opts = [x.strip() for x in om.group(1).split(",")] if om else []
+    need_opts = ["strict-state on", "oracle run/cached", "native re-run", "build fresh"]
+    need_rows = list(DOOM_REQUIRED_ROWS)
+    miss = [o for o in need_opts if o not in opts] + ["row '%s' %s" % (r, table.get(r, "missing")) for r in need_rows
+                                                       if table.get(r) != "PASS"]
+    R.add("5", "Doom gate ran in full: Play! (P4) and the native rebuild (P0) run and PASS, fresh builds, strict state",
+          not miss, "options: %s%s" % (", ".join(opts) or "none", "" if not miss else "; NOT A GATE RUN: " + "; ".join(miss)))
     return {"commit": dcommit}
 
 

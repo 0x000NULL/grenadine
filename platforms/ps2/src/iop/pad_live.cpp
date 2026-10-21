@@ -1,10 +1,14 @@
 // Live host input for pad port 0 (M4.1, DECISIONS #54; key map: docs/pad-script.md). Windows only:
 // XInput controller 0 merged with the keyboard. Installed by the runtime only when there is no
 // --pad-script and no --deterministic, because it reads the host and so breaks reproducibility.
+// The keyboard is read only while this process has the focus (keyboard_has_focus, ps2/iop/pad.h;
+// DECISIONS #68): GetAsyncKeyState is global, and reading it unconditionally captured whatever the
+// user typed into other windows. XInput is per device and stays as it is.
 // Elsewhere enable_live_input() is a no-op: the Linux binary has no window and no input device.
 #include "ps2/iop/pad.h"
 
 #ifdef _WIN32
+#include <cstdio>
 #include <cstring>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -45,7 +49,28 @@ void load_xinput() {
     }
 }
 
-bool key(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+bool g_keys_on = false;  // keyboard_has_focus for the current field (live_source)
+
+bool key(int vk) { return g_keys_on && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+std::uintptr_t handle(HWND h) { return reinterpret_cast<std::uintptr_t>(h); }
+
+/// The foreground window and this process's console window, once per field.
+FocusView focus_view() {
+    FocusView v;
+    const HWND fg = GetForegroundWindow();
+    const HWND con = GetConsoleWindow();
+    v.foreground = handle(fg);
+    v.console = handle(con);
+    if (fg) {
+        v.foreground_root = handle(GetAncestor(fg, GA_ROOTOWNER));
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        v.foreground_is_this_process = pid == GetCurrentProcessId();
+    }
+    if (con) v.console_root = handle(GetAncestor(con, GA_ROOTOWNER));
+    return v;
+}
 
 /// XInput thumb value (-32768..32767, +y = up) -> DualShock axis (0 = left/up, 0x80 centre).
 u8 axis(SHORT v, bool invert) {
@@ -98,7 +123,9 @@ PortState live_source(int port, u64 frame, void*) {
             g_live.retry_at = frame + 60;  // about once a second while no controller is connected
         }
     }
-    // The keyboard, merged in (buttons OR-ed; a held stick key overrides that axis).
+    // The keyboard, merged in (buttons OR-ed; a held stick key overrides that axis), only while
+    // this process has the focus.
+    g_keys_on = keyboard_has_focus(focus_view());
     static constexpr struct {
         int vk;
         u16 ps2;
@@ -119,11 +146,28 @@ PortState live_source(int port, u64 frame, void*) {
 
 bool enable_live_input() {
     load_xinput();
+    const FocusView v = focus_view();
+    if (!v.console && !v.foreground_is_this_process)
+        std::fprintf(stderr, "recomp: pad: no console window; the keyboard is read only while a window of this process has focus\n");
+    else if (v.console && (v.console_root == 0 || v.console_root == v.console) && !IsWindowVisible(GetConsoleWindow()))
+        std::fprintf(stderr, "recomp: pad: the console is a pseudo console without an owner window (an older Windows Terminal?): "
+                             "the keyboard is never read, XInput only\n");
     set_input_source(live_source, nullptr);
     return true;
 }
 #else
 bool enable_live_input() { return false; }
 #endif
+
+bool keyboard_has_focus(const FocusView& v) {
+    if (v.foreground == 0) return false;
+    if (v.foreground_is_this_process) return true;
+    if (v.console == 0) return false;
+    if (v.foreground == v.console) return true;  // classic conhost window
+    // Windows Terminal (ConPTY): the console window is a hidden pseudo window owned by the
+    // terminal's top-level window. An unowned pseudo window is its own root and never foreground.
+    const std::uintptr_t fg_root = v.foreground_root ? v.foreground_root : v.foreground;
+    return v.console_root != 0 && v.console_root != v.console && v.console_root == fg_root;
+}
 
 }  // namespace ps2::iop::pad

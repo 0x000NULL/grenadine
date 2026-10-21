@@ -110,8 +110,9 @@ void ack(Ctx* ctx, int channel);
 bool set_mask(int channel, bool enabled);
 /// CPCOND0 (BC0F/BC0T), after sync to ctx->cycles + `pending` (translated code passes its
 /// block's cycles up to and including the branch, like the memory helpers: rt::MmioClock,
-/// DECISIONS #61; the interpreter passes 0).
-bool cpcond0(Ctx* ctx, u32 pending = 0);
+/// DECISIONS #61; the interpreter passes 0). No default: an emitter call site cannot omit it
+/// (review N3, DECISIONS #68).
+bool cpcond0(Ctx* ctx, u32 pending);
 
 /// ResetEE(INIT_DMAC): stops channels 0-4/8/9 without completing them and zeroes their
 /// registers and CIS bits. The SIF channels keep their state (the HLE IOP link stays up).

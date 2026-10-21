@@ -13,13 +13,17 @@
 #   2-4, 6. tools/m4-gate.py collect (title slot): pad, audio, memory card and interp == translated
 #      facts from the M4 tests' artifacts in $BUILD_DIR/linux-check/e2e, memory card persistence re-run.
 #   5. tools/doom-gate.sh (strict state, takes its own slots) with the same BUILD_DIR; --reuse-doom
-#      imports the existing runs/doom-gate/summary.md instead (must name this commit and recomp sha256).
+#      imports the existing runs/doom-gate/summary.md instead (must name this commit and recomp sha256
+#      and be a full run: Play! and the native rebuild run, fresh builds, strict state; DECISIONS #68).
 #      --no-doom skips it (diagnosis only: the verdict is then FAIL).
 #   7. Windows: docs/m4-windows.tsv (results recorded on the Windows PC), with commit and staleness per check.
 #      --windows-packages also builds every Windows package from this checkout: out/m4-win/<check>.zip,
 #      out/m4-win/m4-win.zip (all of them + check-all.ps1), manifest.tsv, SHA256SUMS (and the Doom gate
 #      then makes its Windows builds too).
 #   8. tools/legal-scan.sh -> LEGAL_OK.
+# Prerequisites (once per machine; checked first, the run stops at once with these commands if one
+# is missing, unless --reuse-doom / --no-doom): tools/doom-fetch.sh (cache/doom/) and
+# make oracle-image (recomp-oracle).
 # A dirty checkout is refused unless --allow-dirty; such a run is marked not gating and ends in
 # M4_GATE_FAIL whatever the rows say. From a git worktree the main repository's .git is mounted into
 # the containers (runs/m4-gate/compose.worktree.yaml) so that git works there.
@@ -55,6 +59,19 @@ if [ -f .git ]; then
 fi
 export MSYS_NO_PATHCONV=1
 DC="docker compose run --rm -e BUILD_DIR=$BUILD_DIR"
+
+# --- prerequisites of the Doom gate, checked before anything runs (review N7, DECISIONS #68)
+if [ $NO_DOOM = 0 ] && [ $REUSE_DOOM = 0 ]; then
+    DGC=$(sed -n 's/^DG_COMMIT=//p' tools/doom-archive-check.sh)
+    miss=""
+    { [ -f cache/doom/host/freedoom2.wad ] && [ -f "cache/doom/dl/doomgeneric-$DGC.tar.gz" ]; } || \
+        miss="$miss
+  tools/doom-fetch.sh      # once: Freedoom 0.13.0 and the pinned doomgeneric archive into cache/doom/"
+    docker image inspect recomp-oracle >/dev/null 2>&1 || \
+        miss="$miss
+  make oracle-image        # once per machine (build slot): the Play! oracle image recomp-oracle"
+    [ -z "$miss" ] || fail "missing prerequisites of the Doom gate; create them first:$miss"
+fi
 
 # --- provenance (DECISIONS #51 B1): HEAD and dirty state, refuse a dirty tree
 if git submodule status | grep -q '^-'; then fail "submodules not initialised (git submodule update --init)"; fi

@@ -338,8 +338,9 @@ TEST_CASE("emit: a synthetic function with every Term kind renders each transfer
     CHECK(text.find("not taken: the delay slot is annulled") != std::string::npos);
     // Jump in-function -> goto; the store in its slot carries an exit check with the static next pc.
     CHECK(text.find("goto B_00300024;") != std::string::npos);
-    CHECK(text.find("rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]), ") != std::string::npos);  // + cycles so far (#61)
-    CHECK(text.find("if (ctx->exited || ctx->cycles + ") != std::string::npos);  // exit port or event due (#61)
+    CHECK(text.find("rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]), 2u);") != std::string::npos);  // + cycles so far (#61)
+    // exit port, or an event due inside the block (its span: the slot pair, 2 cycles; #61, #68)
+    CHECK(text.find("if (ctx->exited || ctx->cycles + 2u > ctx->next_event) {") != std::string::npos);
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300024u);") != std::string::npos);
     // Syscall: hand over at the syscall's own pc (with Ctx::handover set, M1.13).
     CHECK(text.find("RECOMP_RETURN_TO(ctx, 0x00300020u);") != std::string::npos);
@@ -420,7 +421,7 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB and
     CHECK(text.find(buf) != std::string::npos);
     CHECK(hands_over_at(text, e.pc_tlbwi));
     // BC0F: a translated branch on CPCOND0, no hand-over at it (M3.6c).
-    CHECK(text.find("const bool cond = !ps2::dmac::cpcond0(ctx, ") != std::string::npos);  // + cycles (#61)
+    CHECK(text.find("const bool cond = !ps2::dmac::cpcond0(ctx, 1u);") != std::string::npos);  // + cycles (#61)
     CHECK_FALSE(hands_over_at(text, e.pc_bc0f));
     CHECK(text.find("#include \"ps2/dmac.h\"") != std::string::npos);
     // jr with an untranslated slot: hand over at the jr, before the target read.
@@ -449,7 +450,7 @@ TEST_CASE("emit: the rest of the integer ISA translates; unmodelled COP0/TLB and
     CHECK(text.find("ops::sext32(ops::lwl_merge(word, ea & 3u, u32(ctx->gpr[2].d[0])))") != std::string::npos);
     CHECK(text.find("ops::sdr_merge(ctx->gpr[2].d[0], ea & 7u, mem)") != std::string::npos);
     CHECK(text.find("ctx->sa = ops::mtsah(u32(ctx->gpr[4].d[0]), u32(-2));") != std::string::npos);
-    CHECK(text.find("(void)rt::mem_read32(ctx, ea, ") != std::string::npos);  // lw $zero still reads
+    CHECK(text.find("(void)rt::mem_read32(ctx, ea, 235u);") != std::string::npos);  // lw $zero still reads
     CHECK(text.find("ctx->gpr[0].d[0] =") == std::string::npos);
     CHECK(text.find("ctx->gpr[0] =") == std::string::npos);
     CHECK(count_of(text, "case 0x") == fn.blocks.size());
@@ -698,4 +699,68 @@ TEST_CASE("emit: back-edges poll the virtual clock before their goto, forward go
     const size_t cyc = text.rfind("RECOMP_BLOCK_CYCLES(", poll);
     CHECK(cyc != std::string::npos);
     CHECK(text.find("goto B_00300000;", cyc) > poll);
+}
+
+// Review N3 / S1 (DECISIONS #61, #68): the `pending` argument is the block's cycles up to and
+// including the instruction (for BC0x the branch, for a likely-slot store the whole pair), and the
+// check after a store tests the event against the block's longest path, not the store's position:
+// a write that schedules an event inside the rest of the block must leave at the next instruction.
+// The expected numbers come from the decoder's per-op cycle table, so they are exact.
+TEST_CASE("emit: pending cycles for a mid-block store, BC0x and a likely slot; the post-store check tests the block span") {
+    const auto cyc = [](u32 w) { return u32(recomp::r5900::decode(w).cycles); };
+    char buf[160];
+    {
+        // addiu; sw $v0, 0($a0); addiu; addiu; jr $ra; nop -- one block.
+        const std::vector<u32> words = {addiu(kV0, kZero, 1), sw(kV0, kA0, 0), addiu(kV0, kV0, 1),
+                                        addiu(kV0, kV0, 1),   jr(kRa),         kNop};
+        const IrFunction fn = lift_words(kSynthBase, words, "store_span");
+        REQUIRE_MESSAGE(fn.liftable, fn.reason);
+        REQUIRE(fn.blocks.size() == 1u);
+        const std::string text = recomp::emit::emit_function_text(fn);
+        INFO(text);
+        u32 span = 0;
+        for (u32 w : words) span += cyc(w);
+        const u32 at_sw = cyc(words[0]) + cyc(words[1]);
+        REQUIRE(at_sw < span);
+        std::snprintf(buf, sizeof buf, "RECOMP_BLOCK_GUARD(ctx, %uu, 0x%08xu);", span, kSynthBase);
+        CHECK(text.find(buf) != std::string::npos);
+        std::snprintf(buf, sizeof buf, "rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]), %uu);", at_sw);
+        CHECK(text.find(buf) != std::string::npos);
+        std::snprintf(buf, sizeof buf, "if (ctx->exited || ctx->cycles + %uu > ctx->next_event) {", span);
+        CHECK(text.find(buf) != std::string::npos);
+        // The store's own position is what the block accounts when it leaves there, at pc+4.
+        std::snprintf(buf, sizeof buf, "RECOMP_BLOCK_CYCLES(ctx, %uu);", at_sw);
+        CHECK(text.find(buf) != std::string::npos);
+        std::snprintf(buf, sizeof buf, "RECOMP_RETURN_TO(ctx, 0x%08xu);", kSynthBase + 8u);
+        CHECK(text.find(buf) != std::string::npos);
+        // The old form (event already due at the store) must be gone.
+        std::snprintf(buf, sizeof buf, "ctx->cycles + %uu >= ctx->next_event", at_sw);
+        CHECK(text.find(buf) == std::string::npos);
+    }
+    {
+        // addiu; bc0f +1; nop; jr $ra; nop: BC0F reads CPCOND0 at its own cycle.
+        const std::vector<u32> words = {addiu(kV0, kZero, 1), kBc0f, kNop, jr(kRa), kNop};
+        const IrFunction fn = lift_words(kSynthBase, words, "bc0f_pending");
+        REQUIRE_MESSAGE(fn.liftable, fn.reason);
+        const std::string text = recomp::emit::emit_function_text(fn);
+        INFO(text);
+        std::snprintf(buf, sizeof buf, "const bool cond = !ps2::dmac::cpcond0(ctx, %uu);", cyc(words[0]) + cyc(kBc0f));
+        CHECK(text.find(buf) != std::string::npos);
+    }
+    {
+        // addiu; beql $a0, $zero, +1; sw $v0, 0($a1) (likely slot); jr $ra; nop.
+        const std::vector<u32> words = {addiu(kV0, kZero, 1), beql(kA0, kZero, 1), sw(kV0, kA1, 0), jr(kRa), kNop};
+        const IrFunction fn = lift_words(kSynthBase, words, "likely_slot_pending");
+        REQUIRE_MESSAGE(fn.liftable, fn.reason);
+        const std::string text = recomp::emit::emit_function_text(fn);
+        INFO(text);
+        const u32 all = cyc(words[0]) + cyc(words[1]) + cyc(words[2]);
+        std::snprintf(buf, sizeof buf, "rt::mem_write32(ctx, ea, u32(ctx->gpr[2].d[0]), %uu);", all);
+        CHECK(text.find(buf) != std::string::npos);
+        std::snprintf(buf, sizeof buf, "if (ctx->exited || ctx->cycles + %uu > ctx->next_event) {", all);
+        CHECK(text.find(buf) != std::string::npos);
+    }
+    // Every generated TU hides the pending-less helpers (recomp/mem.h, tests/unit/gen_tu_test.cpp).
+    const std::string any = recomp::emit::emit_function_text(lift_words(kSynthBase, {jr(kRa), kNop}, "tiny"));
+    CHECK(any.find("#define RECOMP_GENERATED_TU 1\n#include \"recomp/gen_support.h\"\n") != std::string::npos);
 }

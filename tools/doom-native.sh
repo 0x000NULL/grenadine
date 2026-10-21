@@ -32,7 +32,6 @@ if [ -z "${RECOMP_IN_CONTAINER:-}" ]; then
 fi
 
 DG_COMMIT=e257a09527062bfb986b6e5e0780839b6cbd5b71
-DG_SHA256=26f8f60daa6c6e4d3c01e5eac9fb700d592dede803d13ac848154ff356b2a2e7
 TAR=cache/doom/dl/doomgeneric-$DG_COMMIT.tar.gz
 WAD=cache/doom/host/freedoom2.wad
 OUT=out/doom-native
@@ -49,7 +48,7 @@ MODE=${1:-build}
 RUNS=${2:-2}
 
 [ "${NOBUILD:-}" = 1 ] || [ -f "$TAR" ] || { echo "doom-native: $TAR missing; run tools/doom-fetch.sh"; exit 1; }
-[ "${NOBUILD:-}" = 1 ] || echo "$DG_SHA256  $TAR" | sha256sum -c --quiet -
+[ "${NOBUILD:-}" = 1 ] || sh tools/doom-archive-check.sh "$TAR" >/dev/null  # archive or tree sha256 (DECISIONS #68)
 if [ "${NOBUILD:-}" != 1 ]; then
     rm -rf "$BUILD"
     mkdir -p "$BUILD" "$OUT"

@@ -17,7 +17,8 @@
 # (SetAlarm / iSetAlarm / ReleaseAlarm), a DMAC handler, and (padscript, M4.1, linked with -lpad)
 # the per-field pad state a --pad-script drives; mctest (M4.3, -lmc) drives libmc through the memory
 # card server, built a second time as mctestold for the old MCSERV protocol; clockmodes (M4.5) reads
-# the EE timers inside a basic block and takes timer interrupts inside a loop body, so that
+# the EE timers inside a basic block, takes timer interrupts inside a loop body and DMA completions
+# scheduled inside the rest of a block (M4.6d), so that
 # tests/e2e/clock_modes.cmake can require the same clock in both modes (DECISIONS #61). rpc/pad (rom0:PADMAN, libpad) and rpc/padx
 # (rom0:XPADMAN, libpadx) are ps2sdk's own pad samples: modes, DualShock, pressure. Each is built by a generated
 # two-line Makefile that includes the same Makefile.pref/Makefile.eeglobal as the samples, so

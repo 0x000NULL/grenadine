@@ -13,7 +13,9 @@
 #   host/COPYING.txt, host/CREDITS.txt  Freedoom's licence (BSD-3-Clause) and credits, kept with it
 #
 # A file already in the cache is re-verified, not re-downloaded; a cached file with a wrong hash
-# is an error (delete it by hand). --pgp also checks upstream's signed freedoom-0.13.0-CHECKSUM
+# is an error (delete it by hand). The doomgeneric archive is checked by tools/doom-archive-check.sh:
+# its recorded sha256, or else the sha256 of its extracted tree (a GitHub re-archive of the same
+# commit is accepted on tree identity and named; DECISIONS #68). --pgp also checks upstream's signed freedoom-0.13.0-CHECKSUM
 # against the release key, fetched from keys.openpgp.org into a throwaway GNUPGHOME (the
 # pinned sha256 above is the gate either way). Needs curl, sha256sum, unzip (and gpg for --pgp).
 # Prints DOOM_FETCH_OK at the end. `make check` never needs any of this.
@@ -22,7 +24,6 @@ cd "$(dirname "$0")/.."
 
 DG_COMMIT=e257a09527062bfb986b6e5e0780839b6cbd5b71
 DG_URL=https://github.com/ozkl/doomgeneric/archive/$DG_COMMIT.tar.gz
-DG_SHA256=26f8f60daa6c6e4d3c01e5eac9fb700d592dede803d13ac848154ff356b2a2e7
 FD_VER=0.13.0
 FD_BASE=https://github.com/freedoom/freedoom/releases/download/v$FD_VER
 FD_SHA256=3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59
@@ -57,7 +58,16 @@ fetch() { # fetch <url> <file> <sha256>
 
 DG_TAR=$CACHE/dl/doomgeneric-$DG_COMMIT.tar.gz
 FD_ZIP=$CACHE/dl/freedoom-$FD_VER.zip
-fetch "$DG_URL" "$DG_TAR" "$DG_SHA256"
+# doomgeneric: identity = the archive's recorded sha256, or else its extracted tree's
+# (tools/doom-archive-check.sh: GitHub may re-archive a commit with different bytes; DECISIONS #68).
+if [ ! -f "$DG_TAR" ]; then
+    echo "doom-fetch: downloading $DG_URL"
+    curl -fsSL --retry 3 -o "$DG_TAR.part" "$DG_URL" || { rm -f "$DG_TAR.part"; die "cannot download $DG_URL"; }
+    sh tools/doom-archive-check.sh "$DG_TAR.part" || { mv "$DG_TAR.part" "$DG_TAR.rejected"; die "$DG_URL is not the pinned doomgeneric tree (kept as $DG_TAR.rejected)"; }
+    mv "$DG_TAR.part" "$DG_TAR"
+fi
+sh tools/doom-archive-check.sh "$DG_TAR" || die "$DG_TAR is not the pinned doomgeneric tree (delete it by hand)"
+echo "doom-fetch: ok $DG_TAR"
 fetch "$FD_BASE/freedoom-$FD_VER.zip" "$FD_ZIP" "$FD_SHA256"
 
 if [ $PGP = 1 ]; then

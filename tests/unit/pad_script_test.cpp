@@ -179,3 +179,27 @@ TEST_CASE("pad script: load_script_file installs the source and its digest; the 
     fs::remove(pa, ec);
     fs::remove(pb, ec);
 }
+
+TEST_CASE("pad: the live keyboard is read only while this process has the focus (DECISIONS #68)") {
+    using ps2::iop::pad::FocusView;
+    using ps2::iop::pad::keyboard_has_focus;
+    // Classic conhost: the console window itself is foreground.
+    CHECK(keyboard_has_focus(FocusView{0x100, 0x100, 0x100, 0x100, false}));
+    // Another program's window is foreground.
+    CHECK_FALSE(keyboard_has_focus(FocusView{0x200, 0x200, 0x100, 0x100, false}));
+    // No foreground window at all (a lock screen, a desktop switch).
+    CHECK_FALSE(keyboard_has_focus(FocusView{0, 0, 0x100, 0x100, false}));
+    // A window of this process (a future GS window) is foreground, with or without a console.
+    CHECK(keyboard_has_focus(FocusView{0x300, 0x300, 0x100, 0x100, true}));
+    CHECK(keyboard_has_focus(FocusView{0x300, 0x300, 0, 0, true}));
+    // No console and someone else's window: never.
+    CHECK_FALSE(keyboard_has_focus(FocusView{0x200, 0x200, 0, 0, false}));
+    // Windows Terminal: the pseudo console window 0x101 is owned by the terminal window 0x400.
+    CHECK(keyboard_has_focus(FocusView{0x400, 0x400, 0x101, 0x400, false}));
+    CHECK_FALSE(keyboard_has_focus(FocusView{0x200, 0x200, 0x101, 0x400, false}));
+    // A pseudo window without an owner is its own root: no foreground window matches it.
+    CHECK_FALSE(keyboard_has_focus(FocusView{0x400, 0x400, 0x101, 0x101, false}));
+    CHECK_FALSE(keyboard_has_focus(FocusView{0x400, 0x400, 0x101, 0, false}));
+    // A dialog owned by the terminal window counts as the terminal (same root owner).
+    CHECK(keyboard_has_focus(FocusView{0x500, 0x400, 0x101, 0x400, false}));
+}

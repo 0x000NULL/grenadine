@@ -25,13 +25,22 @@ while [ $# -gt 0 ]; do
         --no-oracle) ORACLE=0; CMP="$CMP --no-oracle" ;;
         --no-windows) WINDOWS=0 ;;
         --no-strict-state) CMP="$CMP --no-strict-state" ;;
-        --skip-build) SKIPBUILD=1 ;;
+        --skip-build) SKIPBUILD=1; CMP="$CMP --skip-build" ;;
         *) echo "usage: $0 [--no-native] [--no-oracle] [--no-windows] [--no-strict-state] [--skip-build]" >&2; exit 2 ;;
     esac
     shift
 done
 BUILD_DIR=${BUILD_DIR:-build}
-[ -f cache/doom/host/freedoom2.wad ] || { echo "doom-gate: cache/doom/host/freedoom2.wad missing; run tools/doom-fetch.sh"; exit 1; }
+# Prerequisites up front (review N7, DECISIONS #68), before any slot or build.
+DGC=$(sed -n 's/^DG_COMMIT=//p' tools/doom-archive-check.sh)
+miss=""
+{ [ -f cache/doom/host/freedoom2.wad ] && [ -f "cache/doom/dl/doomgeneric-$DGC.tar.gz" ]; } || \
+    miss="$miss
+  tools/doom-fetch.sh      # once: Freedoom 0.13.0 and the pinned doomgeneric archive into cache/doom/"
+[ $ORACLE = 0 ] || docker image inspect recomp-oracle >/dev/null 2>&1 || \
+    miss="$miss
+  make oracle-image        # once per machine (build slot): the Play! oracle image recomp-oracle"
+[ -z "$miss" ] || { echo "doom-gate: missing prerequisites; create them first:$miss"; echo DOOM_GATE_FAIL; exit 1; }
 ENVS="-e BUILD_DIR=$BUILD_DIR -e RECOMP_JOBS=${RECOMP_JOBS:-8}"
 [ -z "${RECOMP:-}" ] || ENVS="$ENVS -e RECOMP=$RECOMP"
 [ -z "${GATE_BUILD:-}" ] || ENVS="$ENVS -e GATE_BUILD=$GATE_BUILD"

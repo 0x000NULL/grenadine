@@ -1500,12 +1500,13 @@ TEST_CASE("cop1: the emitter calls the interpreter's helper with the same operan
         {XFER(c1::MTC1, 2, 1), "ctx->fpr[1] = u32(ctx->gpr[2].d[0]);"},
         {XFER(c1::CFC1, 2, 31), "ctx->gpr[2].d[0] = ops::sext32(ops::cfc1(ctx->fcr31, 31u));"},
         {XFER(c1::CTC1, 2, 31), "ctx->fcr31 = ops::ctc1(ctx->fcr31, 31u, u32(ctx->gpr[2].d[0]));"},
-        {LWC1(1, 4, 8), "ctx->fpr[1] = rt::mem_read32(ctx, ea, "},  // + the block's cycles so far (#61)
-        {SWC1(1, 4, -8), "rt::mem_write32(ctx, ea, ctx->fpr[1], "},
+        {LWC1(1, 4, 8), "ctx->fpr[1] = rt::mem_read32(ctx, ea, 1u);"},  // + the block's cycles so far (#61)
+        {SWC1(1, 4, -8), "rt::mem_write32(ctx, ea, ctx->fpr[1], 1u);"},
     };
     for (const E& e : rows) {
         INFO(e.want);
         const std::string text = emit_words({e.word});
+        INFO(text);
         CHECK(has(text, e.want));
         CHECK(!has(text, "RECOMP_RETURN_TO(ctx, 0x00300000u)"));  // translated, not handed over
         CHECK(!has(text, "hand over to the interpreter"));
@@ -1513,7 +1514,7 @@ TEST_CASE("cop1: the emitter calls the interpreter's helper with the same operan
     CHECK(has(emit_words({LWC1(1, 4, 8)}), "const u32 ea = u32(ctx->gpr[4].d[0]) + 8u;"));
     const std::string sw = emit_words({SWC1(1, 4, -8)});
     CHECK(has(sw, "const u32 ea = u32(ctx->gpr[4].d[0]) + u32(-8);"));
-    CHECK(has(sw, "if (ctx->exited || ctx->cycles + "));  // the debug exit port, or an event made due (#61)
+    CHECK(has(sw, "if (ctx->exited || ctx->cycles + 3u > ctx->next_event) {"));  // exit port, or an event due in the block: swc1 + jr + slot (#61, #68)
     // MFC1/CFC1 to $zero: the write is dropped.
     CHECK(has(emit_words({XFER(c1::MFC1, 0, 1)}), "// write to $zero dropped"));
     CHECK(has(emit_words({XFER(c1::CFC1, 0, 31)}), "// write to $zero dropped"));

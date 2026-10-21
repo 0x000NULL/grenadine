@@ -7,7 +7,8 @@
 # the X11 backend). The archive comes from the cache tools/doom-fetch.sh fills
 # (../../cache/doom/dl/, the repo-root cache/ is on the bind mount) when it is there, otherwise it
 # is fetched with wget into the scratch directory, as gskit.mk does (DOOM_TARBALL=<path> names
-# another local copy). Its sha256 is checked either way before anything is built. The platform
+# another local copy). Its identity is checked either way before anything is built
+# (../../tools/doom-archive-check.sh: the recorded archive sha256, or its extracted tree's). The platform
 # layer is ours, GPL-2: doom/doomgeneric_ps2.c + doom/dg_common.h (doom/LICENSE).
 #
 # Build. ps2sdk's sample conventions (Makefile.eeglobal: -D_EE -G0 -O2 -Wall, crt0 through
@@ -21,7 +22,6 @@
 
 DOOM_COMMIT         := e257a09527062bfb986b6e5e0780839b6cbd5b71
 DOOM_URL            := https://github.com/ozkl/doomgeneric/archive/$(DOOM_COMMIT).tar.gz
-DOOM_TARBALL_SHA256 := 26f8f60daa6c6e4d3c01e5eac9fb700d592dede803d13ac848154ff356b2a2e7
 DOOM_CACHE_TARBALL  := ../../cache/doom/dl/doomgeneric-$(DOOM_COMMIT).tar.gz
 DOOM_TARBALL        ?= $(if $(wildcard $(DOOM_CACHE_TARBALL)),$(DOOM_CACHE_TARBALL),)
 DOOM_BUILD          ?= /tmp/doom-ps2-build
@@ -55,7 +55,7 @@ $(DOOM_BUILD)/.engine: doom.mk doom/engine.list
 	if [ -n "$(DOOM_TARBALL)" ]; then cp "$(DOOM_TARBALL)" $(DOOM_BUILD)/doomgeneric.tar.gz; \
 	else wget -q -O $(DOOM_BUILD)/doomgeneric.tar.gz $(DOOM_URL) || \
 	  { echo "doom.mk: cannot fetch $(DOOM_URL); run tools/doom-fetch.sh or pass DOOM_TARBALL=<path>"; exit 1; }; fi
-	echo "$(DOOM_TARBALL_SHA256)  $(DOOM_BUILD)/doomgeneric.tar.gz" | sha256sum -c -
+	sh ../../tools/doom-archive-check.sh $(DOOM_BUILD)/doomgeneric.tar.gz
 	tar -xzf $(DOOM_BUILD)/doomgeneric.tar.gz -C $(DOOM_BUILD)
 	cd $(DOOM_SRC) && for o in $(DOOM_ENGINE_OBJS); do \
 	  $(DOOM_CC) $(DOOM_CFLAGS) -w -c $${o%.o}.c -o $$o || exit 1; done

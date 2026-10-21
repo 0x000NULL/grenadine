@@ -84,6 +84,11 @@ inline bool mem_is_mmio(u32 addr) {
 /// runs with ctx->cycles advanced by that much, then restored (the block's exit adds it for
 /// good). Both modes therefore read and write devices at the same cycle (DECISIONS #61). The
 /// RAM / scratchpad fast path never looks at `pending`; the interpreter and host code pass 0.
+///
+/// `pending` has no default (review N3, DECISIONS #68): every helper takes it explicitly, and
+/// the two-argument (read) / three-argument (write) forms at the end of this file, which pass 0,
+/// exist only outside generated code. A generated TU defines RECOMP_GENERATED_TU before its first
+/// include (src/emit/emit.cpp), so an emitter call site that forgets `pending` does not compile.
 struct MmioClock {
     MmioClock(Ctx* c, u32 p) : ctx(c), pending(p) { ctx->cycles += pending; }
     ~MmioClock() { ctx->cycles -= pending; }
@@ -95,7 +100,7 @@ struct MmioClock {
 
 // ---------------------------------------------------------------------------------- reads
 
-inline u8 mem_read8(Ctx* ctx, u32 addr, u32 pending = 0) {
+inline u8 mem_read8(Ctx* ctx, u32 addr, u32 pending) {
     if (u8* p = mem_host_ptr(ctx, addr, 1)) return *p;
     const u32 phys = addr & kPhysMask;
     if (mem_is_mmio(addr)) {
@@ -106,7 +111,7 @@ inline u8 mem_read8(Ctx* ctx, u32 addr, u32 pending = 0) {
     return 0;
 }
 
-inline u16 mem_read16(Ctx* ctx, u32 addr, u32 pending = 0) {
+inline u16 mem_read16(Ctx* ctx, u32 addr, u32 pending) {
     if (u8* p = mem_host_ptr(ctx, addr, 2)) {
         u16 v;
         std::memcpy(&v, p, sizeof v);
@@ -121,7 +126,7 @@ inline u16 mem_read16(Ctx* ctx, u32 addr, u32 pending = 0) {
     return 0;
 }
 
-inline u32 mem_read32(Ctx* ctx, u32 addr, u32 pending = 0) {
+inline u32 mem_read32(Ctx* ctx, u32 addr, u32 pending) {
     if (u8* p = mem_host_ptr(ctx, addr, 4)) {
         u32 v;
         std::memcpy(&v, p, sizeof v);
@@ -136,7 +141,7 @@ inline u32 mem_read32(Ctx* ctx, u32 addr, u32 pending = 0) {
     return 0;
 }
 
-inline u64 mem_read64(Ctx* ctx, u32 addr, u32 pending = 0) {
+inline u64 mem_read64(Ctx* ctx, u32 addr, u32 pending) {
     if (u8* p = mem_host_ptr(ctx, addr, 8)) {
         u64 v;
         std::memcpy(&v, p, sizeof v);
@@ -152,7 +157,7 @@ inline u64 mem_read64(Ctx* ctx, u32 addr, u32 pending = 0) {
 }
 
 /// lq: the low 4 address bits are ignored.
-inline u128 mem_read128(Ctx* ctx, u32 addr, u32 pending = 0) {
+inline u128 mem_read128(Ctx* ctx, u32 addr, u32 pending) {
     addr &= ~0xFu;
     u128 v;
     if (u8* p = mem_host_ptr(ctx, addr, 16)) {
@@ -173,7 +178,7 @@ inline u128 mem_read128(Ctx* ctx, u32 addr, u32 pending = 0) {
 
 // --------------------------------------------------------------------------------- writes
 
-inline void mem_write8(Ctx* ctx, u32 addr, u8 value, u32 pending = 0) {
+inline void mem_write8(Ctx* ctx, u32 addr, u8 value, u32 pending) {
     if (u8* p = mem_host_ptr(ctx, addr, 1)) {
         *p = value;
         return;
@@ -187,7 +192,7 @@ inline void mem_write8(Ctx* ctx, u32 addr, u8 value, u32 pending = 0) {
     mem_log_unmapped(addr, true);
 }
 
-inline void mem_write16(Ctx* ctx, u32 addr, u16 value, u32 pending = 0) {
+inline void mem_write16(Ctx* ctx, u32 addr, u16 value, u32 pending) {
     if (u8* p = mem_host_ptr(ctx, addr, 2)) {
         std::memcpy(p, &value, sizeof value);
         return;
@@ -201,7 +206,7 @@ inline void mem_write16(Ctx* ctx, u32 addr, u16 value, u32 pending = 0) {
     mem_log_unmapped(addr, true);
 }
 
-inline void mem_write32(Ctx* ctx, u32 addr, u32 value, u32 pending = 0) {
+inline void mem_write32(Ctx* ctx, u32 addr, u32 value, u32 pending) {
     if (u8* p = mem_host_ptr(ctx, addr, 4)) {
         std::memcpy(p, &value, sizeof value);
         return;
@@ -215,7 +220,7 @@ inline void mem_write32(Ctx* ctx, u32 addr, u32 value, u32 pending = 0) {
     mem_log_unmapped(addr, true);
 }
 
-inline void mem_write64(Ctx* ctx, u32 addr, u64 value, u32 pending = 0) {
+inline void mem_write64(Ctx* ctx, u32 addr, u64 value, u32 pending) {
     if (u8* p = mem_host_ptr(ctx, addr, 8)) {
         std::memcpy(p, &value, sizeof value);
         return;
@@ -230,7 +235,7 @@ inline void mem_write64(Ctx* ctx, u32 addr, u64 value, u32 pending = 0) {
 }
 
 /// sq: the low 4 address bits are ignored.
-inline void mem_write128(Ctx* ctx, u32 addr, const u128& value, u32 pending = 0) {
+inline void mem_write128(Ctx* ctx, u32 addr, const u128& value, u32 pending) {
     addr &= ~0xFu;
     if (u8* p = mem_host_ptr(ctx, addr, 16)) {
         std::memcpy(p, &value, sizeof value);
@@ -245,5 +250,22 @@ inline void mem_write128(Ctx* ctx, u32 addr, const u128& value, u32 pending = 0)
     }
     mem_log_unmapped(addr, true);
 }
+
+// ---------------------------------------------------------------- host / interpreter forms
+
+#ifndef RECOMP_GENERATED_TU
+/// The interpreter and host code (HLE servers, tests) access memory at ctx->cycles: pending 0.
+/// Not declared in generated code (see MmioClock).
+inline u8 mem_read8(Ctx* ctx, u32 addr) { return mem_read8(ctx, addr, 0u); }
+inline u16 mem_read16(Ctx* ctx, u32 addr) { return mem_read16(ctx, addr, 0u); }
+inline u32 mem_read32(Ctx* ctx, u32 addr) { return mem_read32(ctx, addr, 0u); }
+inline u64 mem_read64(Ctx* ctx, u32 addr) { return mem_read64(ctx, addr, 0u); }
+inline u128 mem_read128(Ctx* ctx, u32 addr) { return mem_read128(ctx, addr, 0u); }
+inline void mem_write8(Ctx* ctx, u32 addr, u8 value) { mem_write8(ctx, addr, value, 0u); }
+inline void mem_write16(Ctx* ctx, u32 addr, u16 value) { mem_write16(ctx, addr, value, 0u); }
+inline void mem_write32(Ctx* ctx, u32 addr, u32 value) { mem_write32(ctx, addr, value, 0u); }
+inline void mem_write64(Ctx* ctx, u32 addr, u64 value) { mem_write64(ctx, addr, value, 0u); }
+inline void mem_write128(Ctx* ctx, u32 addr, const u128& value) { mem_write128(ctx, addr, value, 0u); }
+#endif
 
 }  // namespace recomp::rt

@@ -10,8 +10,12 @@
 //   * translated code at every back-edge (RECOMP_POLL, recomp/gen_support.h), and
 //   * the dispatch loop (rt::run) whenever translated code returns to it: calls, returns,
 //     indirect jumps, hand-overs and function ends.
-// So an interrupt lands at a different instruction in the two modes (per unit vs. per block /
-// back-edge); both are deterministic functions of the virtual clock.
+// Translated code also never runs past an event natively: every block starts with
+// RECOMP_BLOCK_GUARD (a block that an event falls due inside runs in the interpreter), and after
+// every store, EI and MTC0 the same test against the rest of the block leaves for the dispatcher
+// at the next instruction (the write may have scheduled an event, e.g. a DMA completion). So an
+// interrupt is taken at the same instruction in both modes (DECISIONS #61, #68; until M4.5 it
+// landed per unit vs. per block / back-edge, #20).
 //
 // events_service brings the devices up to ctx->cycles (ps2/timer.h, ps2/dmac.h), stops the guest at the
 // --frames limit, lets the kernel HLE deliver a pending interrupt (INTC, DMAC or a kernel alarm;

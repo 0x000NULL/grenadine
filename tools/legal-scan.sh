@@ -13,19 +13,26 @@ n=$(git ls-files | wc -l) && [ "$n" -gt 0 ] || fail "git ls-files lists no files
 f=$(git ls-files | grep -Ei '\.(iso|chd|cue|img|mdf|nrg|rom)$' || true)
 [ -z "$f" ] || fail "image files tracked: $f"
 
-# 2. BIOS signatures in tracked files (heuristic). Tracking .md files and the HLE module table
-#    legitimately mention rom0: names, and so do the own-built ps2autotests ELFs under
-#    tests/elf/bin/autotests-own/: they statically link ps2sdk's libcglue, whose rom-info probe
-#    (SetupRomInfo/IsT10K, timezone glue) carries the path string "rom:ROMVER" (DECISIONS.md #11).
-#    Those ELFs are built from source in recomp-ps2dev and listed in its SHA256SUMS manifest; the
-#    exclusion also covers the upstream prebuilts under tests/elf/bin/autotests/ (none of which
-#    contains a signature today). The ps2sdk samples and own ps2sdk programs under
-#    tests/elf/bin/samples/ link the same libcglue and carry the same string (DECISIONS.md #19),
-#    and so do the gsKit examples under tests/elf/bin/gskit/ (DECISIONS.md #27) and the Doom ELFs
-#    under tests/elf/bin/doom/ (DECISIONS.md #60).
-sig=$(git ls-files -z | xargs -0 grep -laE 'SCPH-?[0-9]{5}|ROMVER|rom0:OSDSYS|PlayStation 2 BIOS' 2>/dev/null \
-   | grep -vE '^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^docs/[^/]*\.md$|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tests/unit/fileio_test\.cpp$|^tools/legal-scan\.sh$|^tests/elf/bin/autotests(-own)?/.*\.elf$|^tests/elf/bin/samples/.*\.elf$|^tests/elf/bin/gskit/.*\.elf$|^tests/elf/bin/doom/.*\.elf$' || true)
-[ -z "$sig" ] || fail "BIOS signature in: $sig"
+# 2. BIOS signatures in tracked files (heuristic), in two strengths (DECISIONS.md #68, review N5).
+#    2a. The strong signatures - a BIOS model number SCPH-xxxxx, the OSD path rom0:OSDSYS, the text
+#        "PlayStation 2 BIOS" - are excused only in the prose that discusses them (the tracking .md
+#        files, docs/*.md) and in this script. Every ELF, source and test file is checked.
+#    2b. ROMVER is excused also where it legitimately occurs: the HLE module table and IOP sources,
+#        two unit tests that drive the rom: device, and the ELFs that statically link ps2sdk's
+#        libcglue, whose rom-info probe (SetupRomInfo/IsT10K, timezone glue) carries the path string
+#        "rom:ROMVER": the own-built ps2autotests ELFs under tests/elf/bin/autotests-own/ (#11; the
+#        exclusion also covers the upstream prebuilts under tests/elf/bin/autotests/), the ps2sdk
+#        samples and own programs under tests/elf/bin/samples/ (#19), the gsKit examples under
+#        tests/elf/bin/gskit/ (#27) and the Doom ELFs under tests/elf/bin/doom/ (#60). Those ELFs
+#        are built from source in recomp-ps2dev and listed in their SHA256SUMS manifests. Every one
+#        of them contains ROMVER and nothing stronger (checked when 2a was split off).
+PROSE='^(PLAN|CONTRIBUTING|DECISIONS|LICENSES|TARGETS|README|QUESTIONS|BLOCKERS)\.md$|^docs/[^/]*\.md$|^tools/legal-scan\.sh$'
+sig=$(git ls-files -z | xargs -0 grep -laE 'SCPH-?[0-9]{5}|rom0:OSDSYS|PlayStation 2 BIOS' 2>/dev/null \
+   | grep -vE "$PROSE" || true)
+[ -z "$sig" ] || fail "BIOS signature (SCPH / rom0:OSDSYS / BIOS text) in: $sig"
+sig=$(git ls-files -z | xargs -0 grep -laE 'ROMVER' 2>/dev/null \
+   | grep -vE "$PROSE"'|^platforms/ps2/src/hle/|^platforms/ps2/src/iop/|^tests/unit/sif_test\.cpp$|^tests/unit/fileio_test\.cpp$|^tests/elf/bin/autotests(-own)?/.*\.elf$|^tests/elf/bin/samples/.*\.elf$|^tests/elf/bin/gskit/.*\.elf$|^tests/elf/bin/doom/.*\.elf$' || true)
+[ -z "$sig" ] || fail "BIOS signature (ROMVER) in: $sig"
 
 # 3. size cap on tracked files (8 MB); a submodule shows up in ls-files as a directory (gitlink)
 big=$(git ls-files -z | xargs -0 -I{} sh -c 'test -d "{}" || test $(wc -c < "{}") -le 8388608 || echo "{}"' || true)

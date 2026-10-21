@@ -1,3 +1,4 @@
 clockmodes: timer reads inside their Count window 32/32
 clockmodes: timer interrupts 16
+clockmodes: dma completions inside their kicking block 4/4
 clockmodes: done

@@ -93,6 +93,29 @@ padman asks for the state once:
 | I J K L | left stick up / left / down / right |
 | numpad 8 4 2 6 | right stick up / left / down / right |
 
-The binary has no window yet, so the keyboard is read whether or not its console has the focus.
-Live input has not been run on Windows by the M4.1 work (no Windows machine on framework); it is
-cross-compiled with `-Werror` in the win-release preset by every `make check`.
+**Focus (DECISIONS #68).** GetAsyncKeyState reports the keyboard whatever window has the focus,
+so the binary reads it only while it has the focus itself; otherwise every key counts as released.
+Checked once per field (`keyboard_has_focus`, ps2/iop/pad.h, unit-tested), the keyboard is read when
+the foreground window (GetForegroundWindow) is
+
+- a window of this process (none yet; a future GS window), or
+- the process's console window (GetConsoleWindow), which is what a classic console (conhost)
+  window gives, or
+- the window that owns the console window (same GetAncestor(..., GA_ROOTOWNER)). Under Windows
+  Terminal the console is ConPTY's hidden pseudo console window, which recent Terminal versions
+  give the terminal's top-level window as owner. So the whole Terminal window counts, whichever of
+  its tabs is selected: another tab's program can be typed into while this one sees the keys.
+
+An unowned pseudo console window (an older Terminal or another ConPTY host) matches nothing: the
+keyboard is then never read (XInput still is), and the binary says so once on stderr
+(`recomp: pad: the console is a pseudo console without an owner window ...`). XInput is read
+whatever has the focus: a controller is a device of its own, not a capture of what is typed into
+other programs.
+
+What was **not verified here** (no Windows on the Linux box): the Windows Terminal owner chain on the Windows PC
+(which Terminal version gives the pseudo window an owner), and focus behaviour with several
+Terminal tabs. The M4.1 Windows check (tools/m4-gate.py, pad package) tests both directions on
+the Windows PC: the live cases bring the console window (or its owner) to the foreground before pressing
+keys, and `live_unfocused` holds Z while a window of the check script has the focus and requires
+`btns 0000`. The code is cross-compiled with `-Werror` in the win-release preset by every
+`make check`.

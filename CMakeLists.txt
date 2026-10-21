@@ -111,13 +111,20 @@ if(RECOMP_TESTS AND NOT CMAKE_CROSSCOMPILING)
               -DMODE=${_mc_mode} -DOUT=${CMAKE_BINARY_DIR}/e2e/memcard -P ${CMAKE_SOURCE_DIR}/tests/e2e/memcard.cmake)
     set_tests_properties(e2e_memcard_${_mc_mode} PROPERTIES LABELS e2e TIMEOUT 1200)
   endforeach()
-  # One clock in both modes (STATUS.md M4.5, DECISIONS #61): clockmodes reads TIMER0 mid-block and
-  # takes TIMER1 interrupts in a loop body; interp and translated runs of one build must print
+  # One clock in both modes (STATUS.md M4.5, DECISIONS #61, #68): clockmodes reads TIMER0 mid-block,
+  # takes TIMER1 interrupts in a loop body and DMA completions scheduled by a CHCR store in the middle
+  # of a block (review S1); interp and translated runs of one build must print
   # clockmodes.expected and write identical hash.json (tests/e2e/clock_modes.cmake).
   add_test(NAME e2e_clock_modes
     COMMAND ${CMAKE_COMMAND} -DRECOMP=$<TARGET_FILE:recomp> -DROOT=${CMAKE_SOURCE_DIR}
             -DOUT=${CMAKE_BINARY_DIR}/e2e/clock_modes -P ${CMAKE_SOURCE_DIR}/tests/e2e/clock_modes.cmake)
   set_tests_properties(e2e_clock_modes PROPERTIES LABELS e2e TIMEOUT 1200)
+  # Gate scripts, offline (review S2/N8, DECISIONS #68): m4-gate.py --reuse-doom rejects a Doom gate
+  # summary without Play! (P4) / the native rebuild (P0), from --skip-build, without strict state or
+  # of another commit / recomp binary; each Windows check's scope holds its check-script generators.
+  add_test(NAME gate_selftest
+    COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/gate/gate_selftest.py)
+  set_tests_properties(gate_selftest PROPERTIES LABELS unit TIMEOUT 120 PASS_REGULAR_EXPRESSION "GATE_SELFTEST_OK")
   # Samples floor (STATUS.md M2.5/M2.6): `recomp verify --samples` in interp mode over every
   # tests/elf/bin/samples/<name>.elf with a .run spec: 3 --deterministic runs with identical
   # hash.json, stdout == .expected where one is frozen; fails below tests/elf/bin/samples/FLOOR.

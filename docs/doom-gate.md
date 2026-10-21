@@ -135,13 +135,27 @@ unchanged (d309c41294b8622c).
     make check BUILD_DIR=build/t6 JOBS=8     # the recomp under test (build slot)
     BUILD_DIR=build/t6 tools/doom-gate.sh    # -> runs/doom-gate/summary.md, DOOM_GATE_OK / DOOM_GATE_FAIL
 
+The first two lines are prerequisites, once per machine. `tools/doom-gate.sh` and
+`tools/m4-gate.sh` check both before they start (the WAD and the pinned doomgeneric archive in
+`cache/doom/`, the `recomp-oracle` image), and fail at once with these two commands if either is
+missing (review N7, DECISIONS #68). `tools/m4-gate.sh --reuse-doom` and `--no-doom` do not need them.
+
 `tools/doom-gate.sh` takes its slots itself: build slots for the native and recomp builds, one
-title slot for all runs, one at a time. `DOOM_GATE_NOLOCK=1` turns that off. Options:
-- `--no-native`: skip P0.
-- `--no-oracle`: skip P4. The committed Play! reference still applies to P1.
+title slot for all runs, one at a time. `DOOM_GATE_NOLOCK=1` turns that off. Options (each is
+diagnosis only: the summary's `options:` line records it, and `tools/m4-gate.sh --reuse-doom`
+accepts only a summary of `strict-state on, oracle run/cached, native re-run, build fresh` with
+the P0 and P4 rows present and PASS; DECISIONS #68):
+- `--no-native`: skip P0 (an INFO row).
+- `--no-oracle`: skip P4 (an INFO row, nothing compared). The committed Play! reference still
+  applies to P1.
 - `--no-windows`: no Windows builds and no package.
 - `--no-strict-state`: diagnosis only (see P6); a run with it is not the M4 gate.
 - `--skip-build`: reuse `$BUILD_DIR/doom-gate/`.
+
+The Windows package (`out/doom-win/`, `out/doom-win.zip`) carries the GPL-2 text
+(`DOOM-LICENSE-GPL-2.txt`, = tests/elf/doom/LICENSE), `SOURCE.txt` (doomgeneric's URL, commit,
+archive and tree sha256, the recomp commit) and the layer's own source and build files under
+`source/` (review N6, DECISIONS #68).
 
 The gate is not part of `make check`, because it needs the fetched WAD, the oracle image and about
 50 min. Wall times, measured:

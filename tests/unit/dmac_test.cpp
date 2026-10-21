@@ -447,9 +447,9 @@ TEST_CASE("dmac: D_STAT CIS is write-1-to-clear, CIM write-1-to-reverse, shared 
 TEST_CASE("dmac: CPCOND0 = ((~D_PCR.CPC | CIS) & 0x3FF) == 0x3FF; a bc0f spin ends at the completion") {
     Guest g;
     Ctx* c = g.ctx;
-    CHECK(dmac::cpcond0(c));                    // D_PCR 0: every channel counts as done
+    CHECK(dmac::cpcond0(c, 0u));                    // D_PCR 0: every channel counts as done
     mem_write32(c, kDPcr, 1u << 9);             // dma_channel_fast_waits(9)
-    CHECK_FALSE(dmac::cpcond0(c));
+    CHECK_FALSE(dmac::cpcond0(c, 0u));
     // libdma's dma_wait_fast: loop: bc0f loop ; nop ; then a BREAK ends the run.
     put(c, kLoop, {mk_itype(0x10, 0x08, 0x00, -1), 0, mk_rtype(0, 0, 0, 0, 0, 0x0D)});
     c->cycles = 20000;
@@ -461,7 +461,7 @@ TEST_CASE("dmac: CPCOND0 = ((~D_PCR.CPC | CIS) & 0x3FF) == 0x3FF; a bc0f spin en
     CHECK(c->exit_code == 251);    // left the loop and hit the BREAK...
     CHECK(c->cycles >= done);
     CHECK(c->cycles < done + 64);  // ...a few units after the completion
-    CHECK(dmac::cpcond0(c));
+    CHECK(dmac::cpcond0(c, 0u));
 }
 
 // ---------------------------------------------------------------------- interrupt delivery

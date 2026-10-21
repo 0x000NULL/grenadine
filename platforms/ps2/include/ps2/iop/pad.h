@@ -20,6 +20,7 @@
 //   * live host input (enable_live_input, Windows only: XInput pad 0 merged with the keyboard),
 //     used only without a script and without --deterministic.
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -99,7 +100,27 @@ const u8* input_digest();
 /// Windows (_WIN32): installs the live source for port 0 - XInput controller 0 (xinput1_4.dll,
 /// else xinput1_3 / xinput9_1_0, loaded at run time; none present = keyboard only) merged with
 /// the keyboard (GetAsyncKeyState; key map in docs/pad-script.md). Returns true when installed.
+/// The keyboard is read only while this process has the keyboard focus (keyboard_has_focus);
+/// otherwise the keys count as released. XInput is read whatever has focus: a controller is a
+/// device of its own, not a global capture of what the user types elsewhere (DECISIONS #68).
 /// Elsewhere: does nothing and returns false (there is no window or input device).
 bool enable_live_input();
+
+/// The foreground window as the live input sees it, as opaque handles (0 = none), so that the
+/// focus rule is a pure function and unit-tested on every host.
+struct FocusView {
+    std::uintptr_t foreground = 0;       // GetForegroundWindow()
+    std::uintptr_t foreground_root = 0;  // GetAncestor(foreground, GA_ROOTOWNER)
+    std::uintptr_t console = 0;          // GetConsoleWindow(): conhost's window, or ConPTY's pseudo window
+    std::uintptr_t console_root = 0;     // GetAncestor(console, GA_ROOTOWNER)
+    bool foreground_is_this_process = false;  // GetWindowThreadProcessId(foreground) == our pid
+};
+/// True when the keyboard may be read: a foreground window exists and it is a window of this
+/// process, or this process's console window (classic conhost), or it shares its root owner with
+/// the console window (Windows Terminal: the ConPTY pseudo console window is owned by the
+/// terminal's top-level window, so the terminal window having focus counts - any of its tabs).
+/// A pseudo window without an owner (root == itself) never matches a foreground window, so the
+/// keyboard stays off rather than reading keys typed into another program.
+bool keyboard_has_focus(const FocusView& v);
 
 }  // namespace ps2::iop::pad
