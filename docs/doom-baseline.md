@@ -142,8 +142,9 @@ strong evidence, not proof: running doomdemo.elf on another PS2 implementation w
    D_DoomMain) or a pristine-source-preserving alternative. Check that libcglue's chdir to `mc0:`
    works with the M4.3 device.
 6. **Performance is not a blocker.** Translated mode runs the demo faster than real time headless
-   (81 s for 90 s of guest time) with the CRC and 320x200 conversion on the EE. Live play on
-   Windows (window + waveOut) has not been measured.
+   (81 s for 90 s of guest time) with the CRC and 320x200 conversion on the EE. Live play is not
+   possible yet: the runtime has no window and no real-time pacing outside --deterministic, and
+   the Doom layer builds no sound (M4.6 review S9; post-M4 item, DECISIONS #67).
 7. **Nothing missing in the platform layer for the demo path.** No CDVD, no new syscalls, no new
    IOP modules, no GS features beyond gsKit's sprite/CT32 upload, no host file-size issue (the
    28 MB WAD is read through fileio in both modes).

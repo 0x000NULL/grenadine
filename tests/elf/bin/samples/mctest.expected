@@ -6,7 +6,7 @@ mcGetInfo(1): -11, type 0, free 0, format 0
 mcGetInfo(1): -11, type 0, free 0, format 0
 previous save: none (-4)
 mcUnformat: 0
-mcGetInfo(0): 0, type 2, free 0, format 0
+mcGetInfo(0): -2, type 2, free 0, format 0
 mcFormat: 0
 mcGetInfo(0): 0, type 2, free 8000, format 1
 mcMkDir: 0
@@ -24,9 +24,9 @@ mcGetInfo(0): 0, type 2, free 7989, format 1
 mcGetDir("/RECOMP-MCTEST/*"): 5
   .                  0 attr 8427 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
   ..                 0 attr 8427 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
-  delete.me        100 attr 8497 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
-  icon.sys         964 attr 8497 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
   save.dat        5000 attr 8497 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
+  icon.sys         964 attr 8497 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
+  delete.me        100 attr 8497 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
 mcGetDir("/*"): 1
   RECOMP-MCTEST      0 attr 8427 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
 mcChdir: 0, current dir "/RECOMP-MCTEST"
@@ -52,25 +52,25 @@ set save.dat modified: 0
 mcGetDir("*"): 4
   .                  0 attr 8427 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
   ..                 0 attr 8427 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
-  icon.sys         964 attr 8497 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
   save.dat        5000 attr 8497 created 2000-01-01 00:00:00 modified 2026-10-19 12:34:56
+  icon.sys         964 attr 8497 created 2000-01-01 00:00:00 modified 2000-01-01 00:00:00
 open a missing path: -4
 close a bad fd: -5
 four opens: 0 1 2 -7
 mcSync with nothing pending: -1
 mcSync(MC_NOWAIT) after mcGetInfo: 1, cmd 1, result 0
-mcGetEntSpace: 0
+mcGetEntSpace: 2
 fioOpen/fioRead mc0:save.dat: open, 16 bytes, OK
 fioGetstat: 0, mode 0017, size 5000
 fioMkdir mc0:sub: 0
 fioDopen: open
   .          mode 0027 size 0
   ..         mode 0027 size 0
-  icon.sys   mode 0017 size 964
   save.dat   mode 0017 size 5000
+  icon.sys   mode 0017 size 964
   sub        mode 0027 size 2
 fioRmdir mc0:sub: 0
 fioOpen mc1: (no card): -6
 mcChdir /: 0, current dir "/"
-mcGetInfo(0): 0, type 2, free 7991, format 1
+mcGetInfo(0): 0, type 2, free 7990, format 1
 mctest done

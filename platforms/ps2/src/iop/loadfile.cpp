@@ -53,7 +53,7 @@ constexpr u32 kLoadfileVersion = 0x30303133u;
 
 struct HleModule {
     const char* name;       // module name (IRX module-info name, lower case)
-    const char* files[6];   // accepted file names: rom0 entries and IRX file names, upper case
+    const char* files[10];   // accepted file names: rom0 entries and IRX file names, upper case
     u32 servers[2];         // RPC servers it registers (0 = none)
     const char* irx[2];     // IRX module-info names accepted from a buffer (MOD_BUF_LOAD)
 };
@@ -61,15 +61,29 @@ struct HleModule {
 // rom0:PADMAN speaks the old libpad protocol; XPADMAN and ps2sdk's padman.irx (freepad) the new
 // one (ps2sdk iop/input/padman builds as XPADMAN by default). SIO2MAN only provides the SIO2
 // driver the pad modules sit on.
+// File names: the IOP_BIN and IOP_BIN_ALTNAMES of ps2sdk 3304cd8's Makefiles (iop/sio/sio2man,
+// sio2man-nano; iop/input/padman, padman-1300 = the old protocol, padman-2000; iop/memorycard/
+// mcman, mcman-1300, mcman-2000; mcserv, mcserv-1300). Module-info names from a buffer
+// (DECISIONS #64): every build of a module shares one IRX_ID name - sio2man.c "sio2man" (the
+// SIO2LOG build "sio2man_logger"), freepad.c "padman", mcman "mcman_cex", mcserv "mcserv" - so
+// an embedded padman / mcserv is taken for the default build (XPADMAN / XMCSERV protocol);
+// libpad and libmc find the protocol by binding, so either kind of EE library works with it.
 // libsd: rom0:LIBSD and ps2sdk's libsd.irx (freesd, module name "freesd"). audsrv: ps2sdk's
 // audsrv.irx (module name "audsrv"), server 0x0870884E (audsrv.cpp).
 constexpr HleModule kModules[] = {
-    {"sio2man", {"SIO2MAN", "XSIO2MAN", "SIO2MAN.IRX", nullptr}, {0, 0}, {nullptr, nullptr}},
-    {"padman", {"PADMAN", nullptr, nullptr, nullptr}, {sif::kServerPadOld1, sif::kServerPadOld2}, {nullptr, nullptr}},
-    {"xpadman",
-     {"XPADMAN", "PADMAN.IRX", "FREEPAD.IRX", "XPADMAN.IRX"},
-     {sif::kServerPadNew1, sif::kServerPadNew2},
+    {"sio2man",
+     {"SIO2MAN", "XSIO2MAN", "SIO2MAN.IRX", "FREESIO2.IRX", "RSIO2MAN.IRX", "SIO2MAN-OLD.IRX", "SIO2MAN-1300.IRX",
+      "SIO2MAN-1400.IRX", "SIO2MAN-2000.IRX", "SIO2MAN-NANO.IRX"},
+     {0, 0},
+     {"sio2man", "sio2man_logger"}},
+    {"padman",
+     {"PADMAN", "PADMAN-1300.IRX", "PADMAN-OLD.IRX", nullptr},
+     {sif::kServerPadOld1, sif::kServerPadOld2},
      {nullptr, nullptr}},
+    {"xpadman",
+     {"XPADMAN", "PADMAN.IRX", "FREEPAD.IRX", "XPADMAN.IRX", "PADMAN-1400.IRX", "PADMAN-2000.IRX", "RPADMAN.IRX"},
+     {sif::kServerPadNew1, sif::kServerPadNew2},
+     {"padman", nullptr}},
     {"libsd", {"LIBSD", "LIBSD.IRX", "FREESD.IRX", nullptr}, {0, 0}, {"freesd", "libsd"}},
     {"audsrv", {"AUDSRV.IRX", nullptr, nullptr, nullptr}, {sif::kServerAudsrv, 0}, {"audsrv", nullptr}},
     // Memory card (M4.3, ps2/iop/memcard.h): mcman provides the `mc` ioman device, mcserv the
@@ -77,7 +91,7 @@ constexpr HleModule kModules[] = {
     // old protocol only; rom0:XMCSERV and ps2sdk's default mcserv.irx (and its -1400 / -2000
     // names) the XMCSERV one. An embedded mcserv IRX ("mcserv") is taken for the default build.
     {"mcman",
-     {"MCMAN", "XMCMAN", "MCMAN.IRX", "MCMAN-OLD.IRX", "MCMAN-1300.IRX", "MCMAN-1400.IRX"},
+     {"MCMAN", "XMCMAN", "MCMAN.IRX", "MCMAN-OLD.IRX", "MCMAN-1300.IRX", "MCMAN-1400.IRX", "MCMAN-2000.IRX"},
      {0, 0},
      {"mcman_cex", "mcman"}},
     {"mcserv", {"MCSERV", "MCSERV-OLD.IRX", "MCSERV-1300.IRX", nullptr}, {sif::kServerMcserv, 0}, {nullptr, nullptr}},
@@ -248,8 +262,13 @@ u32 loadfile_call(Ctx*, u32 fno, u32 buf, u32) {
     }
     case 9: {  // LF_F_SEARCH_MOD_BY_NAME {int id; int dummy; char name[252]} -> {int id}
         const std::string name = read_iop_string(buf + 8, 252);
-        for (std::size_t m = 0; m < kModuleCount; ++m)
-            if (L().id[m] && upper(name) == upper(kModules[m].name)) return reply_int(buf, static_cast<s32>(L().id[m]));
+        // The table's name or an IRX module-info name of the row (an embedded padman is "padman").
+        for (std::size_t m = 0; m < kModuleCount; ++m) {
+            if (!L().id[m]) continue;
+            bool hit = upper(name) == upper(kModules[m].name);
+            for (const char* n : kModules[m].irx) hit = hit || (n && upper(name) == upper(n));
+            if (hit) return reply_int(buf, static_cast<s32>(L().id[m]));
+        }
         return reply_int(buf, kKeUnknownModule);
     }
     case 0xFF:  // LF_F_GET_VERSION

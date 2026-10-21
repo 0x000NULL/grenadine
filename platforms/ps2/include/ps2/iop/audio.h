@@ -12,13 +12,17 @@
 //   * formats: exactly the table audsrv's upsamplers accept (format_supported); anything else is
 //     AUDSRV_ERR_FORMAT_NOT_SUPPORTED, as on the IOP;
 //   * ring: audsrv's size, 10 * feed bytes where feed = ((512 * freq) / 48000) << shift (shift: +1
-//     for 16-bit, +1 for stereo), starting with (5 * feed) & ~3 bytes of silence queued, as
-//     audsrv_set_format leaves its read head 5 feeds ahead; available + queued = capacity;
+//     for 16-bit, +1 for stereo). audsrv_set_format sets writepos = 0 and readpos =
+//     (5 * feed) & ~3, so audsrv_available() (readpos - writepos) answers (5 * feed) & ~3 and the
+//     rest, 10 * feed - ((5 * feed) & ~3), is queued; here the queued part is silence (DECISIONS
+//     #64: audsrv replays whatever the ring held); available + queued = capacity;
 //   * conversion: sample-and-hold from the input rate (output frame i of a period uses input
 //     frame floor((phase + i * freq) / 48000), phase carried between periods in 1/48000 input
 //     frames, exact for every rate; audsrv's own lookup tables are the same zero-order hold, with
 //     rounded steps), 8-bit input is unsigned ((u - 128) << 8), mono is copied to both channels,
-//     then the volume (0..100, audsrv's accepted range) scales linearly: s * vol / 100;
+//     then the volume scales linearly: s * vol / 0x3FFF, vol in SPU2 units 0..0x3FFF (audsrv.c's
+//     MAX_VOLUME from its spu.h; the IOP writes it to core 1's BVOL, its master volume stays at
+//     0x3FFF, and 0x3FFF is taken as unity, DECISIONS #64);
 //   * underrun: a period, while playing, in which the ring holds fewer input frames than the
 //     period reads. What is there is played, the rest of the period is silence, and the counter
 //     goes up by one. A period while not playing (before the first play_audio, after stop_audio)
@@ -44,7 +48,8 @@ inline constexpr s32 kErrFormatNotSupported = 0x0003;
 inline constexpr s32 kErrArgs = 0x0005;
 inline constexpr s32 kErrNoDisc = 0x0006;
 
-inline constexpr u32 kMaxVolume = 100;
+/// audsrv.c's MAX_VOLUME (iop/sound/audsrv/src/spu.h): SET_VOLUME accepts 0..0x3FFF, the default.
+inline constexpr u32 kMaxVolume = 0x3FFF;
 
 /// One output frame.
 struct Frame {

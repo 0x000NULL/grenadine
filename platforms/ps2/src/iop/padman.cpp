@@ -42,7 +42,7 @@ constexpr u16 kTypeDigital = 4, kTypeDualShock = 7;
 constexpr u8 kIdDigital = 0x41, kIdDualShock = 0x73, kIdPressure = 0x79;
 constexpr u32 kButtonMaskDs2 = 0x3FFFF;  // every button pressure-sensitive (padInfoPressMode)
 constexpr u32 kActuators = 2;
-constexpr u32 kModVersion = 0x0104;  // ps2sdk padman's IRX version field, 1.4
+constexpr u32 kModVersion = 0x0306;  // padGetModVersion: _irx_id.v of IRX_ID("padman", 3, 6) (freepad.c)
 constexpr u32 kIopPadBuf = 0x000F0000u;  // IOP address reported as each port's padBuf (unused)
 
 enum class Proto { None, Old, New };
@@ -56,7 +56,7 @@ struct Port {
     // Device state (port 0: a DualShock 2; see ps2/iop/pad.h).
     bool analog = false;
     bool pressure = false;
-    bool locked = false;
+    u8 lock = 0;  // the last padSetMainMode lock argument (padman: 0 until one; reported as is)
 };
 
 struct PadState {
@@ -158,7 +158,7 @@ void write_area(Ctx* ctx, int index, u64 field) {
         b[0x69] = p.analog ? 1 : 0;  // modeCurOffs
         b[0x6A] = static_cast<u8>(dev ? kActuators : 0);
         b[0x6D] = p.analog ? 1 : 0;  // mode
-        b[0x6E] = p.locked ? 3 : 2;  // lock (PAD_MMODE_LOCK / UNLOCK)
+        b[0x6E] = p.lock;  // lock: padSetMainMode's argument as stored (ee_pdata.lock = lock)
         b[0x70] = dev ? kStateStable : kStateDisconn;
         b[0x71] = kReqComplete;
         b[0x72] = kTaskUpdatePad;  // currentTask
@@ -234,7 +234,8 @@ u32 pad_call(Ctx* ctx, u32 fno, u32 buf, u32) {
         p->proto = old ? Proto::Old : Proto::New;
         p->area = ram_read32(buf + 16);
         p->frame = 0;
-        p->analog = p->pressure = p->locked = false;  // a freshly found DualShock 2 is digital
+        p->analog = p->pressure = false;  // a freshly found DualShock 2 is digital
+        p->lock = 0;
         // Both halves at once: the pad is found and STABLE before the EE looks (Play! does the
         // same; real padman takes a few fields to reach STABLE).
         const u64 f = field_now(ctx);
@@ -258,17 +259,25 @@ u32 pad_call(Ctx* ctx, u32 fno, u32 buf, u32) {
                 : 0);
         return buf;
     case 0x06: {  // SET_MMODE {cmd, port, slot, mode, lock} -> w5
+        // padMiscFuncs.c padSetMainMode: 0 for a mode the pad does not have (mode >= numModes);
+        // otherwise mode and lock are stored and TASK_SET_MAIN_MODE sends both to the pad, which
+        // switches whatever the previous lock was (the lock only disables the pad's own ANALOG
+        // button, which the input side has no notion of). The old protocol (rom0:PADMAN) is
+        // answered like ps2sdk's padman-1300 build of the same source (DECISIONS #64). Not
+        // modelled: the 0 answered while a previous task is still busy (commands finish within a
+        // field here).
         if (!p || !connected(port)) {
             reply(buf, kW5, 0);
             return buf;
         }
         const u32 mode = ram_read32(buf + 12), lock = ram_read32(buf + 16);
-        if (!p->locked || lock == 2) {  // PAD_MMODE_UNLOCK always applies
-            p->analog = mode == 1;
-            if (!p->analog) p->pressure = false;
+        if (mode >= 2) {  // numModes of a DualShock 2: digital, DualShock
+            reply(buf, kW5, 0);
+            return buf;
         }
-        if (lock == 3) p->locked = true;
-        if (lock == 2) p->locked = false;
+        p->analog = mode == 1;
+        if (!p->analog) p->pressure = false;
+        p->lock = static_cast<u8>(lock);
         reply(buf, kW5, 1);
         return buf;
     }

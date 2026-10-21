@@ -1,9 +1,12 @@
 audtone: rom0:LIBSD loaded
 audtone: audsrv.irx (19389 bytes, embedded) loaded, start result 0
 audtone: audsrv_init 0
-audtone: set_volume 5
+audtone: set_volume 0
 audtone: set_format 48000 Hz 16-bit stereo: 0
 audtone: played 6144000 bytes in 3000 chunks of 2048 (32 s), 0 short writes
 audtone: set_format 22050 Hz 16-bit mono: 0
 audtone: played 1413120 bytes in 690 chunks of 2048 (32 s), 0 short writes
+audtone: set_volume(50) 0
+audtone: set_format 48000 Hz 16-bit stereo: 0
+audtone: played 768000 bytes in 375 chunks of 2048 (4 s), 0 short writes
 audtone: done

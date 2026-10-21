@@ -78,7 +78,8 @@ TEST_CASE("audio: input frames decode to stereo s16; 8-bit is unsigned") {
 
 TEST_CASE("audio: ring size and prefill follow audsrv_set_format") {
     au::Stream s;  // audsrv_init's default: 48000 Hz 16-bit stereo
-    // feed = (512 * 48000 / 48000) << 2 = 2048; ring 10 feeds; 5 feeds of silence queued.
+    // feed = (512 * 48000 / 48000) << 2 = 2048; ring 10 feeds. audsrv_set_format: writepos 0,
+    // readpos (5 * feed) & ~3, so available = readpos and queued = ring - readpos.
     CHECK(s.capacity() == 20480u);
     CHECK(s.queued() == 10240u);
     CHECK(s.available() == 10240u);
@@ -86,11 +87,13 @@ TEST_CASE("audio: ring size and prefill follow audsrv_set_format") {
     CHECK(s.capacity() == 9400u);  // (512 * 22050 / 48000 = 235) << 2 = 940
     CHECK(s.queued() == 4700u);
     REQUIRE(s.set_format(22050, 16, 1) == 0);
-    CHECK(s.capacity() == 4700u);  // 235 << 1
-    CHECK(s.queued() == 2348u);    // 2350 & ~3
+    CHECK(s.capacity() == 4700u);   // 235 << 1
+    CHECK(s.available() == 2348u);  // readpos = 2350 & ~3
+    CHECK(s.queued() == 2352u);     // 4700 - 2348
     REQUIRE(s.set_format(11025, 8, 1) == 0);
-    CHECK(s.capacity() == 1170u);  // 117
-    CHECK(s.queued() == 584u);     // 585 & ~3
+    CHECK(s.capacity() == 1170u);   // 117
+    CHECK(s.available() == 584u);   // 585 & ~3
+    CHECK(s.queued() == 586u);
     CHECK(s.available() + s.queued() == s.capacity());
 }
 
@@ -129,8 +132,8 @@ TEST_CASE("audio: 48 kHz 16-bit stereo passes through sample for sample") {
 TEST_CASE("audio: 22050 Hz mono is held sample by sample and consumed at exactly 22050 frames/s") {
     au::Stream s;
     REQUIRE(s.set_format(22050, 16, 1) == 0);
-    const u64 prefill = s.queued() / 2;  // 1174 frames of silence
-    CHECK(prefill == 1174u);
+    const u64 prefill = s.queued() / 2;  // (4700 - 2348) / 2 = 1176 frames of silence
+    CHECK(prefill == 1176u);
     const u64 d = drain_prefill(s);
     const u64 left = s.queued() / 2;  // prefill frames the drained periods did not consume
     // Output frame k since set_format holds input frame floor(k * 22050 / 48000).
@@ -202,13 +205,23 @@ TEST_CASE("audio: an underrun plays what is there, then silence, and is counted 
     CHECK(out[au::kPeriodFrames - 1] == au::Frame{});
 }
 
-TEST_CASE("audio: the volume scales linearly, 0 mutes") {
+TEST_CASE("audio: the volume scales linearly in SPU2 units, 0x3FFF is unity, 0 mutes") {
     au::Stream s;
     drain_prefill(s);
+    CHECK(s.volume() == 0x3FFFu);  // audsrv.c's core1_volume = MAX_VOLUME
     std::vector<int> v(1024, 30000);
     const std::vector<u8> b = s16_frames(v);
     au::Frame out[au::kPeriodFrames];
-    s.set_volume(50);
+    REQUIRE(s.write(b.data(), 2048) == 2048u);
+    CHECK_FALSE(s.period(out));
+    CHECK(out[0] == au::Frame{30000, 30000});
+    // audsrv_set_volume(50) on the EE sends vol_values[12] = 0x0BC2: 30000 * 3010 / 16383.
+    s.set_volume(0x0BC2);
+    REQUIRE(s.write(b.data(), 2048) == 2048u);
+    CHECK_FALSE(s.period(out));
+    CHECK(out[0] == au::Frame{5511, 5511});
+    CHECK(out[511] == au::Frame{5511, 5511});
+    s.set_volume(0x2000);  // half of 0x3FFF (rounded up): 30000 * 8192 / 16383 = 15000
     REQUIRE(s.write(b.data(), 2048) == 2048u);
     CHECK_FALSE(s.period(out));
     CHECK(out[0] == au::Frame{15000, 15000});

@@ -5,9 +5,12 @@
  * ROM, audsrv.irx embedded in the ELF (bin2c, ps2sdk's own build of it) and started with
  * SifExecModuleBuffer, then for each of two formats a loop of audsrv_wait_audio(chunk) +
  * audsrv_play_audio(chunk), the chunk generated just before it is queued. Plays 32 s at 48000 Hz
- * 16-bit stereo, then 32 s at 22050 Hz 16-bit mono (audsrv converts it), prints what it did and
- * quits audsrv. The tone: a sine sweeping 220 -> 880 Hz every 4 s (left, and mono), and a fifth
- * above it on the right; amplitude 1/2 of full scale. Integer arithmetic only.
+ * 16-bit stereo, then 32 s at 22050 Hz 16-bit mono (audsrv converts it), then, after
+ * audsrv_set_volume(50), 4 s at 48000 Hz stereo again (the same tone from its start, so the test
+ * compares it with the first 4 s: libaudsrv sends vol_values[50 / 4] = 0x0BC2 of the IOP's 0x3FFF,
+ * DECISIONS #64), prints what it did and quits audsrv. The tone: a sine sweeping 220 -> 880 Hz
+ * every 4 s (left, and mono), and a fifth above it on the right; amplitude 1/2 of full scale.
+ * Integer arithmetic only.
  */
 #include <stdio.h>
 
@@ -22,6 +25,7 @@ extern unsigned char audsrv_irx[];
 extern unsigned int size_audsrv_irx;
 
 #define SECONDS 32
+#define SECONDS_HALF_VOLUME 4
 #define CHUNK_BYTES 2048
 #define SINE_N 1024 /* one period */
 
@@ -68,12 +72,12 @@ static void fill(int frames, int channels, int rate, unsigned int n)
 	}
 }
 
-static int play(int rate, int channels)
+static int play(int rate, int channels, int seconds)
 {
 	struct audsrv_fmt_t fmt;
 	const int frame_bytes = 2 * channels;
 	const int frames = CHUNK_BYTES / frame_bytes;
-	const unsigned int total = (unsigned int)rate * SECONDS;
+	const unsigned int total = (unsigned int)rate * (unsigned int)seconds;
 	unsigned int n = 0;
 	int chunks = 0, bytes = 0, short_writes = 0, ret;
 
@@ -100,7 +104,7 @@ static int play(int rate, int channels)
 		n += frames;
 	}
 	printf("audtone: played %d bytes in %d chunks of %d (%d s), %d short writes\n", bytes, chunks, CHUNK_BYTES,
-	       SECONDS, short_writes);
+	       seconds, short_writes);
 	return 0;
 }
 
@@ -127,7 +131,12 @@ int main(int argc, char *argv[])
 		return 1;
 	printf("audtone: set_volume %d\n", audsrv_set_volume(MAX_VOLUME));
 
-	if (play(48000, 2) != 0 || play(22050, 1) != 0) {
+	if (play(48000, 2, SECONDS) != 0 || play(22050, 1, SECONDS) != 0) {
+		audsrv_quit();
+		return 1;
+	}
+	printf("audtone: set_volume(50) %d\n", audsrv_set_volume(50));
+	if (play(48000, 2, SECONDS_HALF_VOLUME) != 0) {
 		audsrv_quit();
 		return 1;
 	}

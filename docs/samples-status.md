@@ -266,12 +266,13 @@ the fixture directory and the host: device's rules (no `.`/`..`), as for regress
 
 ### Audio (M4.2, DECISIONS #57)
 
-- **audtone.expected** (own program, frames 4200 as a guard; it exits after 64 s): derived from
-  tests/elf/ee/audtone.c: the module loads, `audsrv_init 0`, `set_volume 5` (ps2sdk 3304cd8's
-  EE library sends 0x3FFF for MAX_VOLUME and its IOP server rejects anything above 100 with
-  AUDSRV_ERR_ARGS: a ps2sdk quirk, kept), and per format the byte/chunk totals the loop's
-  arithmetic gives (48000 x 32 x 4 / 2048 = 3000 chunks; 22050 x 32 frames of 2 bytes in
-  1024-frame chunks = 690 chunks, 1413120 bytes). Checked equal to the first run.
+- **audtone.expected** (own program, frames 4500 as a guard; it exits after 68 s): derived from
+  tests/elf/ee/audtone.c: the module loads, `audsrv_init 0`, `set_volume 0` (the EE library sends
+  vol_values[25] = 0x3FFF for MAX_VOLUME, and the IOP's audsrv.c accepts 0..0x3FFF, its spu.h
+  MAX_VOLUME; DECISIONS #64 corrects #57's "rejects anything above 100"), and per segment the
+  byte/chunk totals the loop's arithmetic gives (48000 x 32 x 4 / 2048 = 3000 chunks; 22050 x 32
+  frames of 2 bytes in 1024-frame chunks = 690 chunks, 1413120 bytes; `set_volume(50) 0`, then
+  48000 x 4 x 4 / 2048 = 375 chunks, 768000 bytes).
 - **playwav.expected / playwav2.expected** (ps2sdk rpc/audsrv samples, host = host-audio): frozen
   from the first interp run after checking every line against the source: the module ids are the
   HLE's (32 = LIBSD, 33 = audsrv, the first two loads), `set format returned 0`, "No error"; the
@@ -279,27 +280,33 @@ the fixture directory and the host: device's rules (no `.`/`..`), as for regress
   (every 8th chunk) in playwav, 21 `\r<16384 k> bytes sent..` in playwav2, then the partial
   chunk, `sample: stopping audsrv`, `sample: ended`.
 - Every run of these three also dumps its audio (`audio = wav`); tests/e2e/audio.cmake checks the
-  dumps (non-silent, identical across runs and modes, no underrun).
+  dumps (non-silent, identical across runs and modes, no underrun) and their content
+  (tools/wav-check.py, DECISIONS #64): playwav / playwav2 are exactly the zero-order-hold
+  upsample of song_22k.wav from byte 0x30, audtone's last 4 s its first 4 s at 0x0BC2 / 0x3FFF.
 
 ### Memory card (M4.3, DECISIONS #58)
 
 - **mctest.expected / mctestold.expected** (own program tests/elf/ee/mctest.c, XMCSERV / old
   MCSERV, frames 600 as a guard; both exit before the first VBLANK, so the hash has 0 frame
-  records and only the final state): frozen from the first interp run after checking every line
-  against the card model (ps2/iop/memcard.h) and the ps2sdk mcman/mcserv/libmc sources: the first
+  records and only the final state). M4.6d (DECISIONS #65) re-derived the lines below from the
+  ps2sdk mcman/mcserv/libmc sources by tracing the program (the derivation of each changed line is
+  in #65); originally frozen from the first interp run after a line-by-line check: the first
   mcGetInfo of card 0 answers -1 then 0, port 1 -11 (empty); free 8000 on an empty card
   (8001 allocatable clusters, the root's first one used), 7989 after mkdir + 5000/964/100-byte
-  files (root 2 clusters, the directory's 5 entries 3, data 5 + 1 + 1), 7991 at the end; new files
+  files (root 2 clusters, the directory's 5 entries 3, data 5 + 1 + 1), 7990 at the end (the
+  deleted delete.me keeps its directory slot; mcGetEntSpace 2); -2 (format 0) for the first
+  probe after mcUnformat; listings in slot (creation) order; new files
   list as 0x8497 once closed, directories 0x8427, icon.sys 0x8015 while write-protected (open for
   writing -5); every time is the fixed RTC instant 2000-01-01 00:00:00 except the one set with
   mcSetFileInfo; -4 / -6 / -5 / -7 / -1 where the source says; the mc0: device lists "." and ".."
   with SCE_STM modes (0x17 files, 0x27 directories; a directory's size is its entry count). The
-  two programs differ in exactly three lines: the banner, the old protocol's "format 1" for the
-  unformatted card (libmc derives it from the result, which is 0 after the first probe), and
-  mcGetEntSpace, which libmc refuses (-1) without XMCSERV.
+  two programs differ in exactly two lines: the banner and mcGetEntSpace, which libmc refuses (-1)
+  without XMCSERV.
 - **mctest_run2.expected**: mctest's second run on the same card folder (tests/e2e/memcard.cmake
-  only; the runner gives every run a fresh card): free 7991 at the start and "previous save:
-  5000 bytes, OK", otherwise identical (the program unformats and formats before writing again).
+  only; the runner gives every run a fresh card): free 7991 at the start (the folder keeps no
+  deleted slot: mcman would answer 7990, the documented deviation of DECISIONS #65) and "previous
+  save: 5000 bytes, OK", otherwise identical (the program unformats and formats before writing
+  again).
 - **mc_example.expected** (ps2sdk rpc/memorycard, unmodified, host = host-mc): frozen from the
   first interp run after checking every line against the source: -1 / 0 and type 2, free 8000,
   format 1 for mc0, -11 and zeros for mc1, an empty root listing, then "No previous save

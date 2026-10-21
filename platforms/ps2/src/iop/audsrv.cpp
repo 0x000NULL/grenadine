@@ -14,16 +14,19 @@
 // processed at EE cycle k * kPeriodCycles (audio.h), caught up by iop_sync at the first safe point
 // or idle advance at or after it and before every audsrv RPC. After each period, as on the IOP:
 // a blocked audsrv_wait_audio whose space is now free is answered, and when a fill-buffer
-// threshold is armed and that much space is free, the EE callback is called (unless the previous
-// one has not ended yet).
+// threshold is armed and that much space is free, the EE callback is called. If the previous one
+// has not ended yet, the call is sent as soon as its end arrives (rpc_client.c: the play thread
+// waits on rpc_sema, which the end function signals, then always sends; DECISIONS #64).
 //
 // Output. Nothing is emitted before the first period that plays (after the first
 // audsrv_play_audio); from then on every period is emitted (silence while stopped) until
 // audsrv_quit. So the dump starts with the guest's first sound and does not depend on when the
 // guest initialized audsrv.
 //
-// Not modelled (answered without effect, logged once; DECISIONS #57): CDDA (there is no disc:
-// play/numtracks/offset/sectors answer -AUDSRV_ERR_NO_DISC, positions 0, pause/resume/stop 0) and
+// Not modelled (answered without effect, logged once; DECISIONS #57, #64): CDDA, answered as
+// cdrom.c does without a disc (initialize_cdda fails on the disc type, -AUDSRV_ERR_NO_DISC, with
+// -AUDSRV_ERR_ARGS: play_cd / play_sectors +AUDSRV_ERR_NOT_INITIALIZED, numtracks / track offset
+// -AUDSRV_ERR_ARGS, cd type -AUDSRV_ERR_NO_DISC, positions / status / pause / resume / stop 0) and
 // the ADPCM voices (init 0; load/play/volume/free -AUDSRV_ERR_FORMAT_NOT_SUPPORTED, is-playing 0).
 #include <cstdio>
 
@@ -92,6 +95,7 @@ struct Audsrv {
     Bind bind = Bind::None;
     u32 ee_sd = 0;  // EE address of the EE callback server's SifRpcServerData_t
     bool cb_in_flight = false;
+    bool cb_wanted = false;  // a callback came due while one was in flight: sent at its end
     u32 rpc_id = 0;
 };
 
@@ -149,8 +153,12 @@ void process_period(Ctx* ctx) {
         if (srv) rpc_complete(ctx, sif::kServerAudsrv, reply_int(srv->buf, au::kErrNoError));
     }
     if (a.bind == Bind::None) send_bind(ctx);  // rpc_client.c retries the bind until the EE has it
-    if (a.threshold > 0 && available >= a.threshold && a.bind == Bind::Bound && !a.cb_in_flight)
-        send_callback(ctx, kCbFillBuf);
+    if (a.threshold > 0 && available >= a.threshold && a.bind == Bind::Bound) {
+        if (a.cb_in_flight)
+            a.cb_wanted = true;  // the IOP's play thread blocks in WaitSema(rpc_sema) until the end
+        else
+            send_callback(ctx, kCbFillBuf);
+    }
 }
 
 s32 word(u32 buf, u32 i) { return static_cast<s32>(ram_read32(buf + 4 * i)); }
@@ -172,7 +180,7 @@ u64 audsrv_next_event(bool wake_only) {
     return a.next_period * au::kPeriodCycles;
 }
 
-void ee_rpc_end(Ctx*, const u8* pkt) {
+void ee_rpc_end(Ctx* ctx, const u8* pkt) {
     Audsrv& a = A();
     const u32 cd = sif::packet_word(pkt, 7), cid = sif::packet_word(pkt, 8);
     if (cd != kCbClient) {
@@ -186,6 +194,11 @@ void ee_rpc_end(Ctx*, const u8* pkt) {
         a.bind = sd ? Bind::Bound : Bind::None;
     } else if (cid == sif::kCmdRpcCall) {
         a.cb_in_flight = false;
+        if (a.cb_wanted && a.initialized && a.bind == Bind::Bound) {
+            a.cb_wanted = false;
+            send_callback(ctx, kCbFillBuf);
+        }
+        a.cb_wanted = false;
     }
 }
 
@@ -214,6 +227,7 @@ u32 audsrv_call(Ctx* ctx, u32 fno, u32 buf, u32 size) {
         a.bind = Bind::None;
         a.ee_sd = 0;
         a.cb_in_flight = false;
+        a.cb_wanted = false;
         return reply_int(buf, 0);
     case kFormatOk:
         return reply_int(buf, au::format_supported(word(buf, 0), word(buf, 1), word(buf, 2)) ? 1 : 0);
@@ -242,11 +256,12 @@ u32 audsrv_call(Ctx* ctx, u32 fno, u32 buf, u32 size) {
     case kStopAudio:
         a.playing = false;
         a.threshold = 0;
+        a.cb_wanted = false;
         return reply_int(buf, au::kErrNoError);
     case kSetVolume: {
         const s32 v = word(buf, 0);
-        // audsrv.c accepts 0..MAX_VOLUME (100) only; the EE library sends 0..0x3FFF, so only its
-        // lowest settings get through (ps2sdk 3304cd8 behaviour, kept).
+        // audsrv.c: 0..MAX_VOLUME (0x3FFF, spu.h), else AUDSRV_ERR_ARGS; the EE library sends
+        // vol_values[volume / 4] (0..0x3FFF) for its 0..100 scale.
         if (v < 0 || v > static_cast<s32>(au::kMaxVolume)) return reply_int(buf, au::kErrArgs);
         a.stream.set_volume(static_cast<u32>(v));
         return reply_int(buf, au::kErrNoError);
@@ -262,9 +277,15 @@ u32 audsrv_call(Ctx* ctx, u32 fno, u32 buf, u32 size) {
     case kQueued:
         return reply_int(buf, static_cast<s32>(a.stream.queued()));
     case kPlayCd:
+    case kPlaySectors:
+        // cdrom.c: initialize_cdda() < 0 -> AUDSRV_ERR_NOT_INITIALIZED (positive, "FIXME").
+        log_once("audsrv CDDA function (no disc)", fno, "answers AUDSRV_ERR_NOT_INITIALIZED");
+        return reply_int(buf, au::kErrNotInitialized);
     case kGetNumTracks:
     case kGetTrackOffset:
-    case kPlaySectors:
+        // initialize_cdda(): the disc type is -AUDSRV_ERR_NO_DISC, not CDDA -> -AUDSRV_ERR_ARGS.
+        log_once("audsrv CDDA function (no disc)", fno, "answers -AUDSRV_ERR_ARGS");
+        return reply_int(buf, -au::kErrArgs);
     case kGetCdType:
         log_once("audsrv CDDA function (no disc)", fno, "answers -AUDSRV_ERR_NO_DISC");
         return reply_int(buf, -au::kErrNoDisc);

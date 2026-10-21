@@ -1,5 +1,6 @@
 # Audio end to end (STATUS.md M4.2, DECISIONS #57; ps2/iop/audio.h): the own program audtone
-# (tests/elf/ee/audtone.c: 64 s of guest time through audsrv, 48000 Hz stereo then 22050 Hz mono)
+# (tests/elf/ee/audtone.c: 68 s of guest time through audsrv, 48000 Hz stereo, 22050 Hz mono, then
+# 4 s of 48000 Hz stereo at audsrv_set_volume(50))
 # and ps2sdk's audsrv samples playwav / playwav2 (host:song_22k.wav, 4 s), in the interpreter and
 # translated:
 #
@@ -14,7 +15,14 @@
 #     virtual clock only);
 #   * non-silent: RMS above 0.05 of full scale (the programs play at half scale: ~0.35);
 #   * "underruns 0" on every run's stderr ("recomp: audio: ...");
-#   * audtone: at least 60 s of output (the M4.2 gate's 60 s without an underrun).
+#   * audtone: at least 60 s of output (the M4.2 gate's 60 s without an underrun);
+# and, on the (identical) dump, that it is the right audio (tools/wav-check.py, DECISIONS #64):
+#   * playwav / playwav2: exactly the zero-order-hold upsample to 48000 Hz of song_22k.wav from
+#     byte 0x30 on (both samples fseek there and stream the rest as 22050 Hz 16-bit stereo), no
+#     frame different; audsrv_quit may drop at most one ring (10 feeds = 9400 bytes = 2350 frames);
+#   * audtone: its last 4 s (after audsrv_set_volume(50): libaudsrv sends vol_values[12] = 0x0BC2,
+#     the IOP's MAX_VOLUME is 0x3FFF) are its first 4 s scaled by 0x0BC2 / 0x3FFF, sample for
+#     sample within 1 LSB.
 cmake_minimum_required(VERSION 3.25)
 
 foreach(v RECOMP ROOT OUT)
@@ -91,6 +99,18 @@ foreach(p ${programs})
       endif()
     endforeach()
   endforeach()
-  string(APPEND report "  ${p}: ${seconds} s, rms ${rms}, underruns 0, sha256 ${want_sha} (interp = translated, 2 runs each)\n")
+  set(wav "${work}/interp/${p}/runs/run1/audio.wav")
+  if(p STREQUAL "audtone")
+    set(check volume "${wav}" --seconds 4 --num 0x0BC2 --den 0x3FFF)
+  else()
+    set(check zoh "${src}/host-audio/song_22k.wav" "${wav}" --offset 0x30 --rate 22050 --channels 2 --max-lost 2350)
+  endif()
+  execute_process(COMMAND "${PYTHON}" -I "${ROOT}/tools/wav-check.py" ${check}
+    RESULT_VARIABLE chk_rc OUTPUT_VARIABLE chk_out ERROR_VARIABLE chk_err)
+  string(STRIP "${chk_out}" chk_out)
+  if(NOT chk_rc EQUAL 0)
+    message(FATAL_ERROR "${p}: audio content check failed (${chk_rc}): ${chk_out}${chk_err}")
+  endif()
+  string(APPEND report "  ${p}: ${seconds} s, rms ${rms}, underruns 0, sha256 ${want_sha} (interp = translated, 2 runs each)\n    ${chk_out}\n")
 endforeach()
-message(STATUS "e2e audio: every WAV non-silent, identical across runs and modes, no underrun\n${report}${table}")
+message(STATUS "e2e audio: every WAV non-silent, identical across runs and modes, no underrun, content as derived\n${report}${table}")

@@ -33,7 +33,7 @@ bool format_supported(s32 freq, s32 bits, s32 channels) {
 namespace {
 s16 sample16(const u8* p) { return static_cast<s16>(static_cast<u16>(p[0] | (p[1] << 8))); }
 s16 sample8(u8 u) { return static_cast<s16>((static_cast<int>(u) - 128) * 256); }
-s16 scale(s16 s, u32 volume) { return static_cast<s16>(static_cast<int>(s) * static_cast<int>(volume) / 100); }
+s16 scale(s16 s, u32 volume) { return static_cast<s16>(static_cast<int>(s) * static_cast<int>(volume) / static_cast<int>(kMaxVolume)); }
 }  // namespace
 
 Frame decode_frame(const u8* p, u32 bits, u32 channels) {
@@ -62,7 +62,9 @@ s32 Stream::set_format(s32 freq, s32 bits, s32 channels) {
     const u32 feed = ((kPeriodFrames * freq_) / kOutRate) << shift;
     ring_.assign(feed * 10, 0);
     head_ = 0;
-    size_ = (feed * 5) & ~3u;  // silence: the ring is all zeros
+    // audsrv_set_format: writepos 0, readpos (5 * feed) & ~3, so available() = readpos and the
+    // play thread first reads the capacity - readpos bytes from readpos to the end (silence here).
+    size_ = capacity() - ((feed * 5) & ~3u);
     phase_ = 0;
     return kErrNoError;
 }

@@ -116,11 +116,61 @@ TEST_CASE("memcard: free space - 8000 clusters on an empty card, files and direc
     CHECK(mc::free_clusters(0, 0) == 8000 - 7 - 4);
     REQUIRE(mc::remove(0, 0, "/SAVE/d", 0) == 0);
     REQUIRE(mc::remove(0, 0, "/SAVE/b", 0) == 0);
-    // Root 2 + SAVE (4 entries) 2 + a 1 + c 0: b's data and SAVE's third cluster are free again.
-    CHECK(mc::free_clusters(0, 0) == 8001 - 5);
+    // Root 2 + SAVE 3 + a 1 + c 0: b's and d's data are free again, but SAVE keeps its length 6
+    // (mcman's delete only clears EXISTS; mcman_getentspace counts the freed slots).
+    CHECK(mc::free_clusters(0, 0) == 8001 - 6);
+    CHECK(mc::get_ent_space(0, 0, "/SAVE") == 2);
 }
 
-TEST_CASE("memcard: a write past the free space writes what fits, answers -3 and closes the handle") {
+TEST_CASE("memcard: directory slots - a deleted entry keeps its slot, new entries take the first free one") {
+    Cards c("slots");
+    ready();
+    REQUIRE(mc::open(0, 0, "/S", mc::kCreateDir) == 0);
+    for (const char* n : {"z1", "a2", "m3"}) REQUIRE(write_file((std::string("/S/") + n).c_str(), "x") == 0);
+    auto names = [](const std::vector<mc::TblEntry>& v) {
+        std::string s;
+        for (const mc::TblEntry& e : v) s += e.name + " ";
+        return s;
+    };
+    CHECK(names(dir_of("/S/*")) == ". .. z1 a2 m3 ");  // mcman_getdir2 walks the slots in order
+    CHECK(mc::get_ent_space(0, 0, "/S") == 1);          // length 5: half a cluster free
+    const s32 used = 8001 - mc::free_clusters(0, 0);    // root 2 + S 3 + 3 files
+    CHECK(used == 8);
+    REQUIRE(mc::remove(0, 0, "/S/z1", 0) == 0);
+    CHECK(names(dir_of("/S/*")) == ". .. a2 m3 ");
+    CHECK(mc::get_ent_space(0, 0, "/S") == 2);
+    CHECK(8001 - mc::free_clusters(0, 0) == used - 1);  // z1's data cluster only
+    // A new entry takes z1's slot (mcman_getdirinfo's maxent: the first slot without EXISTS) and
+    // needs no directory cluster.
+    REQUIRE(mc::open(0, 0, "/S/sub", mc::kCreateDir) == 0);
+    CHECK(names(dir_of("/S/*")) == ". .. sub a2 m3 ");
+    CHECK(8001 - mc::free_clusters(0, 0) == used);  // sub's own cluster
+    // O_CREAT on an existing file frees its slot and takes the first free one.
+    REQUIRE(mc::remove(0, 0, "/S/a2", 0) == 0);
+    REQUIRE(mc::remove(0, 0, "/S/sub", 0) == 0);
+    REQUIRE(write_file("/S/m3", "y") == 0);
+    CHECK(names(dir_of("/S/*")) == ". .. m3 ");
+    REQUIRE(write_file("/S/n4", "y") == 0);
+    CHECK(names(dir_of("/S/*")) == ". .. m3 n4 ");  // the second free slot
+    CHECK(mc::get_ent_space(0, 0, "/S") == 2);      // length 5 stays: one free slot + half a cluster
+    // A rename keeps the slot.
+    mc::TblEntry t;
+    t.name = "a0";
+    REQUIRE(mc::set_file_info(0, 0, "/S/m3", t, mc::kAttrFile) == 0);
+    CHECK(names(dir_of("/S/*")) == ". .. a0 n4 ");
+    // An entry that appears in the folder from outside is appended; one that vanishes frees its slot.
+    touch(c.card(0) / "S" / "b5", 1);
+    std::error_code ec;
+    fs::remove(c.card(0) / "S" / "a0", ec);
+    CHECK(names(dir_of("/S/*")) == ". .. n4 b5 ");
+    // The next run sees the folder: sorted, no free slots (a folder keeps no deleted entries).
+    mc::reset();
+    ready();
+    CHECK(names(dir_of("/S/*")) == ". .. b5 n4 ");
+    CHECK(mc::get_ent_space(0, 0, "/S") == 0);
+}
+
+TEST_CASE("memcard: a write past the free space answers -3, keeps the size, fills the card, closes the handle") {
     Cards c("full");
     ready();
     // Fill the card from the host side with one big file, leaving 3 clusters.
@@ -129,11 +179,30 @@ TEST_CASE("memcard: a write past the free space writes what fits, answers -3 and
     const s32 fd = mc::open(0, 0, "/f", mc::kCreateFile | mc::kAttrWriteable);  // fits in the root's cluster 2
     REQUIRE(fd >= 0);
     const std::string data(5000, 'x');
+    CHECK(mc::write(fd, reinterpret_cast<const u8*>(data.data()), 100) == 100);
+    CHECK(mc::free_clusters(0, 0) == 2);
+    // mcman_write2 allocates until mcman_fatWseek finds no cluster, then answers -3 before the
+    // mcman_close2 that would store the length: the entry keeps 100 bytes, the chain all 3 clusters.
     CHECK(mc::write(fd, reinterpret_cast<const u8*>(data.data()), 5000) == mc::kFullDevice);
-    CHECK(fs::file_size(c.card(0) / "f") == 3 * 1024);
+    CHECK(fs::file_size(c.card(0) / "f") == 100);
     CHECK(mc::close(fd) == mc::kDeniedPermit);  // already closed by the error
     CHECK(mc::free_clusters(0, 0) == 0);
+    const std::vector<mc::TblEntry> v = dir_of("/f");
+    REQUIRE(v.size() == 1);
+    CHECK(v[0].size == 100);
+    CHECK(v[0].attr == mc::kModeNewFile);  // written, never closed: no CLOSED bit
     CHECK(mc::open(0, 0, "/dir", mc::kCreateDir) == mc::kFullDevice);
+    // The clusters it holds are written into first: 3072 bytes fit without a new cluster.
+    const s32 fd2 = mc::open(0, 0, "/f", mc::kAttrWriteable);
+    REQUIRE(fd2 >= 0);
+    CHECK(mc::seek(fd2, 0, 2) == 100);
+    CHECK(mc::write(fd2, reinterpret_cast<const u8*>(data.data()), 3072 - 100) == 3072 - 100);
+    CHECK(mc::close(fd2) == 0);
+    CHECK(fs::file_size(c.card(0) / "f") == 3072);
+    CHECK(mc::free_clusters(0, 0) == 0);
+    // Deleting it frees the whole chain.
+    REQUIRE(mc::remove(0, 0, "/f", 0) == 0);
+    CHECK(mc::free_clusters(0, 0) == 3);
 }
 
 TEST_CASE("memcard: names and paths - '/' and the current directory, '.' and '..', 31 bytes, portable names") {
@@ -231,7 +300,7 @@ TEST_CASE("memcard: open semantics and error codes libmc callers expect") {
     CHECK(fs::is_empty(c.card(0)));
 }
 
-TEST_CASE("memcard: listings - sorted, '.' and '..' below the root only, wildcards, attributes, times, layout") {
+TEST_CASE("memcard: listings - slot order, '.' and '..' below the root only, wildcards, attributes, times, layout") {
     Cards c("getdir");
     ready();
     REQUIRE(mc::open(0, 0, "/SAVE", mc::kCreateDir) == 0);
@@ -251,10 +320,10 @@ TEST_CASE("memcard: listings - sorted, '.' and '..' below the root only, wildcar
     CHECK(save[0].name == ".");
     CHECK(save[1].name == "..");
     CHECK(save[0].attr == mc::kModeDir);
-    CHECK(save[2].name == "DATA.BIN");  // name bytes order: uppercase first
-    CHECK(save[2].size == 5000);
-    CHECK(save[2].attr == mc::kModeFile);  // 0x8497: written and closed
-    CHECK(save[3].name == "icon.sys");
+    CHECK(save[2].name == "icon.sys");  // creation order: the slots mcman_getdir2 walks
+    CHECK(save[3].name == "DATA.BIN");
+    CHECK(save[3].size == 5000);
+    CHECK(save[3].attr == mc::kModeFile);  // 0x8497: written and closed
     CHECK(save[4].name == "new.tmp");
     CHECK(save[4].attr == mc::kModeNewFile);  // 0x8417: not closed yet
     CHECK(save[4].size == 0);
@@ -267,6 +336,14 @@ TEST_CASE("memcard: listings - sorted, '.' and '..' below the root only, wildcar
     // Wildcards, a pattern without a directory (the current one), maxent and continuation.
     CHECK(dir_of("/SAVE/*.sys").size() == 1);
     CHECK(dir_of("/SAVE/?ATA.BIN").size() == 1);
+    // mcman_checkdirpath: a name that ends at a '?' matches ("icon.sy??" takes "icon.sys"), a '?'
+    // right after '*' is swallowed by it.
+    CHECK(dir_of("/SAVE/icon.sy??").size() == 1);
+    CHECK(dir_of("/SAVE/icon.sys?").size() == 1);
+    CHECK(dir_of("/SAVE/icon.sy?x").empty());  // the name ends before the literal x
+    CHECK(dir_of("/SAVE/icon.s?x").empty());
+    CHECK(dir_of("/SAVE/*?.BIN").size() == 1);
+    CHECK(dir_of("/SAVE/*.?").size() == 2);  // only "." (ends at the '?') and ".." ('?' takes the second '.')
     CHECK(dir_of("SAVE").size() == 1);
     CHECK(dir_of("/SAVE/none").empty());
     std::vector<mc::TblEntry> part;
@@ -281,7 +358,7 @@ TEST_CASE("memcard: listings - sorted, '.' and '..' below the root only, wildcar
 
     // The 64-byte sceMcTblGetDir layout.
     u8 b[mc::kTblEntrySize];
-    mc::tbl_to_bytes(save[2], b);
+    mc::tbl_to_bytes(save[3], b);
     CHECK(b[16] == 0x88);  // 5000 = 0x1388
     CHECK(b[17] == 0x13);
     CHECK(b[20] == 0x97);  // AttrFile 0x8497
@@ -294,6 +371,14 @@ TEST_CASE("memcard: listings - sorted, '.' and '..' below the root only, wildcar
     CHECK(back.size == 5000);
     CHECK(back.attr == 0x8497);
     CHECK(mc::get_ent_space(0, 0, "/SAVE") == 1);  // ".", "..", 3 files = 5 entries: one free slot
+    // A directory the run did not change lists in name byte order (a folder has no slot order).
+    mc::reset();
+    ready();
+    const std::vector<mc::TblEntry> again = dir_of("/SAVE/*");
+    REQUIRE(again.size() == 5);
+    CHECK(again[2].name == "DATA.BIN");  // uppercase first
+    CHECK(again[3].name == "icon.sys");
+    CHECK(again[4].name == "new.tmp");
 }
 
 TEST_CASE("memcard: set file info - modes, attr, times for the run; rename on the host") {
@@ -314,7 +399,6 @@ TEST_CASE("memcard: set file info - modes, attr, times for the run; rename on th
     CHECK(std::memcmp(v[0].create, when, 8) == 0);
     CHECK(std::memcmp(v[0].modify, when, 8) == 0);
     CHECK(mc::open(0, 0, "/S/a", mc::kAttrWriteable) == mc::kDeniedPermit);  // write-protected now
-    CHECK(mc::remove(0, 0, "/S/a", 0) == mc::kDeniedPermit);
     mc::Stat st;
     CHECK(mc::io_getstat(0, "/S/a", &st) == 0);
     CHECK(st.mode == (0x01 | 0x08 | 0x10));  // SCE_STM_R | C | F
@@ -335,10 +419,17 @@ TEST_CASE("memcard: set file info - modes, attr, times for the run; rename on th
     v = dir_of("/S/renamed");
     REQUIRE(v.size() == 1);
     CHECK(std::memcmp(v[0].create, when, 8) == 0);  // the run's info moved with it
+    t.name = "renamed";  // to its own name: mcman_setinfo2 finds it among the entries, -4
+    CHECK(mc::set_file_info(0, 0, "/S/renamed", t, mc::kAttrFile) == mc::kNoEntry);
     t.name = "Renamed";  // a case-only rename
     REQUIRE(mc::set_file_info(0, 0, "/S/renamed", t, mc::kAttrFile) == 0);
     CHECK(dir_of("/S/Renamed").size() == 1);
     CHECK(mc::set_file_info(0, 0, "/S/none", t, mc::kAttrReadable) == mc::kNoEntry);
+    // Deleting a write-protected entry works: mcman_delete2 checks W only while PS1CardFlag is 0.
+    t.attr = mc::kAttrReadable;
+    REQUIRE(mc::set_file_info(0, 0, "/S/b", t, mc::kAttrExecutable) == 0);
+    CHECK(mc::open(0, 0, "/S/b", mc::kAttrWriteable) == mc::kDeniedPermit);
+    CHECK(mc::remove(0, 0, "/S/b", 0) == 0);
     // The run's changes are not kept in the folder: the next run sees the defaults.
     mc::reset();
     ready();
@@ -358,6 +449,9 @@ TEST_CASE("memcard: format and unformat empty the card folder; an unformatted ca
     CHECK(fs::is_directory(c.card(0)));
     CHECK(fs::is_empty(c.card(0)));
     CHECK(mc::close(fd) == mc::kDeniedPermit);  // handles of the card are gone
+    // McUnformat sets cardform 0: the next probe re-reads the card, -2 once, then 0.
+    CHECK(mc::detect(0, 0) == mc::kNoFormat);
+    CHECK(mc::detect(0, 0) == mc::kSucceed);
     CHECK_FALSE(mc::formatted(0, 0));
     CHECK(mc::free_clusters(0, 0) == 0);
     std::vector<mc::TblEntry> v;

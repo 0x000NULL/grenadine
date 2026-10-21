@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <system_error>
@@ -28,6 +29,7 @@ struct Meta {
     u32 attr = 0;
     u8 ctime[8] = {};
     u8 mtime[8] = {};
+    u32 alloc = 0;  // a file: clusters its chain holds beyond ceil(size / 1024) (a write hit a full card)
 };
 
 struct Card {
@@ -70,6 +72,11 @@ struct State {
     Card cards[kPorts];
     Handle handles[kMaxHandles];
     std::map<std::string, Meta> meta;  // "<port>:<a/b/c>" -> the run's mcSetFileInfo / open state
+    // "<port>:<dir>" -> the directory's entry slots after "." and "..", in mcman's order, for the
+    // directories the guest created entries in or deleted / renamed entries of during this run;
+    // "" is a slot whose entry was deleted (mcman only clears its EXISTS bit). Other directories
+    // are their host listing, sorted by name, without free slots (memcard.h "Entries").
+    std::map<std::string, std::vector<std::string>> slots;
     Listing listing;                   // mcman's getdir continuation state (one for all ports)
     bool dirty[kPorts] = {true, true};
     u8 digest[kPorts][32] = {};
@@ -246,7 +253,7 @@ void set_meta(int port, const Path& p, bool dir, const Meta& m) {
     const Meta d = default_meta(dir);
     const std::string key = meta_key(port, p);
     if (m.mode == d.mode && m.attr == d.attr && std::memcmp(m.ctime, d.ctime, 8) == 0 &&
-        std::memcmp(m.mtime, d.mtime, 8) == 0) {
+        std::memcmp(m.mtime, d.mtime, 8) == 0 && m.alloc == 0) {
         S().meta.erase(key);
     } else {
         S().meta[key] = m;
@@ -297,17 +304,91 @@ Stat stat_of(const Meta& m, bool dir, u32 size) {
 
 u32 clusters(u64 bytes) { return static_cast<u32>((bytes + kClusterSize - 1) / kClusterSize); }
 
+/// Is `key` (a meta_key) `dir_key` itself or below it?
+bool key_under(const std::string& key, const std::string& dir_key) {
+    return key == dir_key || (key.size() > dir_key.size() && key.compare(0, dir_key.size(), dir_key) == 0 &&
+                              (dir_key.back() == ':' || key[dir_key.size()] == '/'));
+}
+
+/// The entry slots of `dir` after "." and ".." (mcman's fsindex 2, 3, ...; "" = deleted), given
+/// its host children `cs`. A directory with a slot table is reconciled with the folder first (an
+/// entry that vanished from outside frees its slot, one that appeared is appended, by name).
+std::vector<std::string> dir_slots(int port, const Path& dir, const std::vector<Child>& cs) {
+    std::vector<std::string> names;
+    names.reserve(cs.size());
+    for (const Child& c : cs) names.push_back(c.name);
+    const auto it = S().slots.find(meta_key(port, dir));
+    if (it == S().slots.end()) return names;
+    std::vector<std::string>& t = it->second;
+    for (std::string& n : t)
+        if (!n.empty() && !std::binary_search(names.begin(), names.end(), n)) n.clear();
+    for (const std::string& n : names)
+        if (std::find(t.begin(), t.end(), n) == t.end()) t.push_back(n);
+    return t;
+}
+
+std::vector<std::string> dir_slots(int port, const Path& dir) { return dir_slots(port, dir, list_children(port, dir)); }
+
+/// mcman's directory length: "." and ".." plus every slot, freed ones included.
+u32 dir_length(int port, const Path& dir) { return static_cast<u32>(2 + dir_slots(port, dir).size()); }
+
+/// The slot table of `dir`, made from its current order if it has none yet. Taken before the
+/// host change it records (the reference stays valid: std::map nodes do not move), so the
+/// reconciliation with the folder never sees the guest's own change as one from outside.
+std::vector<std::string>& slot_table(int port, const Path& dir) {
+    const std::vector<std::string> cur = dir_slots(port, dir);
+    auto [it, made] = S().slots.try_emplace(meta_key(port, dir), cur);
+    if (!made) it->second = cur;
+    return it->second;
+}
+
+/// mcman_open2: a new entry takes the first free slot of its directory, else one appended.
+void slot_add(std::vector<std::string>& t, const std::string& name) {
+    const auto free_slot = std::find(t.begin(), t.end(), std::string());
+    if (free_slot != t.end())
+        *free_slot = name;
+    else
+        t.push_back(name);
+}
+
+/// McSetDirEntryState(.., 0): the entry's slot stays, without EXISTS.
+void slot_free(std::vector<std::string>& t, const std::string& name) {
+    const auto at = std::find(t.begin(), t.end(), name);
+    if (at != t.end()) at->clear();
+}
+
+/// The children of `dir` in mcman's slot order (getdir, dread).
+std::vector<Child> ordered_children(int port, const Path& dir) {
+    const std::vector<Child> cs = list_children(port, dir);
+    std::vector<Child> out;
+    for (const std::string& n : dir_slots(port, dir, cs)) {
+        if (n.empty()) continue;
+        for (const Child& c : cs)
+            if (c.name == n) {
+                out.push_back(c);
+                break;
+            }
+    }
+    return out;
+}
+
+/// Clusters a file's chain holds: its size's, or more after a write that hit a full card.
+u32 file_clusters(int port, const Path& p, u32 size) {
+    const auto it = S().meta.find(meta_key(port, p));
+    const u32 alloc = it != S().meta.end() ? it->second.alloc : 0;
+    return std::max(clusters(size), alloc);
+}
+
 u64 used_clusters(int port, const Path& dir) {
     const std::vector<Child> cs = list_children(port, dir);
-    u64 used = (2 + cs.size() + 1) / 2;
+    u64 used = (dir_slots(port, dir, cs).size() + 2 + 1) / 2;
     for (const Child& c : cs) {
-        if (c.dir) {
-            Path sub = dir;
-            sub.push_back(c.name);
+        Path sub = dir;
+        sub.push_back(c.name);
+        if (c.dir)
             used += used_clusters(port, sub);
-        } else {
-            used += clusters(c.size);
-        }
+        else
+            used += file_clusters(port, sub, c.size);
     }
     return used;
 }
@@ -317,8 +398,13 @@ s32 free_of(int port) {
     return used >= kAllocatableClusters ? 0 : static_cast<s32>(kAllocatableClusters - used);
 }
 
-/// Clusters a new entry in `dir` costs the directory itself (an odd entry count needs a cluster).
-u32 entry_cost(int port, const Path& dir) { return (2 + list_children(port, dir).size()) % 2 == 0 ? 1u : 0u; }
+/// Clusters a new entry in `dir` costs the directory itself: none for a free slot, else one when
+/// the length is even (mcman_open2: a new cluster when length % 2 == 0, two entries per cluster).
+u32 entry_cost(int port, const Path& dir) {
+    const std::vector<std::string> t = dir_slots(port, dir);
+    if (std::find(t.begin(), t.end(), std::string()) != t.end()) return 0;
+    return (2 + t.size()) % 2 == 0 ? 1u : 0u;
+}
 
 void close_port_handles(int port) {
     for (Handle& h : S().handles)
@@ -345,9 +431,16 @@ void wipe(int port) {
         std::error_code e2;
         fs::remove_all(c, e2);  // a link is removed itself, never followed
     }
+    const std::string prefix = std::to_string(port) + ":";
     for (auto it = S().meta.begin(); it != S().meta.end();) {
-        if (it->first.compare(0, std::to_string(port).size() + 1, std::to_string(port) + ":") == 0)
+        if (it->first.compare(0, prefix.size(), prefix) == 0)
             it = S().meta.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = S().slots.begin(); it != S().slots.end();) {
+        if (it->first.compare(0, prefix.size(), prefix) == 0)
+            it = S().slots.erase(it);
         else
             ++it;
     }
@@ -363,18 +456,29 @@ s32 begin(int port, int slot) {
     return kSucceed;
 }
 
+/// mcman_checkdirpath's matching (main.c): literal parts compare exactly; a '?' takes any one
+/// byte, and a name that ends at a '?' matches whatever follows in the pattern ("AB??" matches
+/// "AB"); '?'s right after a '*' are swallowed by it; a '*' tries every later occurrence of the
+/// next pattern byte.
 bool glob(const char* p, const char* s) {
-    for (;; ++p, ++s) {
-        if (*p == '*') {
-            while (*p == '*') ++p;
-            if (!*p) return true;
-            for (; *s; ++s)
-                if (glob(p, s)) return true;
-            return false;
+    for (;;) {
+        const std::size_t pos = std::strcspn(p, "?*");
+        if (p[pos] == 0) return std::strcmp(p, s) == 0;
+        if (std::strncmp(p, s, pos) != 0) return false;
+        p += pos;
+        s += pos;
+        while (*p == '?') {
+            if (!*s) return true;
+            ++p;
+            ++s;
         }
-        if (!*s) return !*p;
-        if (*p != '?' && *p != *s) return false;
+        if (*p == '*') break;
     }
+    while (*p == '*' || *p == '?') ++p;
+    if (!*p) return true;
+    for (const char* at = std::strchr(s, *p); at; at = std::strchr(at + 1, *p))
+        if (glob(p, at)) return true;
+    return false;
 }
 
 Handle* handle(s32 fd) {
@@ -521,7 +625,7 @@ s32 open(int port, int slot, std::string_view name, u32 flags) {
         if ((flags & kAttrWriteable) && !(m.mode & kAttrWriteable)) return kDeniedPermit;
         if (!(m.mode & kAttrReadable)) return kDeniedPermit;
         h.dir = true;
-        const std::vector<Child> cs = list_children(port, p);
+        const std::vector<Child> cs = ordered_children(port, p);
         Path up = p;
         if (!up.empty()) up.pop_back();
         h.entries.emplace_back(".", stat_of(meta_of(port, p, true), true, 0));
@@ -530,7 +634,7 @@ s32 open(int port, int slot, std::string_view name, u32 flags) {
             Path cp = p;
             cp.push_back(c.name);
             u32 csize = c.size;
-            if (c.dir) csize = static_cast<u32>(2 + list_children(port, cp).size());
+            if (c.dir) csize = dir_length(port, cp);  // a directory's length: its entries, freed ones too
             h.entries.emplace_back(c.name, stat_of(meta_of(port, cp, c.dir), c.dir, csize));
         }
         s.handles[fd] = std::move(h);
@@ -553,9 +657,13 @@ s32 open(int port, int slot, std::string_view name, u32 flags) {
             s.handles[fd] = std::move(h);
             return fd;
         }
-        // O_CREAT on an existing file: mcman frees the old entry and creates a new one (empty).
+        // O_CREAT on an existing file: mcman frees the old entry (and its clusters) and creates a
+        // new, empty one in the first free slot of the directory (its own, or an earlier one).
         fs::resize_file(host_path(port, p), 0, ec);
         if (ec) return kDeniedPermit;
+        std::vector<std::string>& t = slot_table(port, parent);
+        slot_free(t, p.back());
+        slot_add(t, p.back());
         Meta m2 = default_meta(false);
         m2.mode = static_cast<u16>(kModeNewFile | (flags & (kAttrHidden | kAttrPs1 | kAttrPdaExec)));
         set_meta(port, p, false, m2);
@@ -571,8 +679,10 @@ s32 open(int port, int slot, std::string_view name, u32 flags) {
         const u32 need = entry_cost(port, parent) + ((flags & kCreateDir) ? 1u : 0u);
         if (static_cast<u32>(free_of(port)) < need) return kFullDevice;
         const fs::path hp = host_path(port, p);
+        std::vector<std::string>& t = slot_table(port, parent);
         if (flags & kCreateDir) {
             if (!fs::create_directory(hp, ec) || ec) return kDeniedPermit;
+            slot_add(t, p.back());
             Meta dm = default_meta(true);
             dm.mode = static_cast<u16>(kModeDir | (flags & (kAttrHidden | kAttrPs1 | kAttrPdaExec)));
             set_meta(port, p, true, dm);
@@ -583,6 +693,7 @@ s32 open(int port, int slot, std::string_view name, u32 flags) {
             std::ofstream made(hp, std::ios::binary);
             if (!made.is_open()) return kDeniedPermit;
         }
+        slot_add(t, p.back());
         Meta fm = default_meta(false);
         fm.mode = static_cast<u16>(kModeNewFile | (flags & (kAttrHidden | kAttrPs1 | kAttrPdaExec)));
         set_meta(port, p, false, fm);
@@ -670,17 +781,25 @@ s32 write(s32 fd, const u8* data, u32 size) {
     if (!h->file) return kDeniedPermit;
     const int port = h->port;
     if (size == 0) return 0;
-    // Space: the file's clusters after the write against what it has plus what is free.
+    // Space: the file's clusters after the write against what its chain has plus what is free.
     u32 cur = 0;
     lookup(port, h->path, &cur);
-    const u64 have = static_cast<u64>(clusters(cur)) + static_cast<u64>(free_of(port));
+    const u64 have = static_cast<u64>(file_clusters(port, h->path, cur)) + static_cast<u64>(free_of(port));
     const u64 end = static_cast<u64>(h->pos) + size;
-    u32 n = size;
-    bool full = false;
+    const u32 n = size;
     if (clusters(std::max<u64>(end, cur)) > have) {
-        const u64 limit = have * kClusterSize;
-        n = limit > h->pos ? static_cast<u32>(std::min<u64>(size, limit - h->pos)) : 0u;
-        full = true;
+        // mcman_write2: the first write of a handle clears CLOSED (mcman_close2 with unknown2 set);
+        // then clusters are allocated and filled until mcman_fatWseek finds none, and the write
+        // answers -3 before the mcman_close2 that would store the new length. So the entry keeps
+        // the size it had before this call (the bytes are not visible), the chain keeps every
+        // cluster it got (the card is full), and McWrite's error closes the handle.
+        Meta m = meta_of(port, h->path, false);
+        m.alloc = static_cast<u32>(have);
+        if (!h->written) m.mode = static_cast<u16>(m.mode & ~kAttrClosed);
+        set_meta(port, h->path, false, m);
+        mark_dirty(port);
+        *h = Handle{};
+        return kFullDevice;
     }
     std::fstream& f = *h->file;
     if (n) {
@@ -701,10 +820,6 @@ s32 write(s32 fd, const u8* data, u32 size) {
             set_meta(port, h->path, false, m);
         }
         mark_dirty(port);
-    }
-    if (full) {
-        *h = Handle{};  // mcman: an error closes the handle
-        return kFullDevice;
     }
     return static_cast<s32>(n);
 }
@@ -735,7 +850,7 @@ s32 get_dir(int port, int slot, std::string_view name, u32 flags, s32 maxent, st
             all.push_back(tbl_of(".", meta_of(port, dir, true), true, 0));
             all.push_back(tbl_of("..", meta_of(port, up, true), true, 0));
         }
-        for (const Child& c : list_children(port, dir)) {
+        for (const Child& c : ordered_children(port, dir)) {  // mcman_getdir2 walks the slots in order
             Path cp = dir;
             cp.push_back(c.name);
             all.push_back(tbl_of(c.name, meta_of(port, cp, c.dir), c.dir, c.size));
@@ -784,10 +899,12 @@ s32 set_file_info(int port, int slot, std::string_view name, const TblEntry& inf
         if (!card_name(nn)) return kNoEntry;
         Path to = p;
         to.back() = nn;
-        if (nn != p.back()) {
+        // mcman_setinfo2 looks the new name up among the existing entries first: any match,
+        // the entry itself included, is -4.
+        if (nn == p.back() || lookup(port, to) != Kind::None) return kNoEntry;
+        {
             Path parent = p;
             parent.pop_back();
-            if (lookup(port, to) != Kind::None) return kNoEntry;
             if (lower_ascii(nn) != lower_ascii(p.back()) && case_collision(port, parent, nn)) return kDeniedPermit;
             if (is_open(port, p)) return kDeniedPermit;
         }
@@ -813,6 +930,9 @@ s32 set_file_info(int port, int slot, std::string_view name, const TblEntry& inf
         std::string nn = info.name.substr(0, kNameMax);
         Path to = p;
         to.back() = nn;
+        Path parent = p;
+        parent.pop_back();
+        std::vector<std::string>& t = slot_table(port, parent);  // before the host rename
         std::error_code ec;
         const fs::path from = host_path(port, p);
         const fs::path dest = host_path(port, to);
@@ -826,6 +946,23 @@ s32 set_file_info(int port, int slot, std::string_view name, const TblEntry& inf
         }
         if (ec) return kDeniedPermit;
         move_meta(port, p, &to);
+        {
+            // The entry keeps its slot; a renamed directory's slot tables (and its children's)
+            // move with it.
+            const auto at = std::find(t.begin(), t.end(), p.back());
+            if (at != t.end()) *at = nn;
+            const std::string from_key = meta_key(port, p), to_key = meta_key(port, to);
+            std::map<std::string, std::vector<std::string>> moved;
+            for (auto it = S().slots.begin(); it != S().slots.end();) {
+                if (key_under(it->first, from_key)) {
+                    moved[to_key + it->first.substr(from_key.size())] = std::move(it->second);
+                    it = S().slots.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto& [moved_key, moved_slots] : moved) S().slots[moved_key] = std::move(moved_slots);
+        }
         p = to;
         S().listing = Listing{};
     }
@@ -846,13 +983,22 @@ s32 remove(int port, int slot, std::string_view name, u32 flags) {
     if (p.empty() || last_dot) return kNoEntry;
     const Kind k = lookup(port, p);
     if (k == Kind::None) return kNoEntry;
-    const Meta m = meta_of(port, p, k == Kind::Dir);
-    if (!(m.mode & kAttrWriteable)) return kDeniedPermit;
+    // No W-permission check: mcman_delete2 makes it only while PS1CardFlag is 0, and it is 1
+    // unless McSetPS1CardFlag clears it.
     if (k == Kind::Dir && !list_children(port, p).empty()) return kNotEmpty;
     if (is_open(port, p)) return kDeniedPermit;
+    Path parent = p;
+    parent.pop_back();
+    std::vector<std::string>& t = slot_table(port, parent);  // before the host change
     std::error_code ec;
     if (!fs::remove(host_path(port, p), ec) || ec) return kDeniedPermit;
     move_meta(port, p, nullptr);
+    // McSetDirEntryState: the slot stays in the directory (its length does not shrink); the
+    // entry's own clusters are freed, a directory's slot table with them.
+    slot_free(t, p.back());
+    const std::string key = meta_key(port, p);
+    for (auto it = S().slots.begin(); it != S().slots.end();)
+        it = key_under(it->first, key) ? S().slots.erase(it) : std::next(it);
     mark_dirty(port);
     return kSucceed;
 }
@@ -875,6 +1021,9 @@ s32 unformat(int port, int slot) {
     if (r < kNoFormat) return r;
     wipe(port);
     S().cards[port].formatted = false;
+    // McUnformat sets cardform = 0, so the next probe re-reads the card (mcman_setdevinfos) and
+    // answers -2 (sceMcResNoFormat) once; later probes answer 0 (cardform -1).
+    S().cards[port].seen = false;
     S().cards[port].cwd.clear();
     return kSucceed;
 }
@@ -883,7 +1032,11 @@ s32 get_ent_space(int port, int slot, std::string_view name) {
     if (const s32 r = begin(port, slot); r != kSucceed) return r;
     Path p;
     if (split(port, name, &p) != kSucceed || lookup(port, p) != Kind::Dir) return kNoEntry;
-    return static_cast<s32>((2 + list_children(port, p).size()) & 1u);
+    // mcman_getentspace: length & 1 (the free half of the last cluster) plus every slot without
+    // EXISTS.
+    const std::vector<std::string> t = dir_slots(port, p);
+    const u32 freed = static_cast<u32>(std::count(t.begin(), t.end(), std::string()));
+    return static_cast<s32>(((2 + t.size()) & 1u) + freed);
 }
 
 // ----------------------------------------------------------------- ioman device
@@ -992,6 +1145,7 @@ void reset() {
     for (Handle& h : s.handles) h = Handle{};
     for (Card& c : s.cards) c = Card{};
     s.meta.clear();
+    s.slots.clear();
     s.listing = Listing{};
     for (int p = 0; p < kPorts; ++p) s.dirty[p] = true;
     s.device = false;

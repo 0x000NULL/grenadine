@@ -23,8 +23,9 @@
 //     operation on a card nobody probed yet answers -1 / -2 and does nothing, as on mcman.
 //   * Format state: a card folder is a formatted card. mcUnformat empties the folder and leaves
 //     the card unformatted for the rest of the run (an unformatted card cannot be represented in
-//     a folder, so the next run sees a formatted, empty card); mcFormat empties it and formats.
-//     Operations on an unformatted card answer -2.
+//     a folder, so the next run sees a formatted, empty card); its next probe answers -2 once
+//     (mcman re-reads a card whose cardform is 0); mcFormat empties it and formats. Operations on
+//     an unformatted card answer -2.
 //   * Names. '/' separates components, a leading '/' starts at the card root, otherwise at the
 //     port's current directory (mcChdir; the ioman device uses the same one). "." and ".." work
 //     as on the card (".." of the root is the root). A component is at most kNameMax (31) bytes
@@ -33,8 +34,12 @@
 //     compare names byte for byte, as mcman does; creating or renaming to a name that differs
 //     from an existing one only in ASCII case is -5 (sceMcResDeniedPermit), because a Windows
 //     host could not keep both. Symbolic links / reparse points on the card are invisible.
-//   * Entries. Directory listings are sorted by name bytes (a host folder has no creation
-//     order); a directory other than the root lists "." and ".." first, as mcman's getdir does.
+//   * Entries. A directory holds slots, as on mcman: a new entry takes the first slot whose entry
+//     was deleted, else a new one; deleting keeps the slot (the directory never shrinks, its
+//     clusters stay used, mcGetEntSpace counts the free slots); listings walk the slots in order.
+//     The slots are kept for the directories the guest changed in this run; any other directory
+//     (and every directory in the next run) is its folder, sorted by name bytes, without free
+//     slots. A directory other than the root lists "." and ".." first, as mcman's getdir does.
 //     Mode bits as mcman writes them: directories 0x8427 (R|W|X|SUBDIR|0400|EXISTS), new files
 //     0x8417 (R|W|X|FILE|0400|EXISTS) until closed after a write, then 0x8497 (|CLOSED), which is
 //     also what every file found on the host reports. Times come from the RTC, which is the fixed
@@ -44,12 +49,13 @@
 //   * Space: an 8 MB card, kAllocatableClusters (8001) clusters of 1 KiB. A file uses
 //     ceil(size / 1024) clusters, a directory ceil((2 + entries) / 2) (two 512-byte entries per
 //     cluster, "." and ".." included), the root as well; free = 8001 - used, so an empty card
-//     reports 8000. A write past the free space writes what fits and answers -3
-//     (sceMcResFullDevice) and closes the handle, as mcman's write does.
+//     reports 8000 (freed directory slots still count). A write past the free space answers -3
+//     (sceMcResFullDevice), keeps the file's size, leaves the card full (the file holds every
+//     cluster it got, for the run) and closes the handle, as mcman's write does.
 //   * Handles: kMaxHandles (3) open files or directories at once over both ports (mcman's
-//     MAX_FDHANDLES), else -7. Deleting or renaming something that is open (or a directory that
-//     holds something open) answers -5: Windows cannot remove an open file, and the guest must
-//     see the same answer on both hosts.
+//     MAX_FDHANDLES), else -7. Deleting something that is open answers -5, as on mcman; renaming
+//     it too (mcman would allow that, Windows cannot rename an open file, and the guest must see
+//     the same answer on both hosts).
 // Determinism: nothing reads a host clock; listings are sorted; the card content enters the state
 // hash (state_bytes) as a digest of the tree.
 #pragma once

@@ -316,6 +316,8 @@ TEST_CASE("iop: padman rom0:PADMAN protocol - open, STABLE, no buttons, commands
 
     // padSetMainMode(DUALSHOCK, LOCK): result 1; libpad then marks the newest half BUSY and
     // padGetState answers EXECCMD until padman's next write.
+    pad_cmd(c, p, 0x80000105u, 0, 0, 5, 3);  // no mode 5: padSetMainMode answers 0
+    CHECK(recv_word(c, 5) == 0);
     pad_cmd(c, p, 0x80000105u, 0, 0, 1, 3);
     CHECK(recv_word(c, 5) == 1);
     h = newest_old(c, kPadArea);
@@ -402,8 +404,8 @@ TEST_CASE("iop: padman XPADMAN protocol - INIT, open, the 128-byte pad area libp
 
     pad_cmd(c, p, 0x10, 0, 0, 0, kOpenSlot);  // INIT(statBuf)
     CHECK(recv_word(c, 3) == 1);
-    pad_cmd(c, p, 0x12);  // GET_MODVER
-    CHECK(recv_word(c, 3) > 0);
+    pad_cmd(c, p, 0x12);  // GET_MODVER: padGetModVersion = _irx_id.v of IRX_ID("padman", 3, 6)
+    CHECK(recv_word(c, 3) == 0x0306);
     pad_cmd(c, p, 0x01, 0, 0, 0, kPadArea);  // OPEN
     CHECK(recv_word(c, 3) == 1);
     // padGetConnection: openSlots[0] bit 0 in the newer open_slot half.
@@ -421,6 +423,7 @@ TEST_CASE("iop: padman XPADMAN protocol - INIT, open, the 128-byte pad area libp
     CHECK(mem_read16(c, h + 0x50) == 4);
     CHECK(mem_read16(c, h + 0x52) == 7);
     CHECK(mem_read8(c, h + 0x6A) == 2);  // nrOfActuators
+    CHECK(mem_read8(c, h + 0x6E) == 0);  // lock: 0 until a padSetMainMode
     CHECK(mem_read32(c, h + 0x60) == 32u);
     CHECK(mem_read8(c, h + 1) == 0x41);
     CHECK(mem_read16(c, h + 2) == 0xFFFFu);
@@ -453,10 +456,17 @@ TEST_CASE("iop: padman XPADMAN protocol - INIT, open, the 128-byte pad area libp
     g_axes[0] = g_axes[1] = g_axes[2] = g_axes[3] = 0x80;
     CHECK(mem_read8(c, h2 + 0x69) == 1);  // modeCurOffs -> modeTable[1] = 7
     CHECK(mem_read8(c, h2 + 0x6E) == 3);  // locked
-    // A locked pad ignores a mode change that does not unlock it.
-    pad_cmd(c, p, 0x06, 0, 0, 0, 3);
+    // padSetMainMode: a mode the pad does not have answers 0 and changes nothing; the lock only
+    // locks the pad's ANALOG button, so a locked pad still switches when the program asks.
+    pad_cmd(c, p, 0x06, 0, 0, 2, 3);
+    CHECK(recv_word(c, 5) == 0);
     field(c, 4);
     CHECK(mem_read8(c, newest_new(c, kPadArea) + 0x65) == 0x73);
+    pad_cmd(c, p, 0x06, 0, 0, 0, 3);
+    CHECK(recv_word(c, 5) == 1);
+    field(c, 5);
+    CHECK(mem_read8(c, newest_new(c, kPadArea) + 0x65) == 0x41);  // digital
+    CHECK(mem_read8(c, newest_new(c, kPadArea) + 0x6E) == 3);
     pad_cmd(c, p, 0x0C);  // GET_PORTMAX
     CHECK(recv_word(c, 3) == 2);
     pad_cmd(c, p, 0x0F);  // END
@@ -540,6 +550,54 @@ void period(Ctx* c, u64 k) {
 
 }  // namespace
 
+TEST_CASE("iop: loadfile - embedded padman / sio2man / mcman / mcserv IRXs by module name; ps2sdk's alternative file names") {
+    // ps2sdk 3304cd8: IRX_ID("sio2man", 3, 17) (sio2man.c), IRX_ID("padman", 3, 6) (freepad.c, the
+    // default build is XPADMAN), mcman "mcman_cex", mcserv "mcserv"; file names from the Makefiles'
+    // IOP_BIN / IOP_BIN_ALTNAMES (mcman-2000.irx, padman-1300.irx = the old protocol, ...).
+    Env e;
+    Ctx* c = e.ctx;
+    init_sif(c);
+    const Client lf = bind(c, sif::kServerLoadfile);
+    put_irx("sio2man");
+    const s32 sio = load_buffer(c, lf, kIopIrx);
+    CHECK(sio > 0);
+    CHECK(load_module(c, lf, "rom0:XSIO2MAN") == sio);  // the same resident module
+    CHECK(bind(c, sif::kServerPadNew1).sd == 0);
+    put_irx("padman");
+    const s32 pad = load_buffer(c, lf, kIopIrx);
+    CHECK(pad > 0);
+    CHECK(pad != sio);
+    CHECK(bind(c, sif::kServerPadNew1).sd != 0);  // XPADMAN protocol
+    CHECK(bind(c, sif::kServerPadNew2).sd != 0);
+    CHECK(bind(c, sif::kServerPadOld1).sd == 0);
+    CHECK(load_module(c, lf, "host:padman.irx") == pad);
+    // SearchModuleByName finds it by its module-info name.
+    for (u32 i = 0; i < 512; i += 4) mem_write32(c, kArg + i, 0);
+    put_string(c, kArg + 8, "padman");
+    call(c, lf, 9, 512, 4);
+    CHECK(recv_word(c, 0) == pad);
+    put_irx("mcman_cex");
+    const s32 mcm = load_buffer(c, lf, kIopIrx);
+    CHECK(mcm > 0);
+    CHECK(load_module(c, lf, "host:mcman-2000.irx") == mcm);
+    CHECK(load_module(c, lf, "cdrom0:\\IRX\\MCMAN-2000.IRX;1") == mcm);
+    put_irx("mcserv");
+    CHECK(load_buffer(c, lf, kIopIrx) > 0);
+    CHECK(bind(c, sif::kServerMcserv).sd != 0);
+    put_irx("sio2man_logger");
+    CHECK(load_buffer(c, lf, kIopIrx) == sio);
+    for (const char* f : {"host:freesio2.irx", "host:rsio2man.irx", "host:sio2man-nano.irx", "host:sio2man-2000.irx"})
+        CHECK(load_module(c, lf, f) == sio);
+    for (const char* f : {"host:freepad.irx", "host:padman-1400.irx", "host:padman-2000.irx", "host:rpadman.irx"})
+        CHECK(load_module(c, lf, f) == pad);
+    // padman-1300 / padman-old.irx is ps2sdk's rom0:PADMAN-compatible build: the old protocol.
+    const s32 old = load_module(c, lf, "host:padman-1300.irx");
+    CHECK(old > 0);
+    CHECK(old != pad);
+    CHECK(load_module(c, lf, "host:padman-old.irx") == old);
+    CHECK(bind(c, sif::kServerPadOld1).sd != 0);
+}
+
 TEST_CASE("iop: audsrv - loaded from a file or an IRX buffer, wait_audio blocks until a period frees space") {
     Env e;
     Ctx* c = e.ctx;
@@ -576,11 +634,20 @@ TEST_CASE("iop: audsrv - loaded from a file or an IRX buffer, wait_audio blocks 
     mem_write32(c, kArg + 8, 2);
     call(c, a, 3, 12, 4);
     CHECK(recv_word(c, 0) == -3);  // SET_FORMAT 8000 Hz: -AUDSRV_ERR_FORMAT_NOT_SUPPORTED
-    CHECK(au_call(c, a, 7, 0x3FFF) == 5);   // SET_VOLUME above 100: AUDSRV_ERR_ARGS (audsrv.c)
+    // SET_VOLUME: audsrv.c accepts 0..MAX_VOLUME = 0x3FFF (spu.h), else AUDSRV_ERR_ARGS; the EE's
+    // audsrv_set_volume(100) sends vol_values[25] = 0x3FFF, (50) vol_values[12] = 0x0BC2.
+    CHECK(au_call(c, a, 7, 0x4000) == 5);
+    CHECK(au_call(c, a, 7, -1) == 5);
+    CHECK(au_call(c, a, 7, 0x0BC2) == 0);
+    CHECK(au_call(c, a, 7, 0x3FFF) == 0);
     CHECK(au_call(c, a, 5, 30000) == 5);    // WAIT_AUDIO for more than the ring: AUDSRV_ERR_ARGS
     CHECK(au_call(c, a, 8, 20000) == 5);    // SET_THRESHOLD above half the ring
     CHECK(au_call(c, a, 0x17) == -3);       // LOAD_ADPCM: not supported
-    CHECK(au_call(c, a, 0x0D) == -6);       // GET_NUMTRACKS: no disc
+    // CDDA without a disc (cdrom.c): initialize_cdda fails with -AUDSRV_ERR_ARGS.
+    CHECK(au_call(c, a, 0x0D) == -5);       // GET_NUMTRACKS: -AUDSRV_ERR_ARGS
+    CHECK(au_call(c, a, 0x0E, 1) == -5);    // GET_TRACKOFFSET: -AUDSRV_ERR_ARGS
+    CHECK(au_call(c, a, 0x09, 1) == 1);     // PLAY_CD: AUDSRV_ERR_NOT_INITIALIZED (positive)
+    CHECK(au_call(c, a, 0x15) == -6);       // GET_CD_TYPE: -AUDSRV_ERR_NO_DISC
 
     // PLAY_AUDIO {bytes, data}: 2048 bytes -> 12288 queued, 8192 free.
     mem_write32(c, kArg, 2048);
@@ -618,11 +685,20 @@ TEST_CASE("iop: audsrv - loaded from a file or an IRX buffer, wait_audio blocks 
     CHECK(mem_read32(c, kPktBuf + 32) == 1u);           // AUDSRV_FILLBUF_CALLBACK
     CHECK(mem_read32(c, kPktBuf + 52) == 0x00345600u);  // the EE server
     ack(c);
-    period(c, 5);  // the previous callback has not ended: none sent
+    period(c, 5);  // the previous callback has not ended: none sent yet
     CHECK(sif::pending_packets() == 0u);
     CHECK(mem_read32(c, kPktBuf + 8) == sif::kCmdRpcCall);
     mem_write32(c, kPktBuf + 8, 0);
+    // Its end arrives: the play thread that waited on rpc_sema sends the due callback at once
+    // (rpc_client.c), not at the next period.
     ee_rpc_end(c, cb_cd, sif::kCmdRpcCall, 0);
+    CHECK(mem_read32(c, kPktBuf + 8) == sif::kCmdRpcCall);
+    CHECK(mem_read32(c, kPktBuf + 32) == 1u);
+    ack(c);
+    mem_write32(c, kPktBuf + 8, 0);
+    ee_rpc_end(c, cb_cd, sif::kCmdRpcCall, 0);  // nothing was due meanwhile: nothing sent
+    CHECK(sif::pending_packets() == 0u);
+    CHECK(mem_read32(c, kPktBuf + 8) == 0u);
     period(c, 6);
     CHECK(mem_read32(c, kPktBuf + 8) == sif::kCmdRpcCall);
     ack(c);
