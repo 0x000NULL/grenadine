@@ -11,6 +11,8 @@ runs/
 *.nrg
 !tests/**/*.bin
 .cache/
+# GPL-2 test ELFs: built by `make doom-elf`, never committed (DECISIONS #70)
+tests/elf/bin/doom/*.elf
 compile_commands.json
 .verify/
 __pycache__/

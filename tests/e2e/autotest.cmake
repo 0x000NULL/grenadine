@@ -1,4 +1,4 @@
-# End-to-end acceptance for one ps2autotests ELF (STATUS.md M1.2): `recomp build` turns the ELF
+# End-to-end acceptance for one ps2autotests ELF (M1.2): `recomp build` turns the ELF
 # into a native x86_64-linux binary; running it must exit 0 and print exactly the real-hardware
 # .expected file (ps2sdk printf -> fileio RPC over SIF -> console sink).
 #

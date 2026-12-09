@@ -1,4 +1,4 @@
-// Stage 7: the ps2sdk samples runner behind `recomp verify --samples <dir>` (STATUS.md M2.6),
+// Stage 7: the ps2sdk samples runner behind `recomp verify --samples <dir>` (M2.6),
 // modelled on the ps2autotests runner (verify/autotests.h).
 //
 // A sample is <dir>/<name>.elf with a run spec <dir>/<name>.run. The spec is generic per-target

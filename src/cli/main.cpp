@@ -282,7 +282,7 @@ int cmd_build(int argc, char** argv) {
         return 1;
     }
     const bool cross = target.triple != linux_target.triple;
-    // The fixed-point loop is capped at 5 rounds (PLAN.md stage 6); --no-translate has nothing
+    // The fixed-point loop is capped at 5 rounds (pipeline stage 6); --no-translate has nothing
     // to converge.
     rounds = std::min(rounds, 5);
     if (no_translate) rounds = 1;
@@ -589,7 +589,7 @@ int cmd_verify_samples(int argc, char** argv) {
 }
 
 // `recomp verify --determinism <binary> [--runs N] [--frames N] [--no-translate] [--host-dir <dir>]
-// [--work <dir>] [--jobs N] [--timeout S]`: PLAN.md 7(d). Runs the binary N times (default 3) with
+// [--work <dir>] [--jobs N] [--timeout S]`: stage 7(d). Runs the binary N times (default 3) with
 // --deterministic --hash-out (verify.h verify_determinism_hash; every run gets a fresh copy of
 // --host-dir, or an empty directory) and compares the hash.json files byte for byte. Prints one line
 // per run and `determinism: pass ...` or `determinism: FAIL ... first differing frame F`. Exit 0 iff

@@ -1,5 +1,6 @@
 # Doom target (TARGETS.md #5, DECISIONS.md #56 / #60), built inside the recomp-ps2dev container
-# into bin/doom/{doom,doomdemo}.elf (manifest bin/doom/SHA256SUMS). Included by tests/elf/Makefile;
+# into bin/doom/{doom,doomdemo}.elf (manifest bin/doom/SHA256SUMS; the manifest is committed, the
+# ELFs are not, DECISIONS #70: `make doom-elf`). Included by tests/elf/Makefile;
 # `make elf` at the repo root. docs/doom-baseline.md has the baseline.
 #
 # Source. The engine is ozkl/doomgeneric at DOOM_COMMIT, from GitHub's archive of that commit,

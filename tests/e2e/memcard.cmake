@@ -1,4 +1,4 @@
-# Memory card end to end (STATUS.md M4.3, DECISIONS #58; ps2/iop/memcard.h): the own program
+# Memory card end to end (M4.3, DECISIONS #58; ps2/iop/memcard.h): the own program
 # mctest (tests/elf/ee/mctest.c: libmc through XMCSERV) and, in interp mode, mctestold (the same
 # source through the old MCSERV protocol), in one mode per test:
 #

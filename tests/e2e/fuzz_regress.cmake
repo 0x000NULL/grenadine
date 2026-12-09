@@ -1,4 +1,4 @@
-# Differential fuzzer gate (STATUS.md M1.8, DECISIONS.md #17).
+# Differential fuzzer gate (M1.8, DECISIONS.md #17).
 #
 #   cmake -DFUZZ=<recomp_fuzz> -DMODE=replay -DCASES=<tests/unit/fuzz_regress> -DOUT=<dir> -P fuzz_regress.cmake
 #   cmake -DFUZZ=<recomp_fuzz> -DMODE=smoke -DSEED=<n> -DPER_BATCH=<n> -DOUT=<dir> -P fuzz_regress.cmake

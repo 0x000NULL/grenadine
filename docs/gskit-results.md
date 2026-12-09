@@ -1,17 +1,17 @@
 # gsKit SSIM gate results (M3.6d, final)
 
-The full per-row summaries of one gate run per mode on the clean checkout of commit 666696a
+The full per-row summaries of one gate run per mode on the clean checkout of commit 5cb0499
 (2026-10-14; recomp /work/build/t53/linux-release, `RECOMP_JOBS=2`, `--jobs 1`, Play! image
 `sha256:c72fa59e57f92fe44f93319eef96b854c6ca4343116c2c5134d9ab641f3186f3`). Copied verbatim from `runs/gskit-gate/<mode>/summary.md` (written by
 `tools/gskit-gate.py summary <mode>`). The commit shown is the parent of the commit that adds this
 file; "dirty: no" means `git status --porcelain --ignore-submodules=dirty` was empty. Translated
 coverage per row is in `runs/gskit-gate/translated/<name>/build.log`: 99.53% (coverflow) to 100%.
 How to read the rows: docs/gskit-status.md. pixelperfect-rgba is a reported diagnostic, not
-counted (gate=no, DECISIONS #47, QUESTIONS Q9).
+counted (gate=no, DECISIONS #47, Q9).
 
 ## gsKit SSIM gate, mode interp
 
-- recomp build: commit `666696a16903cb01511f942be624d81a893c57e2`, dirty: no, recomp sha256 `63d175dbfaf2f463e7d0e43ab4fc5adcaf2db4e79164eaad4583179a0073f021`
+- recomp build: commit `5cb04995004e30c4ee1968e6dbc1391b867e1f5c`, dirty: no, recomp sha256 `63d175dbfaf2f463e7d0e43ab4fc5adcaf2db4e79164eaad4583179a0073f021`
 
 luma SSIM (gated), recomp frame N vs Play! frame N+offset over 120 frames from the first frame both have (offset = onset difference in [-3, +5], else +1, locked in tests/golden/gskit/offsets.tsv); pass = min >= 0.97. min_rgb = the mean of R, G and B SSIM, reported, not gated (every passing row with an RGB value is >= 0.97 there too).
 
@@ -45,7 +45,7 @@ diagnostic rows (gate=no, not counted): pixelperfect-rgba FAIL
 
 ## gsKit SSIM gate, mode translated
 
-- recomp build: commit `666696a16903cb01511f942be624d81a893c57e2`, dirty: no, recomp sha256 `63d175dbfaf2f463e7d0e43ab4fc5adcaf2db4e79164eaad4583179a0073f021`
+- recomp build: commit `5cb04995004e30c4ee1968e6dbc1391b867e1f5c`, dirty: no, recomp sha256 `63d175dbfaf2f463e7d0e43ab4fc5adcaf2db4e79164eaad4583179a0073f021`
 
 luma SSIM (gated), recomp frame N vs Play! frame N+offset over 120 frames from the first frame both have (offset = onset difference in [-3, +5], else +1, locked in tests/golden/gskit/offsets.tsv); pass = min >= 0.97. min_rgb = the mean of R, G and B SSIM, reported, not gated (every passing row with an RGB value is >= 0.97 there too).
 

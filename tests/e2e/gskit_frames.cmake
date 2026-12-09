@@ -1,4 +1,4 @@
-# gsKit frame regression (STATUS.md M3.6b): the cheap half of the M3 SSIM gate that needs no Play!
+# gsKit frame regression (M3.6b): the cheap half of the M3 SSIM gate that needs no Play!
 # image. basic, cube and clut (no host assets) are built 100% interpreter and each run twice
 # (six runs, three at a time) to --frames 120 --deterministic with --dump-dir. Every frame 1..120 must be byte-identical
 # between the two runs and match tests/golden/gskit/frames.sha256, so any rasterizer or GS timing

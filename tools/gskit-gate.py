@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M3 SSIM gate over the gsKit examples (STATUS.md M3.6, docs/gskit-status.md). Python 3 stdlib.
+"""M3 SSIM gate over the gsKit examples (M3.6, docs/gskit-status.md). Python 3 stdlib.
 
 Driven by tools/gskit-gate.sh, which runs each step in the right container:
 

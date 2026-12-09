@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M4 gate (PLAN.md "M4 IOP HLE", STATUS.md M4.6, DECISIONS #63). Python 3 stdlib. Driven by
+"""M4 gate (milestone M4, IOP HLE, M4.6, DECISIONS #63). Python 3 stdlib. Driven by
 tools/m4-gate.sh, which runs each step where it belongs, under the heavy-work slots:
 
   m4-gate.py meta                       (build container)

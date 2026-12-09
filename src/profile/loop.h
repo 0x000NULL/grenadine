@@ -1,4 +1,4 @@
-// Stage 2-6 fixed-point loop (PLAN.md stage 6), shared by `recomp build` (src/cli/main.cpp) and
+// Stage 2-6 fixed-point loop (pipeline stage 6), shared by `recomp build` (src/cli/main.cpp) and
 // the ps2autotests runner's translated mode (src/verify/autotests.cpp), so both report the same
 // post-loop coverage.
 //

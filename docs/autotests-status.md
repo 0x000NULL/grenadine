@@ -6,7 +6,7 @@ amended for M1.12). A test passes when the guest exits 0 and its stdout is byte 
 real-hardware `.expected` (LF, nothing normalised). docs/autotests-baseline.md stays the
 historical M1.1 baseline.
 
-Measured trees: the interpreter section below is `87ddbc0` plus the M1.6 / M1.15 / ee/lsu
+Measured trees: the interpreter section below is `faf0668` plus the M1.6 / M1.15 / ee/lsu
 changes (COP0 model incl. performance counters, EE-visible VU memory, the LWR upper-word rule;
 DECISIONS.md #16), linux-release in `build/t28`, ninja -j3, `recomp-build` container. The
 translated section is the M1.9 run (DECISIONS.md #18): `474d399` plus the M1.9 working tree,

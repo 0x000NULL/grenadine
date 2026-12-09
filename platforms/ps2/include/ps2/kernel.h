@@ -1,4 +1,4 @@
-// EE kernel HLE (PLAN.md "Platform module: PS2", HLE paragraph; DECISIONS.md #12).
+// EE kernel HLE (the design plan "Platform module: PS2", HLE paragraph; DECISIONS.md #12).
 //
 // The fallback interpreter hands every SYSCALL to kernel_syscall(); translated code reaches it
 // too, because the emitter ends a block at SYSCALL and hands the syscall pc to the interpreter.
@@ -13,7 +13,7 @@
 //     handler. A thread switch swaps the guest register set in Ctx. Switches only happen inside
 //     a syscall, and a syscall always runs with no translated frame on the host stack (both the
 //     interpreter and the emitter return to the dispatcher first), so no host fibers are needed
-//     yet; PLAN.md's fibers come back if switches ever happen elsewhere (M2 timers).
+//     yet; the design plan's fibers come back if switches ever happen elsewhere (M2 timers).
 //   * semaphores (Create/Delete/Signal/Wait/Poll/Refer + i-variants), heap end, OSD config
 //     params (fixed defaults), GetMemorySize = 32 MB, FlushCache, the kernel-patch calls ps2sdk
 //     crt0 makes (SetSyscall / Copy / GetEntryAddress / _InitTLB / _SetTLBEntry), Exit.

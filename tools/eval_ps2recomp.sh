@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/eval_ps2recomp.sh -- day-1 evaluation of ran-j/PS2Recomp (STATUS.md #19 -> DECISIONS.md #5).
+# tools/eval_ps2recomp.sh -- day-1 evaluation of ran-j/PS2Recomp (M0 task 19 -> DECISIONS.md #5).
 #
 # Reproduces the evaluation from a clean clone, entirely inside the recomp-build container.
 # NOTHING from PS2Recomp is copied into this repo: the clone, build trees, generated code and logs

@@ -98,7 +98,7 @@ At M0 every run stops at the first syscall, so the full sequence comes from a st
 
 - **How the scan works.** Every ELF was disassembled with `mips64r5900el-ps2-elf-objdump -d`
   in `recomp-ps2dev`. Each `syscall` was paired with the preceding `li`/`addiu $v1,$zero,N`
-  (ps2sdk's convention: negative N is the i-variant, as in ../ps2emu DECISIONS #15). All
+  (ps2sdk's convention: negative N is the i-variant, as in pomegranate DECISIONS #15). All
   syscall sites resolved to a constant N.
 - **What counts as reachable.** The scan follows direct control flow from the ELF entry point
   (a depth-first walk over `jal`/`j`/branches, in program order) and also walks the `.ctors`

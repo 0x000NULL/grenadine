@@ -1,4 +1,4 @@
-# Audio end to end (STATUS.md M4.2, DECISIONS #57; ps2/iop/audio.h): the own program audtone
+# Audio end to end (M4.2, DECISIONS #57; ps2/iop/audio.h): the own program audtone
 # (tests/elf/ee/audtone.c: 68 s of guest time through audsrv, 48000 Hz stereo, 22050 Hz mono, then
 # 4 s of 48000 Hz stereo at audsrv_set_volume(50))
 # and ps2sdk's audsrv samples playwav / playwav2 (host:song_22k.wav, 4 s), in the interpreter and

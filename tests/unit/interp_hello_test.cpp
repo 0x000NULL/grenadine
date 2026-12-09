@@ -1,4 +1,4 @@
-// THE acceptance test for the fallback interpreter (STATUS.md task 9): hello.elf, ingested by
+// THE acceptance test for the fallback interpreter (M0 task 9): hello.elf, ingested by
 // stage 1 and loaded into a fresh Ctx, runs to its debug-port exit entirely in the interpreter
 // and must print byte-for-byte what tests/elf/bin/hello.expected holds.
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS

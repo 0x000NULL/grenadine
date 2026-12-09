@@ -125,7 +125,7 @@ strong evidence, not proof: running doomdemo.elf on another PS2 implementation w
 
    Recommendation: (a) for the gate, plus (b) once as the independent check that the 25 frames
    are memory effects. Whichever is chosen needs a DECISIONS entry.
-2. **Windows == Linux.** Nothing has run on Windows yet (framework has none, #52). Build
+2. **Windows == Linux.** Nothing has run on Windows yet (the Linux box has none, #52). Build
    doomdemo/doom for x86_64-windows and run the DG-line comparison on the Windows PC.
 3. **Interp vs translated on the real-clock build.** doom.elf's 251-cycle drift between modes:
    find where translated code accounts cycles differently around timer reads (or accept it and

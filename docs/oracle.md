@@ -1,6 +1,6 @@
 # Play! oracle (M3.2)
 
-PLAN.md stage 7c: "oracle comparison: Play! (built-in HLE BIOS, `--elf`/`--disc`) under xvfb —
+pipeline stage 7c: "oracle comparison: Play! (built-in HLE BIOS, `--elf`/`--disc`) under xvfb —
 frames SSIM >= 0.97, stdout exact". This page covers the headless Play! runner that produces the
 oracle's frames and stdout, how its frame numbers line up with recomp's `--frames N`, and the
 SSIM definition the M3 gate uses. The recomp side is `--dump-dir <dir> [--dump-frames a,b,c]`

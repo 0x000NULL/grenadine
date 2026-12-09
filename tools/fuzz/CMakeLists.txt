@@ -1,4 +1,4 @@
-# recomp_fuzz: the translator-vs-interpreter differential fuzzer (STATUS.md M1.8, DECISIONS.md #17).
+# recomp_fuzz: the translator-vs-interpreter differential fuzzer (M1.8, DECISIONS.md #17).
 # A host tool: it lifts and emits cases with recomp_core, compiles the emitted code with the
 # game flags into a shared object and dlopens it next to the runtime and the interpreter it is
 # linked with. Linux only (dlopen, fork/exec); never cross-built, never part of a game.

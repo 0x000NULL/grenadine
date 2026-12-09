@@ -1,4 +1,4 @@
-# End-to-end acceptance for STATUS.md M2.4 (host: fileio): ps2sdk's libcglue/regress sample runs its
+# End-to-end acceptance for M2.4 (host: fileio): ps2sdk's libcglue/regress sample runs its
 # 14 newlib stdio self-checks (fopen/fgets/fread/fwrite/fseek/stat/mkdir/rmdir/opendir/readdir/
 # rewinddir/open) against a copy of tests/elf/bin/samples/host through the FILEIO RPC HLE
 # (ps2/iop/fileio.h), and every one must pass.

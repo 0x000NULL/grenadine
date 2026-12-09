@@ -1,4 +1,4 @@
-# M4 independent review (a0d7f78..2236b9c), 2026-10-20
+# M4 independent review (ec8e8b7..4cc7150), 2026-10-20
 
 Severity: **B** blocking (wrong behaviour that real homebrew would hit, or a test that locks in a wrong answer), **S** should fix, **N** note.
 
@@ -7,7 +7,7 @@ Method:
 - Read the HLE servers side by side with ps2sdk 3304cd8. Clones are in `scratchpad/review/ps2sdk` and `ps2sdk-mc`.
 - Ran a negative test of `tools/m4-gate.py summary` in a scratch clone (`scratchpad/review/neg`).
 - Checked the audio dumps against their source independently (`scratchpad/review/scripts/wavfine.py`).
-- Measured doomdemo old (49430e2) against new (4262e53) under heavy-lock slots. Scripts and logs are in `scratchpad/review/emit/`.
+- Measured doomdemo old (22fd89e) against new (158b12b) under heavy-lock slots. Scripts and logs are in `scratchpad/review/emit/`.
 
 Nothing in the repo was modified.
 
@@ -75,7 +75,7 @@ ps2sdk paths below are relative to the clone root.
 - `doom-gate.py:368` makes P0 an INFO row under `--no-native`. INFO rows "decide nothing" (`m4-gate.py:920`).
 
 **Evidence:**
-- In a scratch clone at 2236b9c, I took a copy of the real `runs/` and edited the Doom summary: options set to "oracle skipped", P0 rows deleted, and P4 replaced with doom-gate's own `--no-oracle` text.
+- In a scratch clone at 4cc7150, I took a copy of the real `runs/` and edited the Doom summary: options set to "oracle skipped", P0 rows deleted, and P4 replaced with doom-gate's own `--no-oracle` text.
 - `m4-gate.py summary ... doom=reused` printed `| 5 | doom-gate: P4 Play! == PS2 reference | PASS | not run (--no-oracle)...` and `M4_LINUX_OK`.
 - The default (non-reuse) path is fine: m4-gate.sh calls doom-gate.sh without those flags.
 
@@ -86,7 +86,7 @@ ps2sdk paths below are relative to the clone root.
 
 ### S3. The memory-card .expected files come from the HLE itself, and they lock in two values that differ from mcman.
 
-**How they were made:** neither DECISIONS #58 nor 8226d61 says how `mctest.expected`, `mctestold.expected`, `mctest_run2.expected` and `mc_example.expected` were obtained. Only the host-side file hashes were derived independently; I recomputed save.dat's 5456172e... from `((i*7+3)^(i>>8))&0xFF` and it matches. The other values (free counts, result codes, ent space) are recomp's own output, and two of them are wrong against ps2sdk mcman:
+**How they were made:** neither DECISIONS #58 nor 5f95b6e says how `mctest.expected`, `mctestold.expected`, `mctest_run2.expected` and `mc_example.expected` were obtained. Only the host-side file hashes were derived independently; I recomputed save.dat's 5456172e... from `((i*7+3)^(i>>8))&0xFF` and it matches. The other values (free counts, result codes, ent space) are recomp's own output, and two of them are wrong against ps2sdk mcman:
 
 **(a) mcUnformat leaves the card "seen".**
 - `platforms/ps2/src/iop/memcard.cpp:878-887`: `unformat()` clears `formatted` but leaves `seen = true`, so the next `detect()` (`:473-477`) answers 0.
@@ -144,13 +144,13 @@ Most of these are reasonable cleanups. Either model them, or reword #57 to "same
 ### S8. The audio-live exception (#63) is factually OK today, but its rule cannot see the code that produces the sound, and the approved build is not traceable.
 
 **Checked, supports the exception:**
-- audtone's deterministic WAV at efcc125 (commit message) and at HEAD (`docs/m4-results.md`) is the same: `d9d492ec...4ebc65`.
-- `git diff efcc125 2236b9c` is empty for audsrv.cpp, sif.cpp, events.cpp, audio_out.cpp, audio_live.cpp and audio.h. So the samples heard are those of the current build.
+- audtone's deterministic WAV at a6025f7 (commit message) and at HEAD (`docs/m4-results.md`) is the same: `d9d492ec...4ebc65`.
+- `git diff a6025f7 4cc7150` is empty for audsrv.cpp, sif.cpp, events.cpp, audio_out.cpp, audio_live.cpp and audio.h. So the samples heard are those of the current build.
 
 **Problems with the rule:**
 - The scope (`tools/m4-gate.py:66-68`) is only audio_live.cpp, audio_out.cpp, audio.h and audtone.elf. A later change to audsrv.cpp, sif.cpp, events, the timer or the emitter could change what is heard without making the approval stale.
 - The dirty flag is ignored for this row.
-- The row's commit is "inferred": the zip is from 20:15 and efcc125 was committed at 20:15:43, so the build most likely came from the uncommitted tree.
+- The row's commit is "inferred": the zip is from 20:15 and a6025f7 was committed at 20:15:43, so the build most likely came from the uncommitted tree.
 - B1 above changes the audible output of audtone anyway, so the approval must be redone after the fix.
 
 **Fix:**
@@ -173,8 +173,8 @@ Most of these are reasonable cleanups. Either model them, or reword #57 to "same
 
 ## Notes
 
-**N1. Cost of 6136b2d (measured).**
-- doomdemo translated, 6000 fields, wall time: old (49430e2) 92.9 / 77.4 / 107.0 s, new (4262e53) 78.2 / 96.1 / 83.1 / 90.5 / 88.7 / 88.3 s. Load average was 6-7 from other sessions, so there is no regression visible within the noise. #61's "91 s vs 81 s" is not reproducible; the gate itself recorded 81.6 s.
+**N1. Cost of 3069d9c (measured).**
+- doomdemo translated, 6000 fields, wall time: old (22fd89e) 92.9 / 77.4 / 107.0 s, new (158b12b) 78.2 / 96.1 / 83.1 / 90.5 / 88.7 / 88.3 s. Load average was 6-7 from other sessions, so there is no regression visible within the noise. #61's "91 s vs 81 s" is not reproducible; the gate itself recorded 81.6 s.
 - Coverage: 99.9987% -> 99.9982%. Interpreted cycles 342,437 -> 478,589; interp_entries 37 -> 272.
 - Profile rounds 2 -> 4; build time 381 -> 412 s.
 - `.text` 10.60 -> 12.76 MB (+20%): every store, including RAM fast-path stores, now reloads `ctx->cycles` and `next_event`.
@@ -190,7 +190,7 @@ Most of these are reasonable cleanups. Either model them, or reword #57 to "same
 - The ZRET fix matches a per-tick model: a Python transcription of the new `counter_advance` against a naive model gave 0 mismatches over the tested COMP and start values. Whether hardware's period is COMP or COMP+1 is not settled against PS2Tek.
 
 **N3. Weakened unit-test patterns (emitter).**
-- 6136b2d's edits to `cop1_test.cpp:1503-1504`, `vu0_macro_test.cpp:1071-1072` and `emit_test.cpp:341-342,423,452` cut the patterns before the `pending` argument. The intent is kept, and the golden (`tests/golden/emit/hello_main.cpp.golden`) does pin the values; I hand-checked them, they were not regenerated blindly.
+- 3069d9c's edits to `cop1_test.cpp:1503-1504`, `vu0_macro_test.cpp:1071-1072` and `emit_test.cpp:341-342,423,452` cut the patterns before the `pending` argument. The intent is kept, and the golden (`tests/golden/emit/hello_main.cpp.golden`) does pin the values; I hand-checked them, they were not regenerated blindly.
 - No test pins `pending` for a BC0x branch or a likely slot.
 - `pending = 0` is a default argument on every `rt::mem_*` (`runtime/include/recomp/mem.h`), so a future emitter call site that forgets it compiles silently. Give emitted code an overload without the default.
 - Stale comment: `platforms/ps2/include/ps2/events.h:13-14` still says "an interrupt lands at a different instruction in the two modes".

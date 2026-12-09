@@ -1,6 +1,6 @@
 # Doom target: licence and port survey (M4.4, 2026-10-19)
 
-Research only: nothing was fetched into the repo. Q10-Q12 in QUESTIONS.md hold the open decisions.
+Research only: nothing was fetched into the repo. Q10-Q12 were the open decisions (decided in DECISIONS #56).
 The four criteria: (1) a clear GPL-2-compatible licence for every file we build; (2) builds with
 the modern ps2dev image (ps2sdk + ee-gcc, newlib, gsKit); (3) the same game source builds natively
 for Linux, for the demo-playback checksum; (4) plays Freedoom and a demo deterministically.

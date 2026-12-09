@@ -1,4 +1,4 @@
-# One clock in both modes (STATUS.md M4.5, DECISIONS.md #61): the own program clockmodes
+# One clock in both modes (M4.5, DECISIONS.md #61): the own program clockmodes
 # (tests/elf/ee/clockmodes.c) reads TIMER0 inside a basic block, takes TIMER1 interrupts inside a
 # branch-free loop body, and takes toSPR DMA completion interrupts that a CHCR store schedules inside
 # the rest of its own block (DECISIONS #68, review S1). One translated build (the profile loop, --rounds 2), then the same binary

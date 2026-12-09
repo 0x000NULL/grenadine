@@ -1,4 +1,4 @@
-# Conformance floor for the interpreter (STATUS.md M1.3): runs the ps2autotests runner in interp
+# Conformance floor for the interpreter (M1.3): runs the ps2autotests runner in interp
 # mode over the conformance set and fails when fewer tests pass than the committed floor.
 #
 #   cmake -DRECOMP=<recomp exe> -DDIR=<tests/elf/bin/autotests> -DFLOOR=<INTERP_FLOOR file>

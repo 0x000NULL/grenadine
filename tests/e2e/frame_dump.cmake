@@ -1,4 +1,4 @@
-# End-to-end check of `--dump-dir` / `--dump-frames` (STATUS.md M3.4, DECISIONS.md "GS local
+# End-to-end check of `--dump-dir` / `--dump-frames` (M3.4, DECISIONS.md "GS local
 # memory"): ps2sdk's graph sample, 100% interpreter, runs to `--frames 4`; every VBLANK start
 # 1..4 leaves frame_000N.png (640x448 RGB, stored deflate: fixed size), `--dump-frames 2,4`
 # leaves exactly those two, and the bytes are identical run to run and to the full dump.

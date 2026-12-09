@@ -1,4 +1,4 @@
-# Oracle image (M3.2, PLAN.md stage 7c): Play! built from source as a libretro core, driven by
+# Oracle image (M3.2, pipeline stage 7c): Play! built from source as a libretro core, driven by
 # retroarch under xvfb with Mesa llvmpipe. Play! boots bare ELFs with its own HLE BIOS; no Sony
 # BIOS exists in this image or anywhere in the repo. Not part of `make check` (too heavy):
 # `gmake oracle-image` builds it, `gmake oracle-smoke` proves it. See docs/oracle.md.

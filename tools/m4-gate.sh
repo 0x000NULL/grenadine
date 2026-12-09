@@ -1,5 +1,5 @@
 #!/bin/sh
-# M4 gate (PLAN.md "M4 IOP HLE", STATUS.md M4.6, DECISIONS #63). Run from the host on a clean checkout:
+# M4 gate (milestone M4, IOP HLE, M4.6, DECISIONS #63). Run from the host on a clean checkout:
 #
 #   BUILD_DIR=build/t7 JOBS=8 tools/m4-gate.sh [--allow-dirty] [--check-log FILE] [--reuse-doom]
 #                                              [--windows-packages] [--no-doom]
@@ -15,7 +15,8 @@
 #   5. tools/doom-gate.sh (strict state, takes its own slots) with the same BUILD_DIR; --reuse-doom
 #      imports the existing runs/doom-gate/summary.md instead (must name this commit and recomp sha256
 #      and be a full run: Play! and the native rebuild run, fresh builds, strict state; DECISIONS #68).
-#      --no-doom skips it (diagnosis only: the verdict is then FAIL).
+#      --no-doom skips it (diagnosis only: the verdict is then FAIL). Without the Doom ELFs
+#      (`make doom-elf`; never committed, DECISIONS #70) it is skipped the same way.
 #   7. Windows: docs/m4-windows.tsv (results recorded on the Windows PC), with commit and staleness per check.
 #      --windows-packages also builds every Windows package from this checkout: out/m4-win/<check>.zip,
 #      out/m4-win/m4-win.zip (all of them + check-all.ps1), manifest.tsv, SHA256SUMS (and the Doom gate
@@ -59,6 +60,12 @@ if [ -f .git ]; then
 fi
 export MSYS_NO_PATHCONV=1
 DC="docker compose run --rm -e BUILD_DIR=$BUILD_DIR"
+
+# --- the Doom ELFs are not committed (DECISIONS #70): without them the Doom gate is skipped
+if [ $NO_DOOM = 0 ] && [ $REUSE_DOOM = 0 ] && { [ ! -f tests/elf/bin/doom/doom.elf ] || [ ! -f tests/elf/bin/doom/doomdemo.elf ]; }; then
+    echo "m4-gate: tests/elf/bin/doom/*.elf are not built (make doom-elf): Doom gate skipped, as with --no-doom"
+    NO_DOOM=1
+fi
 
 # --- prerequisites of the Doom gate, checked before anything runs (review N7, DECISIONS #68)
 if [ $NO_DOOM = 0 ] && [ $REUSE_DOOM = 0 ]; then

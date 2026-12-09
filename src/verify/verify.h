@@ -1,10 +1,10 @@
 // Stage 7: verify. At M0 two checks exist: (a) the game's captured stdout is byte for byte the
 // target's `.expected` file, and (b) determinism: two headless runs produce identical stdout and
 // an identical trace.json (the seed of the M2 `--deterministic` gate; hello must already hold).
-// M2.5 adds (c) PLAN.md 7(d): N `--deterministic` runs write byte-identical hash.json files
+// M2.5 adds (c) stage 7(d): N `--deterministic` runs write byte-identical hash.json files
 // (per-frame state hashes + the final SHA-256s, runtime/include/recomp/state_hash.h), and the
 // first differing frame is reported. Conformance, differential fuzzing and the Play! oracle
-// (PLAN.md stage 7) arrive at M1-M3.
+// (pipeline stage 7) arrive at M1-M3.
 //
 // No exceptions: every check returns a report whose `detail` explains a failure.
 #pragma once
@@ -30,7 +30,7 @@ VerifyReport verify_stdout(const std::filesystem::path& captured_stdout, const s
 VerifyReport verify_determinism(const std::filesystem::path& binary, const std::filesystem::path& work_dir,
                                 int runs = 2);
 
-/// PLAN.md 7(d): `runs` runs of `binary`, each
+/// stage 7(d): `runs` runs of `binary`, each
 ///   <binary> --headless [--frames N] --trace <run>/trace.json --deterministic
 ///            --hash-out <run>/hash.json --host-dir <run>/host [--no-translate]
 ///            [--mc-dir <run>/memcard] [extra_args]

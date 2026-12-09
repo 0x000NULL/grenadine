@@ -1,6 +1,6 @@
 # gsKit SSIM gate: runner and status (M3.6)
 
-The M3 gate (STATUS.md "Milestone: M3", PLAN.md stage 7c): every one of the 20 gsKit examples
+The M3 gate (milestone M3, pipeline stage 7c): every one of the 20 gsKit examples
 (docs/gskit-baseline.md) renders with luma SSIM >= 0.97 against Play! on every frame of 120,
 recomp frame N against Play! frame N+offset, offset = the onset difference (docs/oracle.md
 "Frame alignment", "Onset alignment"; "SSIM"). Gate scope:
@@ -157,7 +157,7 @@ binary there and the .exe natively on this Windows 11 host, both `--headless --f
 hash.json byte-identical, every frame PNG's sha256 identical. Output: `out\gskit-cross\<mode>\`
 (`summary.md`, per example linux/win hash.json and frame sha256 lists).
 
-**interp 20/20 same, translated 6/6 same** (2026-10-14, the M3.6c build, a9865fa).
+**interp 20/20 same, translated 6/6 same** (2026-10-14, the M3.6c build, 7ce4933).
 
 | name | interp hash.json sha256 | interp frames | translated hash.json sha256 | translated frames |
 |---|---|---|---|---|

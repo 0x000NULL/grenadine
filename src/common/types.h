@@ -1,5 +1,5 @@
 // Core scalar types shared by every stage, the runtime, and the PS2 platform module.
-// Vendored from ../ps2emu (own code, see LICENSES.md); the ps2:: namespace is kept as an alias so
+// Vendored from pomegranate (own code, see LICENSES.md); the ps2:: namespace is kept as an alias so
 // vendored platform code compiles unchanged.
 #pragma once
 #include <cstddef>

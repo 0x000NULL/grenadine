@@ -1,0 +1,58 @@
+# CI mirrors the local gate: the same toolchain as docker/build.Dockerfile, the same `make check`
+# (three presets, unit + e2e tests under ASan/UBSan, legal scan). The native Windows acceptance
+# runs on Windows 11 outside CI; CI only cross-builds the .exe.
+#
+# GitHub-hosted runners only. `make check` on the runner forwards into the recomp-build container
+# through docker compose exactly as on a developer machine (the image is built from
+# docker/build.Dockerfile in the job, so `container:` cannot name it). Started by hand until it has
+# been seen to pass (DECISIONS #70).
+name: check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build the recomp-build image
+        run: make image
+      - name: make check
+        run: make check JOBS=4
+      - name: Upload check log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-log
+          path: runs/check.log
+          if-no-files-found: ignore
+
+  doom-elf:
+    # The GPL-2 Doom test ELFs are not committed (DECISIONS #70): build them from the pinned
+    # doomgeneric commit in recomp-ps2dev and check them against tests/elf/bin/doom/SHA256SUMS.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache the pinned downloads (doomgeneric archive, Freedoom)
+        uses: actions/cache@v4
+        with:
+          path: cache/doom/dl
+          key: doom-dl-${{ hashFiles('tools/doom-fetch.sh', 'tools/doom-archive-check.sh') }}
+      - name: Fetch and verify the pinned downloads
+        run: sh tools/doom-fetch.sh
+      - name: Build the Doom ELFs
+        run: make doom-elf
+      # doom.mk rewrites SHA256SUMS from what it built, so the committed manifest must be unchanged.
+      # Not uploaded: the Doom ELFs are never distributed (DECISIONS #69).
+      - name: Check them against the committed manifest
+        run: |
+          git diff --exit-code -- tests/elf/bin/doom/SHA256SUMS
+          cd tests/elf/bin/doom && sha256sum -c SHA256SUMS

@@ -1,4 +1,4 @@
-// Fallback R5900 integer interpreter (STATUS.md task 9). Table-driven from the shared X-macro
+// Fallback R5900 integer interpreter (M0 task 9). Table-driven from the shared X-macro
 // inventory: decode() gives Op/Group/fields, this file gives semantics. It is the oracle for
 // differential testing of the translator, so it favours obvious over fast.
 //

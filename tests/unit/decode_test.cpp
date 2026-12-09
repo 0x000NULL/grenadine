@@ -27,7 +27,7 @@ constexpr Vector kVectors[] = {
 constexpr std::size_t kVectorCount = sizeof(kVectors) / sizeof(kVectors[0]);
 constexpr std::size_t kOpCount = static_cast<std::size_t>(Op::Count);
 
-static_assert(kVectorCount >= 150, "STATUS.md item 7 acceptance: at least 150 vectors");
+static_assert(kVectorCount >= 150, "M0 item 7 acceptance: at least 150 vectors");
 
 }  // namespace
 

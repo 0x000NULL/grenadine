@@ -1,5 +1,5 @@
 // Stage 7 (a): the ps2autotests conformance runner behind `recomp verify --autotests <dir>`
-// (STATUS.md M1.3, PLAN.md stage 7).
+// (M1.3, pipeline stage 7).
 //
 // For every <dir>/<group>/<name>.elf with a sibling <name>.expected, in each requested mode:
 //   1. build it in this process: interp mode = ingest -> discover -> emit (no functions) -> link

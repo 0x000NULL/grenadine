@@ -1,6 +1,7 @@
 #!/bin/sh
 # M4.5 Doom gate (docs/doom-gate.md, DECISIONS #62). Run from the host, outside `make check` (it
-# needs the Freedoom cache from tools/doom-fetch.sh, the recomp-oracle image and ~20 min):
+# needs the Doom ELFs from `make doom-elf`, the Freedoom cache from tools/doom-fetch.sh, the
+# recomp-oracle image and ~20 min):
 #
 #   BUILD_DIR=build/t6 tools/doom-gate.sh [--no-native] [--no-oracle] [--no-windows] [--no-strict-state]
 #                                         [--skip-build]
@@ -31,6 +32,16 @@ while [ $# -gt 0 ]; do
     shift
 done
 BUILD_DIR=${BUILD_DIR:-build}
+# The Doom ELFs are not committed (GPL-2, DECISIONS #70): without them the gate is skipped, not
+# failed. With them they must be the bytes of the committed tests/elf/bin/doom/SHA256SUMS (doom.mk
+# rewrites that manifest from what it built, so it must also be unchanged).
+if [ ! -f tests/elf/bin/doom/doom.elf ] || [ ! -f tests/elf/bin/doom/doomdemo.elf ]; then
+    echo "doom-gate: SKIP: tests/elf/bin/doom/{doom,doomdemo}.elf are not built (never committed); run \`make doom-elf\`"
+    echo DOOM_GATE_SKIP
+    exit 0
+fi
+{ git diff --quiet -- tests/elf/bin/doom/SHA256SUMS && (cd tests/elf/bin/doom && sha256sum -c --quiet SHA256SUMS); } || \
+    { echo "doom-gate: the Doom ELFs are not the committed tests/elf/bin/doom/SHA256SUMS bytes"; echo DOOM_GATE_FAIL; exit 1; }
 # Prerequisites up front (review N7, DECISIONS #68), before any slot or build.
 DGC=$(sed -n 's/^DG_COMMIT=//p' tools/doom-archive-check.sh)
 miss=""

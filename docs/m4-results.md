@@ -2,15 +2,15 @@
 
 Written by `tools/m4-gate.sh` (copy of runs/m4-gate/summary.md). How the rows are decided: DECISIONS #63; Windows results: docs/m4-windows.tsv.
 
-- checkout: commit `3173f94056cd0d39d065057d012f87ca71c7a123`, dirty: no
+- checkout: commit `862bd80ca92ca1c0513645d4b73e9f5d30911bab`, dirty: no
 - recomp: `/work/build/c4262/linux-release/recomp` sha256 `2aa620a2fdb119eb7585bcac8e2402edd4fa2c6b5018352daad419cb0040c416`; ctest's `/work/build/c4262/linux-check/recomp` sha256 `53e15332c58f4506f32803686912a6840150471fb856982b5367611c13ade910`
 - run: 2026-10-21T15:01:43-07:00, BUILD_DIR build/c4262, options: none
 - Linux rows: 67, 0 not PASS; Windows checks: pad OK, audio OK, audio-live OK, memcard OK, doom OK
 
 | item | check | result | detail |
 |---|---|---|---|
-| 0 | checkout clean and unchanged during the run | PASS | HEAD 3173f94056cd at start 3173f94056cd; dirty at start: no, at end: no |
-| 1 | make check provenance == this gate (HEAD, dirty, recomp sha256 of linux-release and linux-check) | PASS | log runs/m4-gate/check.log: commit 3173f94056cd, dirty no, recomp 2aa620a2fdb119eb, check 53e15332c58f4506 |
+| 0 | checkout clean and unchanged during the run | PASS | HEAD 862bd80ca92c at start 862bd80ca92c; dirty at start: no, at end: no |
+| 1 | make check provenance == this gate (HEAD, dirty, recomp sha256 of linux-release and linux-check) | PASS | log runs/m4-gate/check.log: commit 862bd80ca92c, dirty no, recomp 2aa620a2fdb119eb, check 53e15332c58f4506 |
 | 1 | make check -> RECOMP_CHECK_OK | PASS | RECOMP_CHECK_OK; 100% tests passed, 0 tests failed out of 21; SSIM_TEST_OK True, LEGAL_OK True, exit 0, 255 s |
 | 1 | ctest e2e_pad_script_interp | PASS | make check: Passed |
 | 1 | ctest e2e_pad_script_translated | PASS | make check: Passed |
@@ -42,7 +42,7 @@ Written by `tools/m4-gate.sh` (copy of runs/m4-gate/summary.md). How the rows ar
 | 4 | M4.3 e2e_memcard_interp card folder on the host | PASS | mc0/RECOMP-MCTEST/icon.sys ee6dd05646f3aeaf, mc0/RECOMP-MCTEST/save.dat 5456172ec85b9a8a |
 | 4 | M4.3 persistence translated (gate re-run): run 1 == mctest.expected, run 2 reads the save back == mctest_run2.expected, host files sha256 | PASS | rc 0/0, stdout True/True; mc0/RECOMP-MCTEST/icon.sys 964 B ee6dd05646f3aeaf, mc0/RECOMP-MCTEST/save.dat 5000 B 5456172ec85b9a8a |
 | 4 | M4.3 e2e_memcard_translated card folder on the host | PASS | mc0/RECOMP-MCTEST/icon.sys ee6dd05646f3aeaf, mc0/RECOMP-MCTEST/save.dat 5456172ec85b9a8a |
-| 5 | Doom gate provenance == this gate (HEAD, dirty, recomp sha256) | PASS | commit 3173f94056cd, dirty no, recomp 2aa620a2fdb119eb |
+| 5 | Doom gate provenance == this gate (HEAD, dirty, recomp sha256) | PASS | commit 862bd80ca92c, dirty no, recomp 2aa620a2fdb119eb |
 | 5 | tools/doom-gate.sh (default: strict state) -> DOOM_GATE_OK | PASS | DOOM_GATE_OK; strict-state on; doom-gate.sh exit 0 |
 | 5 | doom-gate: P3 committed references consistent | PASS | doomdemo.ps2.expected vs doomdemo.expected: 2702 frames, CRC differs exactly on the listed frames; frames.tsv: 3 native-unstable, 22 ps2-layout; addrdep [1256, 1807, 2111] all native-unstable |
 | 5 | doom-gate: P0 native build == doomdemo.expected (ASLR off, 2 runs) | PASS | DOOM_NATIVE_OK |
@@ -75,11 +75,11 @@ Written by `tools/m4-gate.sh` (copy of runs/m4-gate/summary.md). How the rows ar
 | 6 | interp == translated final state: clockmodes | PASS | 56cb31356fc799c3 / 56cb31356fc799c3 (e2e_clock_modes (one build; hash.json equal apart from "mode": True)) |
 | 6 | interp == translated final state: doomdemo | PASS | ce56892e73386b83 / ce56892e73386b83 (doom gate runs/doom-gate/doomdemo-{interp,translated}) |
 | 6 | interp == translated final state: doom | PASS | 0641ec65140816cf / 0641ec65140816cf (doom gate runs/doom-gate/doom-{interp,translated}) |
-| 7 | Windows pad (pad.zip (m4-win.zip 1b9ad784...)) | OK | recorded M41_WIN_OK on 2026-10-21 by check-all.ps1 on the Windows PC, files checked separately; package sha256 49c0cf4c818b40396fce0e2105dd0e8963bbe8dceb5a706c68a8e50f6025a459; built at 8e79bc1; no product/input change since; reported: "the rest ran and passed" (RESULT lines on the console, not saved); file check: scripted stdout + hash.json == Linux; start: lines live_none 0000, live_cross 4000 (p ff), live_start_lup 0008 ly 00, live_unfocused 0000 (Z held while another window had focus): focus fix verified both ways (#67/#68); XInput untested (no controller) |
-| 7 | Windows audio (audio.zip (m4-win.zip 1b9ad784...)) | OK | recorded M42_WIN_OK on 2026-10-21 by check-all.ps1 on the Windows PC, files checked separately; package sha256 e2e6ae652f648d04069d6b8fd266c992378a3c06dc57837bee7a6814eaa4992d; built at 8e79bc1; no product/input change since; reported: "the rest ran and passed"; file check: det.out == audtone.expected, det.hash.json == Linux, det.wav sha256 edcc5a6e...b1f6 == Linux reference (winref/audio/ref.tsv), live.out == expected |
-| 7 | Windows audio-live (audio.zip (m4-win.zip 1b9ad784...)) | OK | recorded APPROVED on 2026-10-21 by ear on the Windows PC; package sha256 e2e6ae652f648d04069d6b8fd266c992378a3c06dc57837bee7a6814eaa4992d; built at 8e79bc1; no product/input change since; "the sound is fine": ~68 s audtone through waveOut incl. the half-volume segment (B1 fix); replaces #59 (#67) |
-| 7 | Windows memcard (memcard.zip (m4-win.zip 1b9ad784...)) | OK | recorded M43_WIN_OK on 2026-10-21 by check-all.ps1 on the Windows PC, files checked separately; package sha256 1111f451f6463a373bdc0f0154f84bad8cc6efbca97c67e3bf860d75fbbd8b56; built at 8e79bc1; no product/input change since; reported: "the rest ran and passed"; file check: run1/run2 stdout + hash.json == Linux, card holds mc0\RECOMP-MCTEST\icon.sys and save.dat |
-| 7 | Windows doom (doom.zip (m4-win.zip 1b9ad784...)) | OK | recorded DOOM_WIN_OK on 2026-10-21 by a run on the Windows PC (re-run under its lock); package sha256 a9f7622c16423901e0ddfa60725ed9c3e9aa320758c360a6b81d150d61936d2c; built at 8e79bc1; no product/input change since; doomdemo translated 93.7 s: 2703 DG lines == Linux, hash.json == Linux; doomdemo --no-translate 303.5 s: 2703 DG lines == Linux; doom translated 17.6 s: stdout + hash.json == Linux, field 400 main menu dumped. (A first run was stopped at DGFRAME 1601 in the silent interp pass.) |
+| 7 | Windows pad (pad.zip (m4-win.zip 1b9ad784...)) | OK | recorded M41_WIN_OK on 2026-10-21 by check-all.ps1 on the Windows PC, files checked separately; package sha256 49c0cf4c818b40396fce0e2105dd0e8963bbe8dceb5a706c68a8e50f6025a459; built at 85f0720; no product/input change since; reported: "the rest ran and passed" (RESULT lines on the console, not saved); file check: scripted stdout + hash.json == Linux; start: lines live_none 0000, live_cross 4000 (p ff), live_start_lup 0008 ly 00, live_unfocused 0000 (Z held while another window had focus): focus fix verified both ways (#67/#68); XInput untested (no controller) |
+| 7 | Windows audio (audio.zip (m4-win.zip 1b9ad784...)) | OK | recorded M42_WIN_OK on 2026-10-21 by check-all.ps1 on the Windows PC, files checked separately; package sha256 e2e6ae652f648d04069d6b8fd266c992378a3c06dc57837bee7a6814eaa4992d; built at 85f0720; no product/input change since; reported: "the rest ran and passed"; file check: det.out == audtone.expected, det.hash.json == Linux, det.wav sha256 edcc5a6e...b1f6 == Linux reference (winref/audio/ref.tsv), live.out == expected |
+| 7 | Windows audio-live (audio.zip (m4-win.zip 1b9ad784...)) | OK | recorded APPROVED on 2026-10-21 by ear on the Windows PC; package sha256 e2e6ae652f648d04069d6b8fd266c992378a3c06dc57837bee7a6814eaa4992d; built at 85f0720; no product/input change since; "the sound is fine": ~68 s audtone through waveOut incl. the half-volume segment (B1 fix); replaces #59 (#67) |
+| 7 | Windows memcard (memcard.zip (m4-win.zip 1b9ad784...)) | OK | recorded M43_WIN_OK on 2026-10-21 by check-all.ps1 on the Windows PC, files checked separately; package sha256 1111f451f6463a373bdc0f0154f84bad8cc6efbca97c67e3bf860d75fbbd8b56; built at 85f0720; no product/input change since; reported: "the rest ran and passed"; file check: run1/run2 stdout + hash.json == Linux, card holds mc0\RECOMP-MCTEST\icon.sys and save.dat |
+| 7 | Windows doom (doom.zip (m4-win.zip 1b9ad784...)) | OK | recorded DOOM_WIN_OK on 2026-10-21 by a run on the Windows PC (re-run under its lock); package sha256 a9f7622c16423901e0ddfa60725ed9c3e9aa320758c360a6b81d150d61936d2c; built at 85f0720; no product/input change since; doomdemo translated 93.7 s: 2703 DG lines == Linux, hash.json == Linux; doomdemo --no-translate 303.5 s: 2703 DG lines == Linux; doom translated 17.6 s: stdout + hash.json == Linux, field 400 main menu dumped. (A first run was stopped at DGFRAME 1601 in the silent interp pass.) |
 | 8 | tools/legal-scan.sh on the tree -> LEGAL_OK | PASS | LEGAL_OK |
 
 M4_LINUX_OK

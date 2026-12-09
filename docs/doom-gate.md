@@ -123,7 +123,7 @@ Gate rules, in tools/doom-gate.py:
 
 **State hash across modes (P6, strict).** doom.elf reads the EE timer. Before the M4.5a fix
 (DECISIONS #61) its interp and translated cycle totals differed (2625968230 vs 2625968382 over 600
-fields), so the gate first reported this as an INFO row. Since 6136b2d both modes end in the same
+fields), so the gate first reported this as an INFO row. Since 3069d9c both modes end in the same
 final state, and the gate requires it by default; `--no-strict-state` (or `DOOM_STRICT_STATE=0`)
 turns the check off for diagnosis only. The menu golden picture was re-checked after the fix and is
 unchanged (d309c41294b8622c).
@@ -131,11 +131,13 @@ unchanged (d309c41294b8622c).
 ## 5. Running it
 
     tools/doom-fetch.sh                      # once: cache/doom/ (WAD, archive)
+    make doom-elf                            # the Doom ELFs (never committed, DECISIONS #70)
     make oracle-image                        # once per machine (build slot)
     make check BUILD_DIR=build/t6 JOBS=8     # the recomp under test (build slot)
     BUILD_DIR=build/t6 tools/doom-gate.sh    # -> runs/doom-gate/summary.md, DOOM_GATE_OK / DOOM_GATE_FAIL
 
-The first two lines are prerequisites, once per machine. `tools/doom-gate.sh` and
+The first three lines are prerequisites, once per machine (`make doom-elf` again after a change
+to tests/elf/doom/; without the ELFs `tools/doom-gate.sh` prints DOOM_GATE_SKIP, DECISIONS #70). `tools/doom-gate.sh` and
 `tools/m4-gate.sh` check both before they start (the WAD and the pinned doomgeneric archive in
 `cache/doom/`, the `recomp-oracle` image), and fail at once with these two commands if either is
 missing (review N7, DECISIONS #68). `tools/m4-gate.sh --reuse-doom` and `--no-doom` do not need them.
@@ -202,11 +204,11 @@ Pixel evidence, as measured above:
 
 ### On main after M4.5a (strict state on)
 
-`BUILD_DIR=build tools/doom-gate.sh --strict-state` on 6136b2d plus this change's uncommitted gate
+`BUILD_DIR=build tools/doom-gate.sh --strict-state` on 3069d9c plus this change's uncommitted gate
 files (hence "dirty"); DOOM_GATE_OK. The M4.6 gate re-runs it on a clean checkout.
 
 - recomp: `/work/build/linux-release/recomp` sha256 `751c4e3a2446824492bc1c4e890a8c23da8138f70dacec1af2ef00b0d6ba1c4b`
-- checkout: commit `6136b2d97ee6358276b9280b0ad6b356eb4cafd4`, dirty: yes (13 paths)
+- checkout: commit `3069d9ca02254c25246553ded3d960363fec0039`, dirty: yes (13 paths)
 - doomdemo.elf `7c94a242905db1fa`, doom.elf `17ba16135018e153`, freedoom2.wad `a8772e0888470325`
 - options: strict-state on, oracle run/cached
 

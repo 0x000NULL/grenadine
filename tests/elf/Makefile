@@ -28,7 +28,7 @@ include samples.mk
 # gsKit examples -> bin/gskit/; see gskit.mk.
 include gskit.mk
 
-# Doom (doomgeneric + our GPL-2 layer) -> bin/doom/; see doom.mk.
+# Doom (doomgeneric + our GPL-2 layer) -> bin/doom/, never committed (DECISIONS #70); see doom.mk.
 include doom.mk
 
 bin/%_sym.elf: ee/%.c ee/crt0.S ee/link.ld ee/ps2test.h

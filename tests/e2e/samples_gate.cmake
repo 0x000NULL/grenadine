@@ -1,4 +1,4 @@
-# Samples floor (STATUS.md M2.6): runs the ps2sdk samples runner in interp mode over
+# Samples floor (M2.6): runs the ps2sdk samples runner in interp mode over
 # tests/elf/bin/samples (every <name>.elf with a <name>.run spec, src/verify/samples.h): each
 # sample is built, run 3 times with --deterministic --hash-out (the hash files must be identical)
 # and, where <name>.expected exists, its stdout compared byte for byte. Fails when fewer samples

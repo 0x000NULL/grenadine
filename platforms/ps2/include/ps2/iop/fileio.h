@@ -1,5 +1,5 @@
 // The HLE IOP's ioman layer behind the FILEIO RPC server (0x80000001, ps2/sif.h): one guest fd
-// space holding console ttys and a `host:` directory on the host filesystem (STATUS.md M2.4,
+// space holding console ttys and a `host:` directory on the host filesystem (M2.4,
 // DECISIONS.md #22). The RPC server (src/iop/rpc_servers.cpp) only marshals arguments; every
 // file operation, the path mapping and the errno values live here so they can be tested without
 // SIF.

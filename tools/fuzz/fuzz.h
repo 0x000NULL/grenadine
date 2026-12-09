@@ -1,4 +1,4 @@
-// recomp_fuzz: translator-vs-interpreter differential fuzzer (STATUS.md M1.8, PLAN.md stage 7b,
+// recomp_fuzz: translator-vs-interpreter differential fuzzer (M1.8, pipeline stage 7b,
 // DECISIONS.md #17).
 //
 // A case is a short guest function built from valid R5900 encodings (the decode table,

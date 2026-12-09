@@ -15,7 +15,7 @@
 //    (M1.5) and COP2 macro mode (M1.7; BC1x/BC2x are ordinary Branch/BranchLikely
 //    terminators) are ordinary instructions.
 //  - A delay slot holding a control-flow instruction makes the function not liftable
-//    (PLAN.md stage 4: branch-in-delay-slot is a hard error). A delay slot holding an
+//    (pipeline stage 4: branch-in-delay-slot is a hard error). A delay slot holding an
 //    untranslated instruction (VCALLMS/Invalid/syscall/trap) turns the terminator into
 //    Unimplemented/Invalid at the *branch* pc so the interpreter executes the pair.
 #pragma once

@@ -1,4 +1,4 @@
-// The HLE memory card (ps2/iop/memcard.h, STATUS.md M4.3, DECISIONS #58): mcman's file system on a
+// The HLE memory card (ps2/iop/memcard.h, M4.3, DECISIONS #58): mcman's file system on a
 // temporary host folder: detection and presence, name and path rules, listings (order, "." / "..",
 // wildcards, attributes, the 64-byte sceMcTblGetDir layout), free-space accounting of an 8 MB
 // card, the sceMcRes* answers libmc callers expect, format / unformat, set-file-info and rename,

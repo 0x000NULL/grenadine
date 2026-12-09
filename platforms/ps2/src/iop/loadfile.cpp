@@ -1,4 +1,4 @@
-// HLE LOADFILE server 0x80000006 and the HLE module table (M3.3; PLAN.md "loadfile (rom0:/host:
+// HLE LOADFILE server 0x80000006 and the HLE module table (M3.3; the design plan "loadfile (rom0:/host:
 // names -> HLE module table)").
 //
 // Behaviour references (read only, nothing copied; LICENSES.md): ps2sdk ee/kernel/src/loadfile.c
@@ -10,7 +10,7 @@
 // GET_VERSION answers 0x30303133) and iop/system/modload (a module file that cannot be opened is
 // KE_NOFILE, -203; iop/kernel/include/kerr.h).
 //
-// The HLE IOP runs no IRX code (Phase B, PLAN.md). "Loading" a module means: if its name is in
+// The HLE IOP runs no IRX code (Phase B, the design plan). "Loading" a module means: if its name is in
 // the table below, it is resident at once (start result MODULE_RESIDENT_END = 0) and its RPC
 // servers become bindable; the module file itself is never read, so it need not exist. Any other
 // module - a rom0: module the HLE does not implement, an IRX on host:/cdrom0:

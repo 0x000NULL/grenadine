@@ -6,13 +6,14 @@
 #                 windows cross-build), legal scan. Prints RECOMP_CHECK_OK on success.
 #   make build    release build of the host tool only
 #   make elf      rebuild tests/elf/bin/* in the ps2dev container
+#   make doom-elf build only the Doom test ELFs (tests/elf/bin/doom/, never committed, DECISIONS #70)
 #   make image    (re)build the recomp-build docker image
 #   make shell    interactive shell in the build container
 #   make legal    run tools/legal-scan.sh
 #   make oracle-image  (re)build the recomp-oracle image (Play! libretro + retroarch; not in check)
 #   make oracle-smoke  run tools/oracle/smoke.sh in it (graph/hello/alu under Play!, docs/oracle.md)
 
-.PHONY: all configure build check test elf image shell legal clean oracle-image oracle-smoke
+.PHONY: all configure build check test elf doom-elf image shell legal clean oracle-image oracle-smoke
 
 ifeq ($(RECOMP_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
@@ -27,6 +28,9 @@ all build configure check test legal clean:
 elf:
 	$(COMPOSE) run --rm --user "$$(id -u):$$(id -g)" ps2dev sh -c \
 	  'make -C tests/elf && find tests/elf/bin -name "*.elf" -exec chmod 644 {} +'
+doom-elf:
+	$(COMPOSE) run --rm --user "$$(id -u):$$(id -g)" ps2dev sh -c \
+	  'make -C tests/elf doom && chmod 644 tests/elf/bin/doom/*.elf'
 image:
 	$(COMPOSE) build build
 shell:

@@ -1,4 +1,4 @@
-// The HLE IOP's ioman layer behind FILEIO (ps2/iop/fileio.h, STATUS.md M2.4): host: path mapping
+// The HLE IOP's ioman layer behind FILEIO (ps2/iop/fileio.h, M2.4): host: path mapping
 // and the escape rules (a security boundary), open/read/write/lseek/close on a temporary host
 // directory, sorted dopen/dread, the io_stat_t / io_dirent_t layouts, the errno values, the FILEIO
 // RPC marshalling over SIF (what lands in EE memory), and the two ps2sdk samples that use host:

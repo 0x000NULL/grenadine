@@ -1,4 +1,4 @@
-# Scripted pad input end to end (STATUS.md M4.1, docs/pad-script.md): the own program padscript
+# Scripted pad input end to end (M4.1, docs/pad-script.md): the own program padscript
 # (tests/elf/ee/padscript.c) driven by tests/elf/bin/samples/padscript.pad must print exactly
 # padscript.expected, in one mode per test:
 #

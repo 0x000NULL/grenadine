@@ -1,4 +1,4 @@
-// Conformance runner (src/verify/autotests.h, STATUS.md M1.3) unit tests: test discovery, the
+// Conformance runner (src/verify/autotests.h, M1.3) unit tests: test discovery, the
 // first-differing-line compare, and run_all + the reports, driven by a stand-in builder whose
 // "games" are shell scripts (as in verify_test.cpp) so no real build is needed.
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
