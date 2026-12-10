@@ -1,5 +1,13 @@
 # recomp (Grenadine)
 
+Grenadine is a PlayStation 2 static recompiler that turns a PS2 program into a native Windows x86-64 binary, part of Fruit Basket: 14 console emulators and one launcher; development is paused and there is no release build.
+
+[![Download the Fruit Basket launcher](https://img.shields.io/badge/download-Fruit%20Basket%20launcher-c0392b)](https://projects.ethanaldrich.net/fruit-basket/launcher/)
+
+Grenadine itself has no download. Pomegranate, the PS2 emulator: https://projects.ethanaldrich.net/fruit-basket/pomegranate/
+
+Formerly ps2recomp.
+
 > M0-M4 passed (M4 gate 2026-10-21, version 0.0.5-m4: the IOP HLE with pad, audio and memory
 > card, and Doom running translated; docs/m4-results.md). Next: live play, then M5.
 
