@@ -19,6 +19,14 @@ profile-guided re-translation loop.
 The tool and the repo are called `recomp`. The brand is Grenadine, Fruit Basket No. 3 ("pomegranate, pressed"). The
 brand kit is in docs/branding/ (see its README.txt).
 
+## How it's built
+
+Most of this code is written by an AI coding agent. I set the rules it works under and the
+documents it can use. I write some of the code myself and review the rest. I test the builds by
+hand and decide what ships.
+
+## Licence
+
 MIT licensed (see `LICENSE`). Third-party components keep their own licences (`LICENSES.md`). The Doom test layer
 in tests/elf/doom/ is GPL-2. The MIT License doesn't cover the Fruit Basket and Grenadine names, marks and artwork.
 See `NOTICE`.
