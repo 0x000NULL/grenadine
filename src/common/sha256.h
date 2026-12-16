@@ -1,4 +1,4 @@
-// FIPS 180-4 SHA-256. Own implementation (clean room: no vendored/copied
+// FIPS 180-4 SHA-256. Own implementation (no vendored/copied
 // reference code). Used to fingerprint ROM images and other large,
 // streamed inputs, so `update()` accepts any number of calls of any chunk
 // size (including zero) and the length counter is 64-bit to cover

@@ -16,7 +16,7 @@ rationale. When ps2tek/ps2sdk disagree with the design plan, the discrepancy goe
    linked statically too when it arrives (M3); `vulkan-1.dll` ships with Windows.
 4. **ps2emu vendoring is one-way.** recomp copies tested pieces from ps2emu (now `pomegranate`; own code, no
    upstream LICENSE then; ps2float, disc readers, ELF loader, syscall table, hash, test-ELF runtime).
-   recomp reads Play! and PS2Recomp; ps2emu is clean-room, so nothing flows back.
+   recomp reads Play! and PS2Recomp; ps2emu reads no emulator code, so nothing flows back.
    ps2emu's `roms/` folder (retail images) is never referenced.
 5. **Day-1 PS2Recomp evaluation: fork viable pending license answer (Q1).** Until Q1 is
    answered PS2Recomp stays reference-only and nothing is copied. Evaluated ran-j/PS2Recomp at
@@ -984,7 +984,7 @@ rationale. When ps2tek/ps2sdk disagree with the design plan, the discrepancy goe
     29-30). The fact is kept with its citation. Policy from here: Play! (BSD-2) and PCSX2 (GPL) may
     be read to learn hardware behaviour; no code, tables or non-trivial structure is copied from
     either (recomp was all rights reserved, #25; MIT since #70); every consultation gets a LICENSES.md
-    reference-only row. ps2emu's clean-room rule is its own and does not apply here.
+    reference-only row. ps2emu's source rule is its own and does not apply here.
 
 ## 2026-10-04 — paused (cleanup only)
 32. **CI runs on a self-hosted runner with the toolchain baked in (2026-10-04).** GitHub-hosted
